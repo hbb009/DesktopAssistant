@@ -61,6 +61,7 @@ from utils.missav import looks_like_missav as _looks_like_missav
 from utils.xcom import looks_like_xcom as _looks_like_xcom
 from utils.cursor_toast import (
     show_cursor_toast, in_batch_download, batch_progress_prefix,
+    batch_signal_gen, tag_batch_worker,
 )
 from utils.download_watchdog import (
     DownloadWatchdog, StalledDownloadError, find_socket,
@@ -2319,6 +2320,8 @@ class DownloadWorker(QThread):
         self._saved_records   = []
 
     def run(self):
+        from utils.download_reuse import completed_file, remember_file
+
         wd = self._wd = DownloadWatchdog()
         stall_msg = f"{int(wd.stall_seconds)} 秒无响应，已视为无法下载"
         vi = self._video_info_ref  # 由 __init__ 传入
@@ -2373,7 +2376,7 @@ class DownloadWorker(QThread):
                     f.write(bytes(data))
                 return len(data)
 
-        def _save(urls, label, ext, key):
+        def _save(urls, label, ext, key, media=None):
             """按候选地址依次尝试下载，返回 (ok, path_or_err)。
 
             抖音一条视频会给多个 CDN 域名（365yg / amemv…）和多组码率地址，
@@ -2382,6 +2385,10 @@ class DownloadWorker(QThread):
             同名策略（抖音专属）：不弹窗；规范名已占用则写 base_1 / base_2…
             下完后与已有同名文件比大小——相同判真重复并删新文件，不同则保留。
             """
+            existing = completed_file(self._save_dir, media)
+            if existing:
+                self.log.emit(f"已下载过：{label}", "ok")
+                return True, existing
             cands = [u for u in urls if u]
             if not cands:
                 return False, "没有可用地址"
@@ -2430,12 +2437,15 @@ class DownloadWorker(QThread):
                                 f"↻ {label}：前 {k} 个地址失败，改用 "
                                 f"{url.split('/')[2]} 成功", "warn")
                         # 加序号另存后：按大小判定是否与已有同名文件真重复
+                        written = path
                         if used_rename and not self._overwrite:
                             path = _douyin_dedupe_by_size_after_rename(
                                 canonical,
                                 path,
                                 log_emit=self.log.emit,
                             )
+                        if path == written:
+                            remember_file(self._save_dir, media, path)
                         return True, path
                 except StalledDownloadError:
                     last = stall_msg
@@ -2465,32 +2475,40 @@ class DownloadWorker(QThread):
                 return False, item, "已取消"
             key = ("dy", id(item))
             wd.begin(key)
+            media = None
+            if aweme_id_for_ref and not self._overwrite and not item._record_name:
+                media = ("douyin", str(aweme_id_for_ref), item.kind, item.index, item.label,
+                         item.ext, bool(item.extract_audio))
             try:
                 if getattr(item, "extract_audio", False):
-                    ok, info = _save(
-                        [item.url] + item.url_alts, item.label, ".mp4", key
-                    )
-                    if ok:
-                        conv, outp = _ffmpeg_extract_audio(info, item.ext)
-                        if conv:
-                            try:
-                                if os.path.normcase(info) != os.path.normcase(outp):
-                                    os.remove(info)
-                            except Exception:
-                                pass
-                            info = outp
-                        else:
-                            ok = False
-                            info = outp or "ffmpeg 抽出音频失败"
+                    info = completed_file(self._save_dir, media)
+                    if info:
+                        ok = True
+                        self.log.emit(f"已下载过：{item.label}", "ok")
+                    else:
+                        ok, info = _save([item.url] + item.url_alts, item.label, ".mp4", key)
+                        if ok:
+                            converted, outp = _ffmpeg_extract_audio(info, item.ext)
+                            if converted:
+                                try:
+                                    if os.path.normcase(info) != os.path.normcase(outp):
+                                        os.remove(info)
+                                except OSError:
+                                    pass
+                                info = outp
+                                remember_file(self._save_dir, media, info)
+                            else:
+                                ok, info = False, outp or "ffmpeg 抽出音频失败"
                 else:
                     ok, info = _save(
-                        [item.url] + item.url_alts, item.label, item.ext, key
+                        [item.url] + item.url_alts, item.label, item.ext, key, media
                     )
 
                 # 实况图：静图之外再落一个 mp4，两者同属一项
                 if ok and item.live_url:
                     live_label = item.label.replace(" · 实况", "") + " · Live"
-                    ok2, info2 = _save([item.live_url], live_label, ".mp4", key)
+                    ok2, info2 = _save([item.live_url], live_label, ".mp4", key,
+                                       (*media, "live") if media else None)
                     if ok2:
                         _bump()
                         self.log.emit(f"✓ {os.path.basename(info2)}", "ok")
@@ -3015,6 +3033,7 @@ class PageDouyin(QWidget):
         隐藏（必须走 active=False）：
           - 解析失败/取消、下载完成/失败/取消、已下载过跳过、无可下载项
         """
+        self._batch_emit_gen = batch_signal_gen(self)
         self._nav_busy = bool(active)
         if not active:
             try:
@@ -3217,6 +3236,7 @@ class PageDouyin(QWidget):
         self._emit_nav_progress(True, mode="busy")
 
         self._parse_worker = ParseWorker(url_text, "")
+        tag_batch_worker(self, self._parse_worker)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -3453,6 +3473,7 @@ class PageDouyin(QWidget):
             video_info=self._video_info,
             overwrite=overwrite,
         )
+        tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
         self._dl_worker.log.connect(self._log)
         self._dl_worker.done.connect(self._on_dl_done)
@@ -3515,6 +3536,7 @@ class PageDouyin(QWidget):
                         bool(getattr(self, "_last_download_ok", False)),
                         note=(getattr(self, "_last_batch_note", None) or ""),
                         source="douyin",
+                        gen=batch_signal_gen(self),
                     )
                     return
                 w = w.parent()

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 import re
 
 from utils.logger import get_logger
@@ -303,7 +304,15 @@ def save_entries(entries, path: str = None) -> bool:
         return False
 
 
+@lru_cache(maxsize=1)
+def _names_from_section_text(text):
+    return frozenset(active_names(parse_entries(text)))
+
+
 def active_names(entries=None) -> set:
+    if entries is None and _is_store(_records_path()):
+        from utils.downloaded_records import QISHUI_SECTION, read_sections_text
+        return set(_names_from_section_text(read_sections_text((QISHUI_SECTION,))))
     rows = entries if entries is not None else load_entries()
     keys = set()
     for e in rows:

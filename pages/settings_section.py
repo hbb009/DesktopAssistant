@@ -20,6 +20,7 @@ from styles.style_all import (
     format_ui_scale, UI_SCALE_OPTIONS,
     CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
     apply_mini_button,
+    message_box_critical,
 )
 from utils.app_paths import (
     user_downloads_dir,
@@ -982,7 +983,7 @@ class SettingsSection(QWidget):
         ext_host.setMinimumWidth(0)
         ext_flow = FlowLayout(ext_host, margin=0, h_spacing=10, v_spacing=2)
         for ext in DEFAULT_EXTS:
-            cb = QCheckBox(ext[1:].upper())
+            cb = QCheckBox("WebP" if ext == ".webp" else ext[1:].upper())
             cb.setStyleSheet("QCheckBox{background:transparent;}")
             cb.setCursor(Qt.PointingHandCursor)
             cb.setMinimumWidth(0)
@@ -1917,27 +1918,40 @@ class SettingsSection(QWidget):
         self._refresh_subdir_names(cur)
         self._clear_subdir_err()
 
-
-
-    @staticmethod
-
-
-
-
-
-
     # ── 数据管理 ─────────────────────────────────────────────
+    def _data_dialog_parent(self):
+        """文件框和提示挂在可见主窗口上。
+
+        设置区嵌进系统总览后，本控件被 hide 并缩成 0×0，不能再当对话框的父窗口。
+        """
+        window = self.window()
+        if window is not None and window is not self:
+            return window
+        return self._mw or self
+
+    def _run_data_action(self, title, method_name):
+        parent = self._data_dialog_parent()
+        try:
+            window = self._mw
+            method = getattr(window, method_name, None) if window is not None else None
+            if not callable(method):
+                return
+            method(parent)
+        except Exception:
+            log.exception("%s本地数据失败", title)
+            try:
+                message_box_critical(parent, title + "失败", title + "没有完成，请查看日志。")
+            except Exception:
+                pass
+
     def _on_export(self):
-        if self._mw and hasattr(self._mw, "_on_export_records"):
-            self._mw._on_export_records(self)
+        self._run_data_action("导出", "_on_export_records")
 
     def _on_import(self):
-        if self._mw and hasattr(self._mw, "_on_import_records"):
-            self._mw._on_import_records(self)
+        self._run_data_action("导入", "_on_import_records")
 
     def _on_reset(self):
-        if self._mw and hasattr(self._mw, "_on_reset_records"):
-            self._mw._on_reset_records(self)
+        self._run_data_action("重置", "_on_reset_records")
 
     # ── 持久化 ───────────────────────────────────────────────
     def _schedule_persist(self, *_args):

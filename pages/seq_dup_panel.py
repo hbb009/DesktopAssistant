@@ -6,11 +6,10 @@ from __future__ import annotations
 
 import os
 
-from PyQt5.QtCore import Qt, pyqtSignal, QRectF, QPointF
-from PyQt5.QtGui import QPainter, QColor, QPen, QBrush
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
-    QSizePolicy, QFileDialog, QLineEdit, QToolButton, QDialog, QDialogButtonBox, QMenu,
+    QSizePolicy, QFileDialog, QLineEdit, QDialog, QDialogButtonBox, QMenu,
     QGraphicsOpacityEffect,
 )
 
@@ -19,60 +18,6 @@ from styles.style_all import (
     apply_mini_button, message_box_info, message_box_warn, theme, tk,
 )
 from utils.cursor_toast import show_cursor_toast
-
-
-class _DupClearBtn(QToolButton):
-    """从检查列表清除所有已选文件夹。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("SeqDupClearBtn")
-        self.setCursor(Qt.ArrowCursor)
-        self.setFocusPolicy(Qt.NoFocus)
-        self.setToolTip("清空已选文件夹")
-        self.setAccessibleName("清空已选文件夹")
-        self.setAutoRaise(True)
-        self.setEnabled(False)
-
-    def enterEvent(self, e):
-        super().enterEvent(e)
-        self.update()
-
-    def leaveEvent(self, e):
-        super().leaveEvent(e)
-        self.update()
-
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        w, h = float(self.width()), float(self.height())
-        try:
-            bd = QColor(tk("border"))
-            acc = QColor(tk("accent"))
-            fg = QColor(tk("text") if self.isEnabled() else tk("text_mut"))
-        except Exception:
-            bd = QColor("#25345c")
-            acc = QColor("#3a8ee0")
-            fg = QColor("#d7def7") if self.isEnabled() else QColor("#6f7fa8")
-        if not self.isEnabled():
-            bd.setAlpha(90)
-            fg.setAlpha(120)
-        hover = self.underMouse() and self.isEnabled()
-        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
-        if hover:
-            fill = QColor(acc)
-            fill.setAlpha(40)
-            p.setBrush(QBrush(fill))
-            p.setPen(QPen(acc, 1))
-        else:
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(bd, 1))
-        p.drawRoundedRect(rect, 6.0, 6.0)
-        m = min(w, h) * 0.30
-        p.setPen(QPen(fg, 1.8, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(m, m), QPointF(w - m, h - m))
-        p.drawLine(QPointF(w - m, m), QPointF(m, h - m))
-        p.end()
 
 
 class SeqDupPanel(QFrame):
@@ -113,9 +58,6 @@ class SeqDupPanel(QFrame):
                     w.refresh_theme()
                 except Exception:
                     pass
-        btn = getattr(self, "btn_dup_clear", None)
-        if btn is not None:
-            btn.update()
         self._restyle_start_button()
 
     def _restyle_start_button(self):
@@ -153,8 +95,19 @@ class SeqDupPanel(QFrame):
         self.btn_dup_multi.setFixedHeight(22)
         self._restyle_start_button()
         self.btn_dup_multi.clicked.connect(self._dup_multi_start)
-        self.btn_dup_clear = _DupClearBtn()
-        self.btn_dup_clear.setFixedSize(22, 22)
+        self.btn_dup_clear = apply_mini_button(QPushButton("×"))
+        self.btn_dup_clear.setObjectName("SeqDupClearBtn")
+        self.btn_dup_clear.setFocusPolicy(Qt.NoFocus)
+        self.btn_dup_clear.setToolTip("清空已选文件夹")
+        self.btn_dup_clear.setAccessibleName("清空已选文件夹")
+        self.btn_dup_clear.setFixedHeight(self.btn_dup_multi.height())
+        self.btn_dup_clear.setStyleSheet(
+            "QPushButton#SeqDupClearBtn{background:#2563eb;border:1px solid #2563eb;"
+            "border-radius:6px;color:white;padding:0;min-width:22px;max-width:22px;}"
+            "QPushButton#SeqDupClearBtn:hover:enabled{background:#3473ef;}"
+            "QPushButton#SeqDupClearBtn:pressed:enabled{background:#1d4ed8;}"
+            "QPushButton#SeqDupClearBtn:disabled{background:#7495bf;border-color:#7495bf;}"
+        )
         self.btn_dup_clear.clicked.connect(self._dup_clear_folders)
 
         self.chk_dup = QCheckBox("查重")
@@ -548,6 +501,8 @@ class SeqDupPanel(QFrame):
         still_n: int = 0,
         planned_n: int = 0,
     ):
+        if ok and still_n == 0:
+            self._dup_clear_folders()
         head = (summary or "").strip() or ("补全成功" if ok else "补全失败")
         if still_n > 0:
             tally = f"{still_n}/{planned_n}" if planned_n else str(still_n)

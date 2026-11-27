@@ -73,10 +73,7 @@ _SPEAK_NOTE_SHORT = {
     '已停止': '已停止',
     '读完了': '读完了',
     '语音模型还不能用': '出错：模型不可用',
-    '还没有 Fun-CosyVoice3 模型': '出错：无模型',
-    '还没有 CosyVoice 运行库': '出错：无运行库',
-    '没有可用的参考音频': '出错：无参考音',
-    '参考音频超过 30 秒，请先在语音克隆里裁短': '出错：参考音过长',
+    '缺少 Qwen3-TTS 模型': '出错：无模型',
     '语音合成失败': '出错：合成失败',
     '合成完成但没有声音文件': '出错：无声音',
     '语音合成超时': '出错：超时',
@@ -2378,7 +2375,7 @@ class Reader:
     def _ensure_cosy(self):
         speaker = getattr(self, '_cosy', None)
         if speaker is None:
-            speaker = cosy_speak.CosyReader(_app_root(), self._queue_cosy)
+            speaker = cosy_speak.QwenReader(self._queue_cosy)
             self._cosy = speaker
         return speaker
 

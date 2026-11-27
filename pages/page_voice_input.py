@@ -1,5 +1,5 @@
 # pages/page_voice_input.py
-# 语音录入 —— 本地语音转文字（faster-whisper）
+# 语音录入 —— 千问本地语音转文字
 # 流程：录音结束 → VoiceEdit 同名 wav → 模型转写 → 同名 txt
 #       上传音频 → 直接转写原文件（不复制）→ VoiceEdit/{原名}_01.txt
 #       → 本页文案编辑区 + 「转写结果」记录卡
@@ -9,18 +9,22 @@
 #        本页只留「录音 + 转写结果」，与那边不再联动。
 
 import os
+from collections import deque
+from html import escape
 
 from PyQt5.QtCore import Qt, QTimer, QSize, QRectF, QUrl, QEvent, pyqtSignal
 from PyQt5.QtGui import (
-    QIcon, QPixmap, QPainter, QColor, QBrush, QPainterPath, QDesktopServices,
+    QIcon, QPixmap, QPainter, QColor, QBrush, QPainterPath, QDesktopServices, QPen,
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
-    QSizePolicy, QApplication, QRadioButton, QButtonGroup,
-    QFileDialog, QScrollArea, QFrame, QListWidget, QListWidgetItem,
-    QAbstractItemView,
+    QSizePolicy, QApplication, QPlainTextEdit, QTextEdit,
+    QFileDialog, QScrollArea, QFrame,
 )
 
+from pages.shared_log_panel import SharedLogPanel
+from styles.file_drop import file_drop_style
+from styles.side_nav_icons import paint_side_nav_icon
 from styles.style_all import (
     theme,
     tk,
@@ -28,8 +32,6 @@ from styles.style_all import (
     restyle_card_title,
     restyle_card_frame,
     apply_btn_download,
-    apply_simple_record,
-    BTN_DOWNLOAD_QSS,
     CARD_LEFT_GAP,
     CARD_RIGHT_GAP,
     CARD_TOP_GAP,
@@ -37,11 +39,12 @@ from styles.style_all import (
 )
 from utils.voice_input import (
     RecordWorker,
+    ASR,
+    LiveAsrSession,
     TranscribeWorker,
     TranscribeFileWorker,
     SAMPLE_RATE,
     MODEL_CHOICES,
-    LANGUAGE_CHOICES,
     scan_local_models,
     pick_default_model,
     voice_deps_ok,
@@ -54,7 +57,8 @@ from utils.voice_input import (
     delete_voice_edit_record,
     ve_op_msg,
 )
-from utils.qthread_util import ResultWorker, stop_qthread
+from utils.qthread_util import stop_qthread
+from MarkdownViewer.cosy_speak import VOICE_CHOICES, selected_voice
 
 
 def _record_kind(audio_path: str = "", txt_path: str = "") -> str:
@@ -370,6 +374,94 @@ class _PageBodyScroll(QScrollArea):
         super().wheelEvent(e)
 
 
+class _HoldButton(QPushButton):
+    def hitButton(self, pos):
+        # While held, releasing outside the button still ends this recording.
+        return self.isDown() or super().hitButton(pos)
+
+
+class _Waveform(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.samples = deque(maxlen=80)
+        self.setFixedHeight(32)
+        self.setAccessibleName("麦克风输入波形")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        mid = self.height() // 2
+        painter.setPen(QColor(tk("border")))
+        painter.drawLine(0, mid, self.width(), mid)
+        painter.setPen(QPen(QColor(tk("accent")), 2))
+        step = self.width() / self.samples.maxlen
+        x = self.width() - (len(self.samples) - 0.5) * step
+        for low, high in self.samples:
+            top = mid - round(min(1, max(0, high) ** 0.5) * (mid - 1))
+            bottom = mid + round(min(1, max(0, -low) ** 0.5) * (mid - 1))
+            painter.drawLine(round(x), top, round(x), bottom)
+            x += step
+
+
+_MEDIA_EXTENSIONS = ".wav .mp3 .flac .m4a .aac .ogg .opus .wma .mp4 .m4v .webm .mkv".split()
+
+
+class _AudioDropButton(QPushButton):
+    file_dropped = pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        hint = "拖入一个音频文件，或点击选择"
+        self.setAccessibleName(hint)
+        self.setToolTip(hint)
+        self.setIcon(paint_side_nav_icon("voice", 32))
+        self.setIconSize(QSize(32, 32))
+        self.setAcceptDrops(True)
+        self.setMinimumHeight(76)
+        self.setCursor(Qt.PointingHandCursor)
+        self._highlight = False
+        self.restyle()
+
+    def restyle(self):
+        normal = file_drop_style("voice", active=self._highlight)
+        active = file_drop_style("voice", active=True)
+        self.setStyleSheet(
+            f"QPushButton{{{normal}padding:0;}}"
+            f"QPushButton:hover,QPushButton:focus{{{active}padding:0;}}"
+        )
+
+    @staticmethod
+    def _path(event):
+        urls = event.mimeData().urls()
+        if len(urls) == 1 and urls[0].isLocalFile():
+            path = urls[0].toLocalFile()
+            if os.path.splitext(path)[1].lower() in _MEDIA_EXTENSIONS and os.path.isfile(path):
+                return path
+        return ""
+
+    def dragEnterEvent(self, event):
+        self._highlight = self.isEnabled() and bool(self._path(event))
+        self.restyle()
+        if self._highlight:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._highlight = False
+        self.restyle()
+        event.accept()
+
+    def dropEvent(self, event):
+        self._highlight = False
+        self.restyle()
+        path = self._path(event)
+        if self.isEnabled() and path:
+            event.acceptProposedAction()
+            self.file_dropped.emit(path)
+        else:
+            event.ignore()
+
+
 class PageVoiceInput(QWidget):
     """说话 → 本地转写 → 记录卡（编辑/复制）→ 送到文本编辑页整理。"""
 
@@ -390,7 +482,10 @@ class PageVoiceInput(QWidget):
 
         self._state = "idle"  # idle | recording | transcribing
         self._capture_deps_ready = False
-        self._deps_worker = None
+        self._active_mode = None
+        self._live = None
+        self._preview_enabled = False
+        self._closing = False
         self._recorder = None
         self._transcriber = None
         self._elapsed = 0
@@ -414,9 +509,9 @@ class PageVoiceInput(QWidget):
         self._selected_rec = None     # 点选的「录音」卡，供右栏播放按钮
 
         self._build_ui()
+        self.combo_model.currentIndexChanged.connect(self.refresh_deps)
         theme.changed.connect(self.refresh_theme)
         self._refresh_record_btn()
-        self._sync_mode_ui()
         self._reload_records_from_disk(force=True)
         self._update_empty_hint()
 
@@ -432,7 +527,7 @@ class PageVoiceInput(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 整页：左 50% 语音录入；右 50% 曾是语音克隆，v9.18 拆去「音频处理」页后留白
+        # 左列录入并查看转写，右列设置阅读器音色并显示操作记录。
         self.outer_scroll = _PageBodyScroll(self)
         root.addWidget(self.outer_scroll, 1)
 
@@ -444,30 +539,21 @@ class PageVoiceInput(QWidget):
         cols.setContentsMargins(0, 0, 0, 0)
         cols.setSpacing(4)
 
-        # 左列：录音（顶）+ 转写结果（向下占满剩余）
         col_left = QWidget()
         col_left.setObjectName("VoiceColLeft")
         col_left_lay = QVBoxLayout(col_left)
         col_left_lay.setContentsMargins(0, 0, 0, 0)
         col_left_lay.setSpacing(8)
 
-        # ── 左列·录音控制（模型 / 语言 / 录音方式 / 录音按钮 / 状态）──
+        # 录音和文件共用识别设置。
         card_left = make_card("CardVoiceLeft")
         self._func_cards.append(card_left)
         cl = QVBoxLayout(card_left)
         cl.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, 6)
         cl.setSpacing(4)
-        self._install_section_head(cl, "录音")
+        self._install_section_head(cl, "识别设置")
 
-        # 模型 + 语言：同一行，左 6 右 4
-        row_ml = QHBoxLayout()
-        row_ml.setContentsMargins(0, 0, 0, 0)
-        row_ml.setSpacing(8)
-
-        cell_m = QWidget()
-        cell_m.setMinimumWidth(0)
-        cell_m.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        hm = QHBoxLayout(cell_m)
+        hm = QHBoxLayout()
         hm.setContentsMargins(0, 0, 0, 0)
         hm.setSpacing(6)
         lbl_m = QLabel("模型")
@@ -480,85 +566,12 @@ class PageVoiceInput(QWidget):
         self._populate_models()
         hm.addWidget(self.combo_model, 1)
 
-        cell_l = QWidget()
-        cell_l.setMinimumWidth(0)
-        cell_l.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        hl = QHBoxLayout(cell_l)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(6)
-        lbl_l = QLabel("语言")
-        lbl_l.setObjectName("CalcFieldLabel")
-        lbl_l.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-        hl.addWidget(lbl_l)
-        self.combo_lang = QComboBox()
-        for key, label in LANGUAGE_CHOICES:
-            self.combo_lang.addItem(label, key)
-        idx_zh = self.combo_lang.findData("zh")
-        self.combo_lang.setCurrentIndex(idx_zh if idx_zh >= 0 else 0)
-        self.combo_lang.setMinimumWidth(0)
-        self.combo_lang.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        hl.addWidget(self.combo_lang, 1)
+        cl.addLayout(hm)
 
-        row_ml.addWidget(cell_m, 6)
-        row_ml.addWidget(cell_l, 4)
-        cl.addLayout(row_ml)
-
-        # 录音方式 + A / B：同一行
-        row_mode = QHBoxLayout()
-        row_mode.setContentsMargins(0, 0, 0, 0)
-        row_mode.setSpacing(8)
-        lbl_mode = QLabel("录音方式")
-        lbl_mode.setObjectName("CalcFieldLabel")
-        lbl_mode.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-        row_mode.addWidget(lbl_mode, 0)
-
-        self._mode_group = QButtonGroup(self)
-        self.radio_hold = QRadioButton("A 按住录音，松手结束")
-        self.radio_hold.setStyleSheet("background: transparent;")
-        self.radio_hold.setMinimumWidth(0)
-        self.radio_hold.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.radio_click = QRadioButton("B 点击开始，再点结束")
-        self.radio_click.setStyleSheet("background: transparent;")
-        self.radio_click.setMinimumWidth(0)
-        self.radio_click.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.radio_click.setChecked(True)  # 默认沿用原交互
-        self._mode_group.addButton(self.radio_hold)
-        self._mode_group.addButton(self.radio_click)
-        self.radio_hold.toggled.connect(self._on_mode_changed)
-        self.radio_click.toggled.connect(self._on_mode_changed)
-        row_mode.addWidget(self.radio_hold, 1)
-        row_mode.addWidget(self.radio_click, 1)
-        cl.addLayout(row_mode)
-
-        cl.addSpacing(2)
-
-        # 状态
-        self.lbl_status = QLabel("● 空闲")
-        self.lbl_status.setObjectName("StatusLbl")
-        self.lbl_status.setStyleSheet(f"color:{tk('text_mut')}; font-size:13px;")
+        self.lbl_status = QLabel("就绪")
         cl.addWidget(self.lbl_status)
-
-        # 开始录音 / 上传音频：同一行、同高
-        row_act = QHBoxLayout()
-        row_act.setContentsMargins(0, 0, 0, 0)
-        row_act.setSpacing(8)
-        self.btn_record = QPushButton("开始录音")
-        self.btn_record.setMinimumWidth(0)
-        self.btn_record.setCursor(Qt.PointingHandCursor)
-        # A：pressed / released；B：clicked（互斥，见下方槽）
-        self.btn_record.pressed.connect(self._on_record_pressed)
-        self.btn_record.released.connect(self._on_record_released)
-        self.btn_record.clicked.connect(self._on_record_clicked)
-        self._apply_compact_download(self.btn_record)
-        row_act.addWidget(self.btn_record, 1)
-
-        self.btn_file = QPushButton("上传音频")
-        self.btn_file.setMinimumWidth(0)
-        self.btn_file.setCursor(Qt.PointingHandCursor)
-        self.btn_file.clicked.connect(self._on_pick_audio_file)
-        self._apply_compact_download(self.btn_file)
-        row_act.addWidget(self.btn_file, 1)
-        cl.addLayout(row_act)
+        self.waveform = _Waveform()
+        cl.addWidget(self.waveform)
 
         # 依赖提示
         self.lbl_deps = QLabel("")
@@ -571,7 +584,49 @@ class PageVoiceInput(QWidget):
 
         col_left_lay.addWidget(card_left, 0)
 
-        # ══ 左列·转写结果：记录卡 + 下方操作记录 ══════════════════════
+        self.record_buttons = {}
+        record_row = QHBoxLayout()
+        record_row.setSpacing(8)
+        for mode, title in ((self.MODE_HOLD, "录音 A"), (self.MODE_CLICK, "录音 B")):
+            card = make_card("VoiceCapture" + mode)
+            self._func_cards.append(card)
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, 8)
+            layout.setSpacing(4)
+            hint = "点击开始，再次点击结束" if mode == self.MODE_CLICK else ""
+            self._install_section_head(layout, title, hint)
+            if mode == self.MODE_HOLD:
+                button = _HoldButton("按住/松开")
+                button.pressed.connect(lambda: self._start_recording(self.MODE_HOLD))
+                button.released.connect(lambda: self._stop_recording(self.MODE_HOLD))
+            else:
+                button = QPushButton("点击开始/结束")
+                button.clicked.connect(self._on_click_record)
+            button.setCursor(Qt.PointingHandCursor)
+            apply_btn_download(button)
+            self.record_buttons[mode] = button
+            layout.addWidget(button)
+            record_row.addWidget(card, 1)
+        col_left_lay.addLayout(record_row)
+
+        self.draft = QPlainTextEdit()
+        self.draft.setReadOnly(True)
+        self.draft.setAccessibleName("最近一段识别草稿")
+        self.draft.setPlaceholderText("等待分段识别…")
+        self.draft.setFixedHeight(54)
+        self.draft.hide()
+        col_left_lay.addWidget(self.draft)
+
+        upload_card = make_card("VoiceUploadCard")
+        self._func_cards.append(upload_card)
+        upload = QVBoxLayout(upload_card)
+        upload.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, 8)
+        self._install_section_head(upload, "上传音频")
+        self.btn_file = _AudioDropButton()
+        self.btn_file.clicked.connect(self._on_pick_audio_file)
+        self.btn_file.file_dropped.connect(self._start_file_transcribe)
+        upload.addWidget(self.btn_file)
+        col_left_lay.addWidget(upload_card)
         card_right = make_card("CardVoiceRight")
         self._func_cards.append(card_right)
         cr = QVBoxLayout(card_right)
@@ -616,41 +671,54 @@ class PageVoiceInput(QWidget):
             pass
         cr.addWidget(self.records_scroll, 1)
 
-        # 分隔线 + 操作记录
-        sep = QFrame()
-        sep.setObjectName("VoiceRecordSep")
-        sep.setFixedHeight(1)
-        sep.setStyleSheet(f"#VoiceRecordSep{{background:{tk('border')};border:none;}}")
-        self._record_sep = sep
-        cr.addWidget(sep)
-
-        log_head = QLabel("操作记录")
-        log_head.setProperty("role", "card-title")
-        restyle_card_title(log_head)
-        self._theme_titles.append(log_head)
-        cr.addWidget(log_head)
-
-        self.log = QListWidget()
-        self.log.setObjectName("VoiceOpLog")
-        self.log.setWordWrap(False)
-        self.log.setTextElideMode(Qt.ElideRight)
-        self.log.setSpacing(0)
-        self.log.setSelectionMode(QAbstractItemView.NoSelection)
-        self.log.setFocusPolicy(Qt.NoFocus)
-        self.log.setUniformItemSizes(True)
-        self._op_log_row_h = 22
-        self._op_log_rows = 10
-        self._style_op_log()
-        cr.addWidget(self.log, 0)
-
+        self.records_scroll.setMinimumHeight(115)
         col_left_lay.addWidget(card_right, 1)
-        cols.addWidget(col_left, 1)
-        # 右半边空着：保持左栏 50% 宽度，不让卡片被拉满全宽
-        cols.addStretch(1)
+        cols.addWidget(col_left, 3)
+        voice_card = make_card("CardReaderVoices")
+        self._func_cards.append(voice_card)
+        voices = QVBoxLayout(voice_card)
+        voices.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+        voices.setSpacing(6)
+        self._install_section_head(voices, "阅读器朗读音色 · Qwen3-TTS")
+        self.reader_voice_combos = {}
+        for gender, choices in VOICE_CHOICES.items():
+            row = QHBoxLayout()
+            label = QLabel(gender + "声")
+            label.setObjectName("CalcFieldLabel")
+            combo = QComboBox()
+            combo.setAccessibleName("阅读器" + gender + "声")
+            combo.setMinimumWidth(0)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            for name, description in choices.items():
+                combo.addItem(f"{name} · {description}", name)
+            combo.setCurrentIndex(combo.findData(selected_voice({}, gender)))
+            combo.currentIndexChanged.connect(self._reader_voice_changed)
+            self.reader_voice_combos[gender] = combo
+            label.setBuddy(combo)
+            row.addWidget(label)
+            row.addWidget(combo, 1)
+            voices.addLayout(row)
+        right_column = QVBoxLayout()
+        right_column.setSpacing(8)
+        right_column.addWidget(voice_card)
+
+        log_card = make_card("VoiceLogCard")
+        self._func_cards.append(log_card)
+        log_layout = QVBoxLayout(log_card)
+        log_layout.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+        self.log_panel = SharedLogPanel(log_card)
+        self.log_panel.title.setText("操作记录")
+        self.log_panel.box.setLineWrapMode(QTextEdit.NoWrap)
+        self.log_panel.box.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.log_panel.box.document().setMaximumBlockCount(80)
+        self.log_panel.refresh_theme()
+        log_layout.addWidget(self.log_panel)
+        right_column.addWidget(log_card, 1)
+        cols.addLayout(right_column, 2)
 
         self.outer_scroll.setWidget(body)
 
-    def _install_section_head(self, layout, title: str) -> QLabel:
+    def _install_section_head(self, layout, title: str, hint: str = "") -> QLabel:
         """在卡片 layout 顶端放一行等高的分区标题。
 
         左右两栏标题共用同一行高（_SECTION_HDR_H），文字垂直居中，
@@ -671,82 +739,44 @@ class PageVoiceInput(QWidget):
         lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         hl.addWidget(lbl, 0, Qt.AlignVCenter)
         hl.addStretch(1)
+        if hint:
+            note = QLabel(hint)
+            note.setObjectName("ResultHint")
+            note.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            hl.addWidget(note)
 
         layout.insertWidget(0, head)
         self._theme_titles.append(lbl)
         return lbl
 
-    @staticmethod
-    def _apply_compact_download(btn):
-        """记录卡按钮压到 22px，padding 上下为 0，和行内其它控件齐平。"""
-        apply_btn_download(btn)
-        btn.setMinimumHeight(22)
-        btn.setMaximumHeight(22)
-        btn.setStyleSheet(
-            BTN_DOWNLOAD_QSS.replace("padding: 4px 14px;", "padding: 0px 14px;")
-        )
-
-    # ── 录音模式 ──────────────────────────────────────────────────────
-    def _record_mode(self) -> str:
-        if self.radio_hold.isChecked():
-            return self.MODE_HOLD
-        return self.MODE_CLICK
-
-    def _on_mode_changed(self, *_):
-        if self._state != "idle":
-            return
-        self._sync_mode_ui()
+    def _reader_voice_changed(self, _index):
+        if self._prefs_dirty:
+            self._prefs_dirty()
 
     def export_settings(self) -> dict:
         """写入 user.txt 的语音录入段。"""
         return {
-            "record_mode": self._record_mode(),
             "model": str(self.combo_model.currentData() or ""),
-            "language": "" if self.combo_lang.currentData() is None else str(self.combo_lang.currentData()),
+            "reader_voices": {gender: combo.currentData() for gender, combo in self.reader_voice_combos.items()},
         }
 
     def apply_settings(self, data: dict):
-        """从 user.txt 恢复录音方式。"""
+        """恢复模型及朗读音色。"""
         data = data or {}
-        mode = str(data.get("record_mode") or self.MODE_CLICK).strip().lower()
-        if mode not in (self.MODE_HOLD, self.MODE_CLICK):
-            mode = self.MODE_CLICK
-        self.radio_hold.blockSignals(True)
-        self.radio_click.blockSignals(True)
-        try:
-            if mode == self.MODE_HOLD:
-                self.radio_hold.setChecked(True)
-            else:
-                self.radio_click.setChecked(True)
-        finally:
-            self.radio_hold.blockSignals(False)
-            self.radio_click.blockSignals(False)
-        self._sync_mode_ui()
+        for gender, combo in self.reader_voice_combos.items():
+            blocked = combo.blockSignals(True)
+            combo.setCurrentIndex(combo.findData(selected_voice(data, gender)))
+            combo.blockSignals(blocked)
         if "model" in data:
             key = str(data.get("model") or "")
-            idx = self.combo_model.findData(key) if key else -1
+            idx = self.combo_model.findData(key)
+            if idx < 0:
+                idx = self.combo_model.findData(pick_default_model())
             if idx >= 0:
                 self.combo_model.blockSignals(True)
                 self.combo_model.setCurrentIndex(idx)
                 self.combo_model.blockSignals(False)
-        if "language" in data:
-            lang = data.get("language")
-            lang = None if lang in (None, "") else str(lang)
-            idx = self.combo_lang.findData(lang)
-            if idx >= 0:
-                self.combo_lang.blockSignals(True)
-                self.combo_lang.setCurrentIndex(idx)
-                self.combo_lang.blockSignals(False)
-
-    def _sync_mode_ui(self):
-        """根据模式刷新录音按钮文案。"""
-        mode = self._record_mode()
-        if self._state != "idle":
-            return
-        if mode == self.MODE_HOLD:
-            self.btn_record.setText("按住录音")
-        else:
-            self.btn_record.setText("开始录音")
+                self.refresh_deps()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -788,18 +818,8 @@ class PageVoiceInput(QWidget):
         return obj in (vp, scroll, host)
 
     def refresh_deps(self):
-        """重新检测 sounddevice / faster-whisper，更新红字提示与录音按钮。"""
-        if self._deps_worker is not None:
-            return
-        worker = ResultWorker(voice_deps_ok, self)
-        self._deps_worker = worker
-        worker.ready.connect(self._show_deps)
-        worker.finished.connect(self._finish_deps_check)
-        worker.finished.connect(worker.deleteLater)
-        worker.start()
-
-    def _finish_deps_check(self):
-        self._deps_worker = None
+        """仅检查当前模型的本地文件与模块位置，不加载推理库。"""
+        self._show_deps(voice_deps_ok(self.combo_model.currentData()))
 
     def _show_deps(self, result):
         ok, missing = result
@@ -811,8 +831,8 @@ class PageVoiceInput(QWidget):
                 lbl.hide()
             else:
                 uniq = list(dict.fromkeys(missing or []))
-                pkgs = " ".join(uniq) if uniq else "sounddevice numpy faster-whisper"
-                lbl.setText(f"缺少：{pkgs}（系统总览 → 语音组件）")
+                pkgs = " ".join(uniq)
+                lbl.setText(f"缺少：{pkgs}")
                 lbl.setStyleSheet(f"color:{tk('err')}; font-size:12px;")
                 lbl.show()
         if self._state == "idle":
@@ -820,6 +840,8 @@ class PageVoiceInput(QWidget):
 
     # ── 主题 ──────────────────────────────────────────────────────────
     def refresh_theme(self, *_):
+        self.btn_file.restyle()
+        self.waveform.update()
         for t in self._theme_titles:
             restyle_card_title(t)
         for c in self._func_cards:
@@ -831,51 +853,8 @@ class PageVoiceInput(QWidget):
             lbl.setStyleSheet(f"color:{tk('err')}; font-size:12px;")
         for card in self._record_cards:
             self._restyle_record_card(card)
-        sep = getattr(self, "_record_sep", None)
-        if sep is not None:
-            sep.setStyleSheet(f"#VoiceRecordSep{{background:{tk('border')};border:none;}}")
-        self._style_op_log()
+        self.log_panel.refresh_theme()
         self._refresh_record_btn()
-
-    def _style_op_log(self):
-        """操作记录：单行、左边不留选中条空位；高度刚好 10 行，超出自动滚屏。"""
-        lg = getattr(self, "log", None)
-        if lg is None:
-            return
-        apply_simple_record(lg)
-        lg.setWordWrap(False)
-        lg.setSpacing(0)
-        lg.setFrameShape(QFrame.NoFrame)
-        lg.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        lg.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        try:
-            lg.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        except Exception:
-            pass
-        try:
-            lg.setStyleSheet(
-                "QListWidget#VoiceOpLog{"
-                "background:transparent;border:none;padding:0;}"
-                "QListWidget#VoiceOpLog::item{"
-                "background:transparent;border:none;margin:0;"
-                "padding:0px 4px 0px 0px;}"
-                "QListWidget#VoiceOpLog::item:hover,"
-                "QListWidget#VoiceOpLog::item:selected,"
-                "QListWidget#VoiceOpLog::item:selected:active,"
-                "QListWidget#VoiceOpLog::item:selected:!active{"
-                "background:transparent;border:none;}"
-            )
-        except Exception:
-            pass
-        fm = lg.fontMetrics()
-        row_h = max(int(fm.lineSpacing()) + 2, 18)
-        self._op_log_row_h = row_h
-        n = int(getattr(self, "_op_log_rows", 10) or 10)
-        lg.setFixedHeight(row_h * n)
-        for i in range(lg.count()):
-            it = lg.item(i)
-            if it is not None:
-                it.setSizeHint(QSize(10, row_h))
 
     def _restyle_record_card(self, card):
         """按主题刷写单张记录卡样式。"""
@@ -960,126 +939,103 @@ class PageVoiceInput(QWidget):
             return ""
         return f"{_kind_prefix(getattr(card, 'kind', 'rec'))}{n:02d}"
 
-    def _log(self, text: str, replace_prefix: str = ""):
-        text = (text or "").strip()
-        if not text:
-            return
-        prefix = (replace_prefix or "").strip()
-        if prefix:
-            for i in range(self.log.count() - 1, -1, -1):
-                it = self.log.item(i)
-                if it is not None and it.text().startswith(prefix):
-                    it.setText(text)
-                    self._scroll_op_log()
-                    return
-        item = QListWidgetItem(text)
-        row_h = int(getattr(self, "_op_log_row_h", 0) or 0)
-        if row_h > 0:
-            item.setSizeHint(QSize(10, row_h))
-        self.log.addItem(item)
-        while self.log.count() > 80:
-            self.log.takeItem(0)
-        self._scroll_op_log()
-
-    def _scroll_op_log(self):
-        """新记录贴底；等布局刷新后再滚一次，避免刚写入时条还没长出来。"""
-        lg = getattr(self, "log", None)
-        if lg is None:
-            return
-
-        def _to_end():
-            lg.scrollToBottom()
-            bar = lg.verticalScrollBar()
-            if bar is not None:
-                bar.setValue(bar.maximum())
-
-        _to_end()
-        QTimer.singleShot(0, _to_end)
+    def _log(self, text: str, level: str = "info"):
+        horizontal = self.log_panel.box.horizontalScrollBar()
+        offset = horizontal.value()
+        self.log_panel.append(escape(text), level=level)
+        horizontal.setValue(offset)
 
     # ── 录音状态机 ────────────────────────────────────────────────────
     def _refresh_record_btn(self):
-        ok = self._capture_deps_ready
-        mode = self._record_mode()
-        mode_enabled = self._state == "idle"
-        btn_file = getattr(self, "btn_file", None)
-        if btn_file is not None:
-            btn_file.setEnabled(self._state == "idle")
-        self.radio_hold.setEnabled(mode_enabled)
-        self.radio_click.setEnabled(mode_enabled)
-
-        if self._state == "idle":
-            self.btn_record.setEnabled(ok)
-            self.btn_record.setProperty("recording", False)
-            self.combo_model.setEnabled(True)
-            self.combo_lang.setEnabled(True)
-            self.lbl_status.setText("● 空闲")
-            self.lbl_status.setStyleSheet(f"color:{tk('text_mut')}; font-size:13px;")
-            self.btn_record.setText("按住录音" if mode == self.MODE_HOLD else "开始录音")
-        elif self._state == "recording":
-            m, s = divmod(self._elapsed, 60)
-            if mode == self.MODE_HOLD:
-                self.btn_record.setText(f"松手结束  {m:02d}:{s:02d}")
-            else:
-                self.btn_record.setText(f"结束识别  {m:02d}:{s:02d}")
-            self.btn_record.setEnabled(True)
-            self.btn_record.setProperty("recording", True)
-            self.combo_model.setEnabled(False)
-            self.combo_lang.setEnabled(False)
-            self.lbl_status.setText(f"● 录音中 {m:02d}:{s:02d}")
-            self.lbl_status.setStyleSheet(f"color:{tk('err')}; font-size:13px;")
+        idle = self._state == "idle"
+        recording = self._state == "recording"
+        self.combo_model.setEnabled(idle)
+        self.btn_file.setEnabled(idle)
+        for mode, button in self.record_buttons.items():
+            active = recording and mode == self._active_mode
+            button.setEnabled((idle and self._capture_deps_ready) or active)
+        if recording:
+            self.lbl_status.setText(f"● 录音中  {self._elapsed // 60:02d}:{self._elapsed % 60:02d}")
+            color = "err"
+        elif idle:
+            self.lbl_status.setText("就绪")
+            color = "text_mut"
         else:
-            self.btn_record.setText("识别中…")
-            self.btn_record.setEnabled(False)
-            self.btn_record.setProperty("recording", False)
-            self.combo_model.setEnabled(False)
-            self.combo_lang.setEnabled(False)
-            self.lbl_status.setText("● 识别中")
-            self.lbl_status.setStyleSheet(f"color:{tk('warn')}; font-size:13px;")
-        st = self.btn_record.style()
-        if st is not None:
-            st.unpolish(self.btn_record)
-            st.polish(self.btn_record)
+            self.lbl_status.setText("识别中…")
+            color = "warn"
+        self.lbl_status.setStyleSheet(f"color:{tk(color)}; font-size:13px;")
 
-    def _on_record_pressed(self):
-        """模式 A：按下开始。"""
-        if self._record_mode() != self.MODE_HOLD:
-            return
+    def _on_click_record(self):
         if self._state == "idle":
-            self._start_recording()
+            self._start_recording(self.MODE_CLICK)
+        else:
+            self._stop_recording(self.MODE_CLICK)
 
-    def _on_record_released(self):
-        """模式 A：松开结束。"""
-        if self._record_mode() != self.MODE_HOLD:
+    def _start_recording(self, mode):
+        if self._state != "idle" or self._closing:
             return
-        if self._state == "recording":
-            self._stop_recording()
-
-    def _on_record_clicked(self):
-        """模式 B：点击切换。模式 A 忽略 click（避免松手后误触）。"""
-        if self._record_mode() != self.MODE_CLICK:
-            return
-        if self._state == "idle":
-            self._start_recording()
-        elif self._state == "recording":
-            self._stop_recording()
-
-    def _start_recording(self):
-        ok, missing = voice_deps_ok()
+        ok, missing = voice_deps_ok(self.combo_model.currentData())
         if not ok:
-            self._log("缺少依赖")
+            self._log("缺少：" + "、".join(missing), level="warn")
             return
+        self._active_mode = mode
+        self._preview_enabled = self.combo_model.currentData() == ASR
+        self.waveform.samples.clear()
+        self.waveform.update()
+        self.draft.clear()
+        self.draft.setVisible(self._preview_enabled)
         self._state = "recording"
         self._elapsed = 0
         self._elapsed_timer.start()
         self._refresh_record_btn()
 
-        self._recorder = RecordWorker(SAMPLE_RATE, parent=self)
+        self._recorder = RecordWorker(SAMPLE_RATE, parent=self, preview=self._preview_enabled)
+        self._recorder.waveform.connect(self._on_waveform)
+        self._recorder.preview_audio.connect(self._on_preview_audio)
         self._recorder.finished_audio.connect(self._on_audio_ready)
         self._recorder.fail.connect(self._on_fail)
+        self._recorder.finished.connect(self._recorder.deleteLater)
         self._recorder.start()
         self._log("开始录音")
 
-    def _stop_recording(self):
+    def _on_waveform(self, samples):
+        if self._state == "recording" and self.sender() is self._recorder:
+            self.waveform.samples.extend(samples)
+            self.waveform.update()
+
+    def _on_preview_audio(self, audio):
+        if self._state != "recording" or not self._preview_enabled or self.sender() is not self._recorder:
+            return
+        try:
+            if self._live is None:
+                self._live = LiveAsrSession(language=None, parent=self)
+                self._live.draft.connect(self._show_draft)
+                self._live.done.connect(self._on_done)
+                self._live.fail.connect(self._on_preview_fail)
+            self._live.feed(audio)
+        except (OSError, ValueError) as exc:
+            self._on_preview_fail(str(exc))
+
+    def _show_draft(self, text):
+        if self._state == "recording" and self.sender() is self._live:
+            self.draft.setPlainText("草稿 · " + text)
+
+    def _close_preview(self):
+        if self._live is not None:
+            self._live.close()
+            self._live = None
+        self._preview_enabled = False
+
+    def _on_preview_fail(self, detail):
+        self._close_preview()
+        self.draft.hide()
+        self._log(f"分段预览已关闭 · {detail}", level="warn")
+        if self._pending_audio_path and self._state == "transcribing":
+            self._transcribe_saved_file(self._pending_audio_path)
+
+    def _stop_recording(self, mode):
+        if self._state != "recording" or self._active_mode != mode:
+            return
         if self._recorder is not None:
             self._recorder.stop()
         self._elapsed_timer.stop()
@@ -1096,10 +1052,15 @@ class PageVoiceInput(QWidget):
         self._pending_duration = 0.0
         self._pending_from_upload = False
         self._reset_idle()
-        self._log(msg.replace("\n", " · "))
+        self._log(msg.replace("\n", " · "), level="err")
 
     def _on_audio_ready(self, audio, samplerate: int):
         """录音结束：先把 wav 落到 VoiceEdit，再调用模型转写。"""
+        if self._closing:
+            return
+        if audio is None or len(audio) < 0.3 * samplerate:
+            self._on_fail("录音太短，请重新录制")
+            return
         wav_path = save_recording_wav(audio, samplerate)
         if not wav_path:
             self._on_fail(ve_op_msg("写入失败", extra="录音"))
@@ -1120,20 +1081,22 @@ class PageVoiceInput(QWidget):
         self.lbl_status.setStyleSheet(f"color:{tk('warn')}; font-size:13px;")
 
         model_size = self.combo_model.currentData() or pick_default_model()
-        language = self.combo_lang.currentData()
+        if self._live is not None:
+            try:
+                self._live.finish(wav_path)
+            except OSError as exc:
+                self._on_preview_fail(str(exc))
+            return
         self._transcriber = TranscribeWorker(
             audio,
             samplerate,
             model_size=model_size,
-            language=language,
+            language=None,
             parent=self,
             force_cpu=True,
             use_subprocess=True,
         )
-        self._transcriber.status.connect(self.lbl_status.setText)
-        self._transcriber.done.connect(self._on_done)
-        self._transcriber.fail.connect(self._on_fail)
-        self._transcriber.start()
+        self._run_transcriber()
 
     # ── 上传音频 ──────────────────────────────────────────────────────
     def _on_pick_audio_file(self):
@@ -1143,8 +1106,7 @@ class PageVoiceInput(QWidget):
             self,
             "选择音频",
             voice_edit_work_dir(),
-            "音频文件 (*.wav *.mp3 *.flac *.m4a *.aac *.ogg *.opus *.wma *.mp4 "
-            "*.m4v *.webm *.mkv);;所有文件 (*.*)",
+            "音频文件 (" + " ".join("*" + ext for ext in _MEDIA_EXTENSIONS) + ");;所有文件 (*.*)",
         )
         if path:
             self._start_file_transcribe(path)
@@ -1153,30 +1115,36 @@ class PageVoiceInput(QWidget):
         path = (path or "").strip()
         if self._state != "idle":
             return
-        _, missing = voice_deps_ok()
-        if "faster-whisper" in missing:
-            self._log("缺少 faster-whisper")
+        ok, missing = voice_deps_ok(self.combo_model.currentData(), recording=False)
+        if not ok:
+            self._log("缺少：" + "、".join(missing), level="warn")
             return
         if not os.path.isfile(path):
-            self._log("找不到所选音频文件")
+            self._log("找不到所选音频文件", level="err")
             return
         self._pending_audio_path = path
         self._pending_from_upload = True
         self._pending_duration = audio_duration_sec(path)
         self._state = "transcribing"
         self._refresh_record_btn()
-        model_size = self.combo_model.currentData() or pick_default_model()
-        language = self.combo_lang.currentData()
-        self._log("已选音频，识别中")
+        self._log("开始识别 · " + os.path.basename(path))
         self.lbl_status.setText("● 识别中")
         self.lbl_status.setStyleSheet(f"color:{tk('warn')}; font-size:13px;")
+        self._transcribe_saved_file(path)
+
+    def _transcribe_saved_file(self, path):
+        model_size = self.combo_model.currentData() or pick_default_model()
         self._transcriber = TranscribeFileWorker(
             path,
             model_size=model_size,
-            language=language,
+            language=None,
             parent=self,
             force_cpu=True,
         )
+        self._run_transcriber()
+
+    def _run_transcriber(self):
+        self._transcriber.finished.connect(self._transcriber.deleteLater)
         self._transcriber.status.connect(self.lbl_status.setText)
         self._transcriber.done.connect(self._on_done)
         self._transcriber.fail.connect(self._on_fail)
@@ -1198,9 +1166,9 @@ class PageVoiceInput(QWidget):
             if txt_path:
                 self._log(ve_op_msg("写入", txt_path))
             else:
-                self._log(ve_op_msg("写入失败", extra="转写文本"))
+                self._log(ve_op_msg("写入失败", extra="转写文本"), level="err")
         self._reset_idle()
-        self._reload_records_from_disk(scroll_bottom=True, force=True)
+        self._reload_records_from_disk(force=True)
         want = "file" if from_upload else "rec"
         tag = ""
         for card in reversed(self._record_cards):
@@ -1208,9 +1176,9 @@ class PageVoiceInput(QWidget):
                 tag = self._card_label(card)
                 break
         if text:
-            self._log(f"识别完成 · {tag}" if tag else "识别完成")
+            self._log(f"识别完成 · {tag}" if tag else "识别完成", level="ok")
         else:
-            self._log("识别完成，无文字")
+            self._log("识别完成，无文字", level="warn")
         self.lbl_status.setText("● 识别完成" if text else "● 无文字")
         self.lbl_status.setStyleSheet(
             f"color:{tk('ok' if text else 'warn')}; font-size:13px;"
@@ -1262,7 +1230,7 @@ class PageVoiceInput(QWidget):
             except Exception:
                 pass
 
-    def _reload_records_from_disk(self, *, scroll_bottom=False, force=False):
+    def _reload_records_from_disk(self, *, force=False):
         """转写结果以 VoiceEdit 目录为准：开机、切回本页、识别完都从这里重建。"""
         if self._playing_card is not None and not force:
             return
@@ -1271,9 +1239,12 @@ class PageVoiceInput(QWidget):
         except Exception:
             rows = []
         sig = self._records_disk_sig(rows)
-        if not force and sig == getattr(self, "_records_sig", None):
-            return
-        self._records_sig = sig
+        if force or sig != getattr(self, "_records_sig", None):
+            self._records_sig = sig
+            self._rebuild_record_cards(rows)
+        QTimer.singleShot(0, self._scroll_records_to_bottom)
+
+    def _rebuild_record_cards(self, rows):
         self._stop_record_player()
         self._selected_rec = None
         for card in list(self._record_cards):
@@ -1293,8 +1264,6 @@ class PageVoiceInput(QWidget):
             )
         self._update_empty_hint()
         self._sync_rec_play_sel()
-        if scroll_bottom:
-            QTimer.singleShot(0, self._scroll_records_to_bottom)
 
     def _add_record(self, text: str, audio_path: str = "", duration_sec: float = 0.0, txt_path: str = ""):
         """追加一张记录卡（录音 / 文传各自从 01 编号）。"""
@@ -1316,6 +1285,7 @@ class PageVoiceInput(QWidget):
         self._record_cards.append(card)
         n = self.records_layout.count()
         self.records_layout.insertWidget(max(0, n - 1), card)
+        card.show()
         self._update_empty_hint()
 
     def _scroll_records_to_bottom(self):
@@ -1368,7 +1338,7 @@ class PageVoiceInput(QWidget):
             return
         path = (getattr(card, "audio_path", "") or "").strip()
         if not path or not os.path.isfile(path):
-            self._log("没有可播放的声音文件")
+            self._log("没有可播放的声音文件", level="warn")
             return
         if card is self._playing_card:
             self._stop_record_player()
@@ -1416,7 +1386,7 @@ class PageVoiceInput(QWidget):
                 return
             except Exception:
                 pass
-        self._log((msg or "播放失败").replace("\n", " · "))
+        self._log((msg or "播放失败").replace("\n", " · "), level="err")
 
     def _play_record_path(self, card, path: str):
         self._stop_record_player()
@@ -1440,15 +1410,20 @@ class PageVoiceInput(QWidget):
         try:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
         except Exception as e:
-            self._log(f"无法播放：{e}")
+            self._log(f"无法播放：{e}", level="err")
 
     def _reset_idle(self):
+        self._close_preview()
+        if self._active_mode is not None:
+            self.waveform.samples.clear()
+            self.waveform.update()
+            self.draft.hide()
+        self._active_mode = None
         self._elapsed_timer.stop()
         self._state = "idle"
         self._recorder = None
         self._transcriber = None
         self._refresh_record_btn()
-        self._sync_mode_ui()
 
     # ── 主窗口回调注入 ───────────────────────────────────────────────
     def set_prefs_dirty_callback(self, fn):
@@ -1464,7 +1439,8 @@ class PageVoiceInput(QWidget):
         self._goto_paste_cb = fn
 
     def shutdown(self):
-        stop_qthread(self._deps_worker, name="voice_dependencies")
+        self._closing = True
+        self._close_preview()
         try:
             self._elapsed_timer.stop()
         except Exception:

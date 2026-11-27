@@ -23,6 +23,7 @@ _CRASH_KEEP_LAST = 2
 _CRASH_NAME_LEN = len("crash_YYYYMMDD_HHMMSS.log")
 
 _CONFIGURED = False
+_FILE_LOGGING_SUSPENDED = False
 _LOG_DIR: Optional[str] = None
 
 
@@ -157,8 +158,52 @@ def purge_old_crash_logs(
     return removed
 
 
+def suspend_file_logging() -> None:
+    """关掉 app.log 并拦住重新打开。导入 / 重置要替换或删除这个文件。
+
+    程序开着时日志句柄占着 app.log，Windows 上无法改名或删除。
+    挂一个空处理器，避免没处可写时把记录打到 stderr（pythonw 下会把进程打崩）。
+    """
+    global _CONFIGURED, _FILE_LOGGING_SUSPENDED
+    _FILE_LOGGING_SUSPENDED = True
+    root = logging.getLogger("deskassist")
+    for handler in list(root.handlers):
+        try:
+            handler.flush()
+        except Exception:
+            pass
+        try:
+            handler.close()
+        except Exception:
+            pass
+        try:
+            root.removeHandler(handler)
+        except Exception:
+            pass
+    if not any(isinstance(handler, logging.NullHandler) for handler in root.handlers):
+        root.addHandler(logging.NullHandler())
+    _CONFIGURED = False
+
+
+def resume_file_logging() -> None:
+    """恢复写入 app.log。"""
+    global _CONFIGURED, _FILE_LOGGING_SUSPENDED
+    _FILE_LOGGING_SUSPENDED = False
+    root = logging.getLogger("deskassist")
+    for handler in list(root.handlers):
+        if isinstance(handler, logging.NullHandler):
+            try:
+                root.removeHandler(handler)
+            except Exception:
+                pass
+    _CONFIGURED = False
+    _ensure_root_configured()
+
+
 def _ensure_root_configured() -> None:
     global _CONFIGURED
+    if _FILE_LOGGING_SUSPENDED:
+        return
     if _CONFIGURED:
         return
     _CONFIGURED = True

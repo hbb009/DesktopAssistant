@@ -14,7 +14,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 # 看图程序能直接打开的类型。界面上的勾选只在这张清单里。
 DEFAULT_EXTS: Tuple[str, ...] = (
-    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp",
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
     ".tif", ".tiff", ".ico", ".jfif", ".ppm", ".pgm",
 )
 PROG_ID = "DesktopAssistant.PhotoViewer"

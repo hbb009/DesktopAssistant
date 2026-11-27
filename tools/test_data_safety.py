@@ -1,4 +1,5 @@
 import json
+import logging
 import tempfile
 import unittest
 import zipfile
@@ -156,6 +157,47 @@ class DataSafetyTests(unittest.TestCase):
         with patch("win32crypt.CryptUnprotectData", return_value=("", b"test-secret")):
             prefs_secrets.unlock_api_keys(payload)
         self.assertEqual(payload["ollama_chat"]["api_key"], "test-secret")
+
+    def test_data_actions_are_instance_methods(self):
+        from pages.settings_section import SettingsSection
+
+        for name in ("_on_export", "_on_import", "_on_reset"):
+            self.assertNotIsInstance(SettingsSection.__dict__[name], staticmethod)
+
+    def test_suspended_log_releases_the_file(self):
+        from utils import logger as logger_mod
+
+        root = logging.getLogger("deskassist")
+        previous_handlers = list(root.handlers)
+        previous = (
+            logger_mod._LOG_DIR,
+            logger_mod._CONFIGURED,
+            logger_mod._FILE_LOGGING_SUSPENDED,
+        )
+        for handler in previous_handlers:
+            root.removeHandler(handler)
+        logger_mod._LOG_DIR = str(self.root)
+        logger_mod._CONFIGURED = False
+        logger_mod._FILE_LOGGING_SUSPENDED = False
+        try:
+            logger_mod.get_logger("deskassist.test")
+            target = self.root / "app.log"
+            self.assertTrue(target.is_file())
+            logger_mod.suspend_file_logging()
+            logger_mod.get_logger("deskassist.test").info("while suspended")
+            self.assertFalse(any(
+                isinstance(handler, logging.FileHandler) for handler in root.handlers
+            ))
+            os_replace = target.rename
+            os_replace(self.root / "app.log.bak")
+            self.assertFalse(target.exists())
+        finally:
+            for handler in list(root.handlers):
+                handler.close()
+                root.removeHandler(handler)
+            logger_mod._LOG_DIR, logger_mod._CONFIGURED, logger_mod._FILE_LOGGING_SUSPENDED = previous
+            for handler in previous_handlers:
+                root.addHandler(handler)
 
     def test_export_failure_keeps_existing_archive(self):
         self.backup.write_bytes(b"existing archive")

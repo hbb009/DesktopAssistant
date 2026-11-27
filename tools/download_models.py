@@ -8,7 +8,7 @@
   python tools/download_models.py --only hy-mt2
 """
 from __future__ import annotations
-import argparse, subprocess, sys
+import argparse, json, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,11 +31,23 @@ CATALOG = {
               "hf": "tencent/Hy-MT2-1.8B", "ms": "Tencent-Hunyuan/Hy-MT2-1.8B", "kind": "snapshot",
               "allow": ["*.json", "*.jinja", "*.txt", "*.model", "*.safetensors", "tokenizer*"]},
 }
+for key, name in (("qwen3-asr", "Qwen3-ASR-1.7B"), ("qwen25-omni", "Qwen2.5-Omni-3B")):
+    CATALOG[key] = {
+        "title": name, "local": name, "hf": f"Qwen/{name}", "ms": f"Qwen/{name}",
+        "kind": "snapshot", "allow": ["*.json", "*.txt", "*.jinja", "*.model", "*.safetensors"],
+    }
 
 def _ready(name: str) -> bool:
     d = MODEL / name
     if not d.is_dir():
         return False
+    if name in ("Qwen3-ASR-1.7B", "Qwen2.5-Omni-3B"):
+        try:
+            index = json.loads((d / "model.safetensors.index.json").read_text("utf-8"))
+            shards = set(index["weight_map"].values())
+            return (d / "config.json").is_file() and bool(shards) and all((d / f).is_file() for f in shards)
+        except (OSError, KeyError, ValueError):
+            return False
     if name == "CosyVoice":
         return (d / "cosyvoice").is_dir() or (d / "README.md").is_file()
     if name == "Hy-MT2-1.8B":

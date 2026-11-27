@@ -48,3 +48,4 @@ onnxruntime-gpu==1.26.0
 # 那里单独装 transformers>=5.6，不要在这里升级。
 sentencepiece>=0.1.99
 
+# 阅读器 Qwen3-TTS 安装在 runtime/reader-tts（见 README），避免改动主环境的 transformers。

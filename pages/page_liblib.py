@@ -43,6 +43,7 @@ from styles.style_all import (
 from utils.logger import get_logger
 from utils.cursor_toast import (
     show_cursor_toast, in_batch_download, batch_progress_prefix,
+    batch_signal_gen,
 )
 from utils.download_watchdog import (
     DownloadWatchdog, StalledDownloadError, find_socket,
@@ -1119,6 +1120,7 @@ class PageLiblib(QWidget):
                         bool(getattr(self, "_last_download_ok", False)),
                         note=(getattr(self, "_last_batch_note", None) or ""),
                         source="liblib",
+                        gen=batch_signal_gen(self),
                     )
                     return
                 w = w.parent()

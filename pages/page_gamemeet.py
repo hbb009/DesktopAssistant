@@ -18,16 +18,19 @@ import getpass
 import json
 import os
 import random
+import shutil
 import threading
 import time
 import uuid
 
-from PyQt5.QtCore import Qt, QTimer, QSize, pyqtSignal, QObject, QPointF
-from PyQt5.QtGui import QGuiApplication, QColor, QPainter, QPen, QIcon, QPixmap
+from PyQt5.QtCore import Qt, QTimer, QSize, pyqtSignal, QObject, QPointF, QRectF, QFileInfo
+from PyQt5.QtGui import (
+    QGuiApplication, QColor, QPainter, QPen, QIcon, QPixmap, QPainterPath, QBrush,
+)
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QFrame, QSizePolicy, QPlainTextEdit, QCheckBox,
-    QScrollArea, QSpinBox, QInputDialog,
+    QScrollArea, QSpinBox, QDialog, QFileIconProvider,
     QStackedWidget,
 )
 
@@ -38,8 +41,9 @@ from styles.style_all import (
 )
 from utils.gamemeet_net import (
     MeetHost, MeetClient, RoomBrowser, get_lan_ipv4, DEFAULT_PORT_HINT,
-    JUBAO_XIANPEN_NAMES, history_preview, HISTORY_CAP,
-    pick_unique_nickname, _nick_key, existing_nick_keys,
+    JUBAO_XIANPEN_NAMES, history_preview, HISTORY_CAP, SHARE_FILE_MAX,
+    pick_unique_nickname, _nick_key, existing_nick_keys, make_room_password,
+    _safe_share_filename,
 )
 from utils.flow_layout import FlowLayout
 from utils.logger import get_logger
@@ -146,6 +150,137 @@ def _trash_icon(color: str, size: int = 14) -> QIcon:
     return QIcon(pm)
 
 
+def _pen_icon(color: str, size: int = 14) -> QIcon:
+    """斜放的钢笔。绿色可写，灰色不可写。"""
+    size = max(12, int(size))
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    c = QColor(color)
+    s = float(size)
+    p.translate(s / 2.0, s / 2.0)
+    p.rotate(-42)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QBrush(c))
+    body_w = s * 0.20
+    body_h = s * 0.46
+    top = -s * 0.40
+    p.drawRoundedRect(QRectF(-body_w / 2.0, top, body_w, body_h), 1.4, 1.4)
+    nib = QPainterPath()
+    nib_top = top + body_h - 0.4
+    nib.moveTo(-body_w / 2.0, nib_top)
+    nib.lineTo(body_w / 2.0, nib_top)
+    nib.lineTo(0.0, nib_top + s * 0.22)
+    nib.closeSubpath()
+    p.drawPath(nib)
+    p.setPen(QPen(c, max(1.0, s * 0.06)))
+    p.drawLine(QPointF(0.0, nib_top), QPointF(0.0, nib_top + s * 0.16))
+    p.end()
+    return QIcon(pm)
+
+
+def _crown_icon(color: str = "#E0B84A", size: int = 14) -> QIcon:
+    size = max(12, int(size))
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    c = QColor(color)
+    s = float(size)
+    path = QPainterPath()
+    path.moveTo(s * 0.12, s * 0.74)
+    path.lineTo(s * 0.18, s * 0.36)
+    path.lineTo(s * 0.36, s * 0.56)
+    path.lineTo(s * 0.50, s * 0.20)
+    path.lineTo(s * 0.64, s * 0.56)
+    path.lineTo(s * 0.82, s * 0.36)
+    path.lineTo(s * 0.88, s * 0.74)
+    path.closeSubpath()
+    p.setPen(QPen(c, 1.0))
+    p.setBrush(QBrush(c))
+    p.drawPath(path)
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(QRectF(s * 0.44, s * 0.14, s * 0.12, s * 0.12))
+    p.end()
+    return QIcon(pm)
+
+
+def _eye_icon(color: str, size: int = 16, closed: bool = False) -> QIcon:
+    size = max(14, int(size))
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    c = QColor(color)
+    s = float(size)
+    pen = QPen(c, max(1.2, s * 0.08))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    eye = QPainterPath()
+    eye.moveTo(s * 0.12, s * 0.50)
+    eye.cubicTo(s * 0.28, s * 0.22, s * 0.72, s * 0.22, s * 0.88, s * 0.50)
+    eye.cubicTo(s * 0.72, s * 0.78, s * 0.28, s * 0.78, s * 0.12, s * 0.50)
+    p.drawPath(eye)
+    if not closed:
+        p.setBrush(QBrush(c))
+        p.drawEllipse(QRectF(s * 0.40, s * 0.40, s * 0.20, s * 0.20))
+    else:
+        p.drawLine(QPointF(s * 0.22, s * 0.78), QPointF(s * 0.78, s * 0.22))
+    p.end()
+    return QIcon(pm)
+
+
+def _local_file_urls(mime) -> list:
+    paths = []
+    if mime is None or not mime.hasUrls():
+        return paths
+    for url in mime.urls():
+        if url.isLocalFile():
+            path = url.toLocalFile()
+            if path:
+                paths.append(path)
+    return paths
+
+
+class _ShareDrop(QWidget):
+    """共享文件区：接受从资源管理器拖入的本地文件。"""
+    files_dropped = pyqtSignal(list)
+    hot_changed = pyqtSignal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event):
+        if _local_file_urls(event.mimeData()):
+            event.acceptProposedAction()
+            self.hot_changed.emit(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if _local_file_urls(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self.hot_changed.emit(False)
+        event.accept()
+
+    def dropEvent(self, event):
+        self.hot_changed.emit(False)
+        paths = _local_file_urls(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.files_dropped.emit(paths)
+
+
 class SharedDocEdit(QPlainTextEdit):
     """Shared doc: clipboard paste only while in a meeting."""
     host_paste = pyqtSignal(str, str)  # prior_text, new_text
@@ -192,6 +327,7 @@ class _Bridge(QObject):
     history = pyqtSignal(list)           # history snapshot
     history_del = pyqtSignal(str)        # entry id removed by host
     rooms = pyqtSignal(list)             # discovered rooms
+    share_file = pyqtSignal(object)      # {id, name, size, path}
 
 
 class PageGameMeet(QWidget):
@@ -230,11 +366,16 @@ class PageGameMeet(QWidget):
         self._can_edit = False  # idle: public doc not linked to clipboard
         self._applying_doc = False
         self._doc_rev = 0
-        self._user_rows = {}       # user_id -> (row_widget, checkbox, name_label)
+        self._user_rows = {}       # user_id -> (card, pen_button or None, name_label)
         self._history_items = []   # [{id, text, preview, ts}, ...] 本地持久 + 会议同步
         self._history_rows = []    # UI row widgets
         self._rooms = []
         self._room_cards = []      # UI card widgets
+        self._share_items = []     # {id, name, path, size, sent}
+        self._share_cards = []
+        self._share_hot = False
+        self._pw_dialog = None
+        self._file_icons = QFileIconProvider()
         self._browser: RoomBrowser | None = None
         self._pre_paste_text = ""  # 主机粘贴前正文快照
         self._clip_suppress = False
@@ -254,6 +395,7 @@ class PageGameMeet(QWidget):
         self._bridge.history.connect(self._on_history, _qc)
         self._bridge.history_del.connect(self._on_history_del, _qc)
         self._bridge.rooms.connect(self._on_rooms, _qc)
+        self._bridge.share_file.connect(self._on_remote_share, _qc)
 
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
@@ -406,11 +548,14 @@ class PageGameMeet(QWidget):
                 pass
         self._style_doc()
         self._style_nick_edit()
+        self._style_pw_edit()
         self._style_status()
         self._style_room_scroll()
         self._style_history_scroll()
+        self._style_share()
         self._rebuild_rooms_ui()
         self._rebuild_history_ui()
+        self._rebuild_share_ui()
 
     def _style_doc(self):
         bg = _input_bg()
@@ -437,6 +582,19 @@ class PageGameMeet(QWidget):
             f"background:transparent;border:none;outline:none;}}"
         )
 
+    def _style_pw_edit(self):
+        edit = getattr(self, "edit_room_pw", None)
+        if edit is None:
+            return
+        fg = _text_color()
+        bg = _input_bg()
+        bd = _border_color()
+        edit.setStyleSheet(
+            f"QLineEdit#GameMeetPwEdit{{"
+            f"background:{bg};color:{fg};border:1px solid {bd};border-radius:4px;"
+            f"padding:2px 6px;font-size:12px;}}"
+        )
+
     def _style_status(self):
         self.lbl_status.setStyleSheet(f"color:{_muted_color()};font-size:11px;")
 
@@ -450,6 +608,23 @@ class PageGameMeet(QWidget):
         self.history_scroll.setStyleSheet(
             "QScrollArea#GameMeetHistoryScroll{background:transparent;border:none;}"
             "QWidget#GameMeetHistoryInner{background:transparent;}"
+        )
+
+    def _style_share(self):
+        hint = getattr(self, "lbl_share_hint", None)
+        if hint is not None:
+            hint.setStyleSheet(f"color:{_muted_color()};font-size:11px;")
+        scroll = getattr(self, "share_scroll", None)
+        inner = getattr(self, "share_inner", None)
+        if scroll is None or inner is None:
+            return
+        bg = _input_bg()
+        bd = tk("ok") if self._share_hot else _border_color()
+        scroll.setStyleSheet(
+            "QScrollArea#GameMeetShareScroll{background:transparent;border:none;}"
+        )
+        inner.setStyleSheet(
+            f"QWidget#GameMeetShareInner{{background:{bg};border:1px dashed {bd};border-radius:8px;}}"
         )
 
     # ----- UI -----
@@ -490,6 +665,7 @@ class PageGameMeet(QWidget):
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(8)
+        rv.addWidget(self._build_share_card(), 0)
         rv.addWidget(self._build_history_card(), 1)
 
         split.addWidget(doc_col, 1)
@@ -561,6 +737,21 @@ class PageGameMeet(QWidget):
 
         row1 = QHBoxLayout()
         row1.setSpacing(8)
+
+        self.chk_no_pw = QCheckBox("免密码")
+        self.chk_no_pw.setFocusPolicy(Qt.NoFocus)
+        self.chk_no_pw.setChecked(False)
+        self.chk_no_pw.toggled.connect(self._on_no_pw_toggled)
+        row1.addWidget(self.chk_no_pw, 0)
+
+        self.edit_room_pw = QLineEdit(make_room_password())
+        self.edit_room_pw.setObjectName("GameMeetPwEdit")
+        self.edit_room_pw.setPlaceholderText("房间密码")
+        self.edit_room_pw.setMaxLength(32)
+        self.edit_room_pw.setMaximumWidth(112)
+        self.edit_room_pw.setFocusPolicy(Qt.ClickFocus)
+        row1.addWidget(self.edit_room_pw, 0)
+
         self.edit_nick = QLineEdit(_default_nickname())
         self.edit_nick.setObjectName("GameMeetNickEdit")
         self.edit_nick.setPlaceholderText("显示名称")
@@ -633,6 +824,35 @@ class PageGameMeet(QWidget):
         self.history_layout.addStretch(1)
         self.history_scroll.setWidget(self.history_inner)
         box.addWidget(self.history_scroll, 1)
+        return card
+
+    def _build_share_card(self) -> QFrame:
+        card = make_card("CardGameMeetShare")
+        self._func_cards.append(card)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+        box.setSpacing(6)
+        self._theme_titles.append(install_card_title(card, box, "共享文件"))
+
+        self.lbl_share_hint = QLabel("把文件拖到下面。房间里的人会看到同样的文件卡。")
+        self.lbl_share_hint.setWordWrap(True)
+        box.addWidget(self.lbl_share_hint)
+
+        self.share_scroll = QScrollArea()
+        self.share_scroll.setObjectName("GameMeetShareScroll")
+        self.share_scroll.setWidgetResizable(True)
+        self.share_scroll.setFrameShape(QFrame.NoFrame)
+        self.share_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.share_scroll.setFocusPolicy(Qt.NoFocus)
+        self.share_scroll.setFixedHeight(400)
+        self.share_inner = _ShareDrop()
+        self.share_inner.setObjectName("GameMeetShareInner")
+        self.share_inner.files_dropped.connect(self._on_files_dropped)
+        self.share_inner.hot_changed.connect(self._on_share_hot)
+        self.share_layout = FlowLayout(self.share_inner, margin=0, h_spacing=6, v_spacing=6)
+        self.share_scroll.setWidget(self.share_inner)
+        box.addWidget(self.share_scroll, 0)
+        self._style_share()
         return card
 
     # ----- room discovery -----
@@ -741,18 +961,28 @@ class PageGameMeet(QWidget):
                 )
                 hl.addWidget(title_lbl, 1)
 
-                btn_join = apply_mini_button(QPushButton("+"))
-                btn_join.setFixedSize(22, 18)
-                btn_join.setStyleSheet(
-                    "QPushButton{font-size:11px;padding:0 4px;min-height:18px;max-height:18px;}"
-                )
-                btn_join.setFocusPolicy(Qt.NoFocus)
-                can_join = (self._role is None) and (not in_room)
-                btn_join.setEnabled(can_join)
-                btn_join.clicked.connect(
-                    lambda _=False, _r=dict(r): self._join_room(_r)
-                )
-                hl.addWidget(btn_join, 0)
+                mine_host = in_room and self._role == "host"
+                if mine_host:
+                    btn_side = apply_mini_button(QPushButton("改密码"))
+                    btn_side.setFixedHeight(18)
+                    btn_side.setStyleSheet(
+                        "QPushButton{font-size:11px;padding:0 6px;min-height:18px;max-height:18px;}"
+                    )
+                    btn_side.setFocusPolicy(Qt.NoFocus)
+                    btn_side.clicked.connect(self._on_change_password)
+                else:
+                    btn_side = apply_mini_button(QPushButton("+"))
+                    btn_side.setFixedSize(22, 18)
+                    btn_side.setStyleSheet(
+                        "QPushButton{font-size:11px;padding:0 4px;min-height:18px;max-height:18px;}"
+                    )
+                    btn_side.setFocusPolicy(Qt.NoFocus)
+                    can_join = (self._role is None) and (not in_room)
+                    btn_side.setEnabled(can_join)
+                    btn_side.clicked.connect(
+                        lambda _=False, _r=dict(r): self._join_room(_r)
+                    )
+                hl.addWidget(btn_side, 0)
 
                 btn_leave = apply_mini_button(QPushButton("退出"))
                 btn_leave.setFixedHeight(18)
@@ -802,7 +1032,19 @@ class PageGameMeet(QWidget):
         self._last_host_ip = ip
         self.spin_port.setValue(port)
         self._dirty()
-        self._on_join()
+        need_pw = room.get("need_pw")
+        if need_pw is None:
+            need_pw = True
+        if need_pw:
+            self._open_password_dialog(
+                "加入会议",
+                "",
+                self._on_join,
+                allow_empty=False,
+                empty_tip="请输入房间密码",
+            )
+            return
+        self._on_join("")
 
     # ----- history -----
     def _history_file_path(self) -> str:
@@ -1343,6 +1585,13 @@ class PageGameMeet(QWidget):
         name = self.edit_nick.text().strip() or _default_nickname()
         self.edit_nick.setText(name)
         preferred = int(self.spin_port.value())
+        if self.chk_no_pw.isChecked():
+            room_pw = ""
+        else:
+            room_pw = self.edit_room_pw.text().strip()
+            if not room_pw:
+                room_pw = make_room_password()
+                self.edit_room_pw.setText(room_pw)
         host = MeetHost(
             display_name=name,
             on_roster=lambda users: self._bridge.roster.emit(list(users)),
@@ -1350,7 +1599,13 @@ class PageGameMeet(QWidget):
             on_status=lambda s: self._bridge.status.emit(str(s)),
             on_error=lambda e: self._bridge.error.emit(str(e)),
             on_history=lambda items: self._bridge.history.emit(list(items or [])),
+            on_file=lambda meta: self._bridge.share_file.emit(dict(meta or {})),
         )
+        try:
+            host.set_share_dir(self._share_dir())
+            host.set_password(room_pw)
+        except Exception:
+            log.exception("设置房间密码失败")
         self._host = host
         self._client = None
         self._role = "host"
@@ -1398,9 +1653,10 @@ class PageGameMeet(QWidget):
         self._update_conn_ui()
         self._rebuild_rooms_ui()
         self._refresh_local_endpoint_labels()
+        self._flush_pending_shares()
         self._dirty()
 
-    def _on_join(self):
+    def _on_join(self, join_code: str = ""):
         if self._role:
             self._notify("请先离开当前会议", error=False)
             return
@@ -1409,12 +1665,7 @@ class PageGameMeet(QWidget):
         if not host_ip:
             self._notify("请从房间卡片「+」加入", error=False)
             return
-        join_code, accepted = QInputDialog.getText(
-            self, "加入会议", "输入主持人提供的加入码", QLineEdit.Password
-        )
-        join_code = join_code.strip()
-        if not accepted or not join_code:
-            return
+        join_code = "" if join_code is None else str(join_code).strip()
 
         # hello 名必须与昵称框一致（空则写入默认 OS 名）
         name = self.edit_nick.text().strip() or _default_nickname()
@@ -1441,7 +1692,12 @@ class PageGameMeet(QWidget):
             on_history=lambda items: self._bridge.history.emit(list(items or [])),
             on_history_del=lambda eid: self._bridge.history_del.emit(str(eid or "")),
             on_nick_assign=lambda n, r: self._bridge.nick_assign.emit(str(n or ""), bool(r)),
+            on_file=lambda meta: self._bridge.share_file.emit(dict(meta or {})),
         )
+        try:
+            client.set_share_dir(self._share_dir())
+        except Exception:
+            log.exception("准备共享文件目录失败")
         # 先绑定角色，避免 connect 后早期信号走错 merge/主机路径
         self._client = client
         self._host = None
@@ -1476,9 +1732,13 @@ class PageGameMeet(QWidget):
             client.disconnect()
             return
         if error:
+            shown = str(error)
+            if "加入码" in shown:
+                shown = "密码不正确"
             self._on_leave()
-            self._notify(f"加入失败：{error}", error=True)
+            self._notify(f"加入失败：{shown}", error=True)
             return
+        self._flush_pending_shares()
         self._dirty()
 
     def _on_leave(self):
@@ -1520,8 +1780,14 @@ class PageGameMeet(QWidget):
         busy = self._role is not None
         self.btn_create.setEnabled(not busy)
         self.spin_port.setEnabled(not busy)
-        self.lbl_join_code.setVisible(self._host is not None)
-        self.lbl_join_code.setText(f"加入码  {self._host.join_code}" if self._host else "")
+        if hasattr(self, "chk_no_pw"):
+            self.chk_no_pw.setEnabled(not busy)
+        if hasattr(self, "edit_room_pw"):
+            self.edit_room_pw.setEnabled(not busy)
+            self.edit_room_pw.setVisible(not self.chk_no_pw.isChecked())
+        # 密码只出现在昵称行和改密码弹窗里，房间卡不再明文贴加入码
+        self.lbl_join_code.hide()
+        self.lbl_join_code.setText("")
         self._sync_host_clipboard_watch()
         self._sync_side_clipboard_slot_freeze()
 
@@ -1586,7 +1852,11 @@ class PageGameMeet(QWidget):
             bg = _input_bg()
             fg = _text_color()
             bd = _border_color()
-            muted = _muted_color()
+            try:
+                pen_on = tk("ok")
+            except Exception:
+                pen_on = "#22c55e"
+            pen_off = _muted_color()
             for u in users:
                 uid = str(u.get("id") or "")
                 name = str(u.get("name") or uid)
@@ -1609,26 +1879,32 @@ class PageGameMeet(QWidget):
                 top = QHBoxLayout()
                 top.setContentsMargins(0, 0, 0, 0)
                 top.setSpacing(0)
-                cb = QCheckBox()
-                cb.setChecked(can)
-                cb.setEnabled(is_host_ui)
-                cb.setFocusPolicy(Qt.NoFocus)
-                cb.setFixedSize(18, 18)
-                cb.setStyleSheet(
-                    "QCheckBox{spacing:0;}"
-                    "QCheckBox::indicator{width:15px;height:15px;}"
-                )
-                cb.stateChanged.connect(
-                    lambda _s, _uid=uid: self._on_toggle_edit(_uid)
-                )
-                top.addWidget(cb, 0)
-                top.addStretch(1)
+                mark = None
                 if is_host_user:
-                    badge = QLabel("主")
-                    badge.setStyleSheet(
-                        f"color:{muted};font-size:10px;background:transparent;border:none;"
+                    crown = QLabel()
+                    crown.setPixmap(_crown_icon().pixmap(14, 14))
+                    crown.setFixedSize(16, 16)
+                    crown.setStyleSheet("background:transparent;border:none;")
+                    top.addWidget(crown, 0)
+                else:
+                    mark = QPushButton()
+                    mark.setIcon(_pen_icon(pen_on if can else pen_off, 14))
+                    mark.setIconSize(QSize(14, 14))
+                    mark.setFixedSize(16, 16)
+                    mark.setFocusPolicy(Qt.NoFocus)
+                    mark.setFlat(True)
+                    mark.setProperty("can_edit", bool(can))
+                    mark.setStyleSheet(
+                        "QPushButton{background:transparent;border:none;padding:0;}"
                     )
-                    top.addWidget(badge, 0)
+                    clickable = is_host_ui or (mine and not can)
+                    if clickable:
+                        mark.setCursor(Qt.PointingHandCursor)
+                        mark.clicked.connect(
+                            lambda _=False, _uid=uid: self._on_pen_clicked(_uid)
+                        )
+                    top.addWidget(mark, 0)
+                top.addStretch(1)
                 vl.addLayout(top)
 
                 label = QLabel(name)
@@ -1642,25 +1918,313 @@ class PageGameMeet(QWidget):
                 vl.addWidget(label, 1)
 
                 self.roster_layout.addWidget(card)
-                self._user_rows[uid] = (card, cb, label)
+                self._user_rows[uid] = (card, mark, label)
         except Exception:
             log.exception("_rebuild_roster 失败")
 
-    def _on_toggle_edit(self, user_id: str):
+    def _on_pen_clicked(self, user_id: str):
+        row = self._user_rows.get(user_id)
+        can = False
+        if row and row[1] is not None:
+            can = bool(row[1].property("can_edit"))
+        if self._role == "host" and self._host:
+            if user_id == self._local_id:
+                return
+            try:
+                self._host.set_edit(user_id, not can)
+            except Exception:
+                log.exception("切换书写权失败")
+            return
+        if self._role != "client" or user_id != self._local_id or can:
+            return
+        if self._client is None:
+            return
+        try:
+            self._client.request_edit()
+            self._notify("已申请书写权限", error=False)
+        except Exception:
+            log.exception("申请书写权限失败")
+            self._notify("申请书写权限失败", error=True)
+
+    def _on_no_pw_toggled(self, checked: bool):
+        if not checked and hasattr(self, "edit_room_pw"):
+            if not self.edit_room_pw.text().strip():
+                self.edit_room_pw.setText(make_room_password())
+        if hasattr(self, "edit_room_pw"):
+            self.edit_room_pw.setVisible(not bool(checked))
+
+    def _open_password_dialog(self, title: str, initial: str, on_accept, allow_empty: bool, empty_tip: str = ""):
+        """改密码 / 加入会议共用。不用 exec_，避免再套一层事件循环。"""
+        old = self._pw_dialog
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        parent = self.window() or self
+        dlg = QDialog(parent)
+        dlg.setWindowTitle(title)
+        dlg.setModal(True)
+        dlg.setWindowFlags(Qt.Dialog | Qt.WindowCloseButtonHint)
+        dlg.setFixedWidth(320)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        edit = QLineEdit(initial or "")
+        edit.setEchoMode(QLineEdit.Password)
+        edit.setPlaceholderText("房间密码")
+        edit.setFocusPolicy(Qt.StrongFocus)
+        shown = {"on": False}
+
+        def _paint_eye():
+            try:
+                color = tk("text")
+            except Exception:
+                color = _text_color()
+            eye.setIcon(_eye_icon(color, 16, closed=shown["on"]))
+            eye.setText("隐藏" if shown["on"] else "显示")
+
+        def _toggle_echo():
+            shown["on"] = not shown["on"]
+            edit.setEchoMode(QLineEdit.Normal if shown["on"] else QLineEdit.Password)
+            _paint_eye()
+
+        eye = QPushButton()
+        eye.setFixedHeight(28)
+        eye.setMinimumWidth(72)
+        eye.setFocusPolicy(Qt.NoFocus)
+        eye.setCursor(Qt.PointingHandCursor)
+        eye.clicked.connect(_toggle_echo)
+        _paint_eye()
+        eye.setStyleSheet(
+            f"QPushButton{{background:{_input_bg()};color:{_text_color()};"
+            f"border:1px solid {_border_color()};border-radius:4px;padding:0 8px;}}"
+        )
+        fg = _text_color()
+        bg = _input_bg()
+        bd = _border_color()
+        edit.setStyleSheet(
+            f"QLineEdit{{background:{bg};color:{fg};border:1px solid {bd};"
+            f"border-radius:4px;padding:4px 8px;font-size:13px;}}"
+        )
+        row.addWidget(edit, 1)
+        row.addWidget(eye, 0)
+        lay.addLayout(row)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        btn_cancel = apply_medium_button(QPushButton("取消"))
+        btn_ok = apply_medium_button(QPushButton("确定"))
+        buttons.addWidget(btn_cancel, 0)
+        buttons.addWidget(btn_ok, 0)
+        lay.addLayout(buttons)
+
+        def _accept():
+            pw = edit.text()
+            if (not allow_empty) and (not str(pw).strip()):
+                if empty_tip:
+                    self._notify(empty_tip, error=False)
+                edit.setFocus()
+                return
+            dlg.done(1)
+            try:
+                on_accept(pw)
+            except Exception:
+                log.exception("密码弹窗确认失败")
+
+        btn_ok.clicked.connect(_accept)
+        btn_cancel.clicked.connect(dlg.reject)
+        edit.returnPressed.connect(_accept)
+        dlg.finished.connect(lambda *_: self._clear_pw_dialog(dlg))
+        self._pw_dialog = dlg
+        dlg.open()
+        edit.setFocus()
+
+    def _clear_pw_dialog(self, dlg):
+        if self._pw_dialog is dlg:
+            self._pw_dialog = None
+
+    def _on_change_password(self):
         if self._role != "host" or not self._host:
             return
-        row = self._user_rows.get(user_id)
-        if not row:
+        current = ""
+        try:
+            current = str(self._host.join_code or "")
+        except Exception:
+            current = ""
+        self._open_password_dialog(
+            "修改密码",
+            current,
+            self._apply_room_password,
+            allow_empty=True,
+        )
+
+    def _apply_room_password(self, password: str):
+        password = "" if password is None else str(password).strip()
+        if not self._host:
             return
-        _w, cb, _lb = row
-        can = cb.isChecked()
-        if user_id == self._local_id:
-            if not cb.isChecked():
-                cb.blockSignals(True)
-                cb.setChecked(True)
-                cb.blockSignals(False)
-            can = True
-        self._host.set_edit(user_id, can)
+        try:
+            self._host.set_password(password)
+        except Exception:
+            log.exception("修改房间密码失败")
+            self._notify("修改密码失败", error=True)
+            return
+        self.chk_no_pw.blockSignals(True)
+        self.chk_no_pw.setChecked(not bool(password))
+        self.chk_no_pw.blockSignals(False)
+        if password:
+            self.edit_room_pw.setText(password)
+        self.edit_room_pw.setVisible(not self.chk_no_pw.isChecked())
+        self._notify("房间已改为免密码" if not password else "已更新房间密码", error=False)
+
+    def _share_dir(self) -> str:
+        try:
+            from utils.app_paths import userdata_dir
+            root = os.path.join(userdata_dir(), "gamemeet_share")
+        except Exception:
+            root = os.path.join("userdata", "gamemeet_share")
+        os.makedirs(root, exist_ok=True)
+        return root
+
+    def _on_share_hot(self, on: bool):
+        self._share_hot = bool(on)
+        self._style_share()
+
+    def _on_files_dropped(self, paths):
+        added = 0
+        for path in paths or []:
+            path = os.path.abspath(str(path or ""))
+            if not path or not os.path.isfile(path):
+                name = os.path.basename(path) or path or "文件"
+                self._notify(f"未放入：{name}", error=False)
+                continue
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                self._notify(f"读不了：{os.path.basename(path)}", error=False)
+                continue
+            if size > SHARE_FILE_MAX:
+                self._notify(f"{os.path.basename(path)} 超过 8MB，未放入", error=False)
+                continue
+            fid = "f-" + uuid.uuid4().hex[:10]
+            name = os.path.basename(path)
+            dest = os.path.join(self._share_dir(), _safe_share_filename(fid, name))
+            try:
+                shutil.copy2(path, dest)
+            except Exception:
+                log.exception("复制共享文件失败")
+                self._notify(f"复制失败：{name}", error=True)
+                continue
+            self._share_items.append({
+                "id": fid,
+                "name": name,
+                "path": dest,
+                "size": int(size),
+                "sent": False,
+            })
+            added += 1
+        if added:
+            self._rebuild_share_ui()
+            self._flush_pending_shares()
+
+    def _flush_pending_shares(self):
+        for it in self._share_items:
+            if it.get("sent"):
+                continue
+            if self._send_share_item(it):
+                it["sent"] = True
+
+    def _send_share_item(self, it: dict) -> bool:
+        try:
+            if self._role == "host" and self._host:
+                self._host.share_file(it["id"], it["name"], it["path"])
+                return True
+            if self._role == "client" and self._client and getattr(self._client, "_running", False):
+                self._client.share_file(it["id"], it["name"], it["path"])
+                return True
+        except Exception:
+            log.exception("发送共享文件失败")
+            self._notify(f"发送失败：{it.get('name') or '文件'}", error=True)
+        return False
+
+    def _on_remote_share(self, meta):
+        if not isinstance(meta, dict):
+            return
+        fid = str(meta.get("id") or "")
+        path = str(meta.get("path") or "")
+        if not fid or not path or not os.path.isfile(path):
+            return
+        if any(str(it.get("id") or "") == fid for it in self._share_items):
+            return
+        name = str(meta.get("name") or os.path.basename(path) or "文件")
+        try:
+            size = int(meta.get("size") or os.path.getsize(path))
+        except (TypeError, ValueError, OSError):
+            size = 0
+        self._share_items.append({
+            "id": fid,
+            "name": name,
+            "path": path,
+            "size": size,
+            "sent": True,
+        })
+        self._rebuild_share_ui()
+
+    def _clear_share_cards(self):
+        lay = getattr(self, "share_layout", None)
+        if lay is None:
+            self._share_cards.clear()
+            return
+        for w in list(self._share_cards):
+            lay.removeWidget(w)
+            w.deleteLater()
+        self._share_cards.clear()
+
+    def _rebuild_share_ui(self):
+        lay = getattr(self, "share_layout", None)
+        if lay is None:
+            return
+        try:
+            self._clear_share_cards()
+            bg = _input_bg()
+            fg = _text_color()
+            bd = _border_color()
+            for it in self._share_items:
+                card = QFrame()
+                card.setObjectName("GameMeetFileCard")
+                card.setFocusPolicy(Qt.NoFocus)
+                card.setFixedSize(96, 86)
+                card.setStyleSheet(
+                    f"QFrame#GameMeetFileCard{{"
+                    f"background:{bg};border:1px solid {bd};border-radius:6px;}}"
+                )
+                vl = QVBoxLayout(card)
+                vl.setContentsMargins(6, 6, 6, 4)
+                vl.setSpacing(2)
+                icon_lbl = QLabel()
+                icon_lbl.setAlignment(Qt.AlignCenter)
+                icon_lbl.setStyleSheet("background:transparent;border:none;")
+                try:
+                    icon = self._file_icons.icon(QFileInfo(str(it.get("path") or "")))
+                    icon_lbl.setPixmap(icon.pixmap(28, 28))
+                except Exception:
+                    pass
+                vl.addWidget(icon_lbl, 0)
+                name = str(it.get("name") or "文件")
+                label = QLabel(name)
+                label.setWordWrap(True)
+                label.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+                label.setStyleSheet(
+                    f"color:{fg};font-size:11px;background:transparent;border:none;"
+                )
+                vl.addWidget(label, 1)
+                lay.addWidget(card)
+                self._share_cards.append(card)
+        except Exception:
+            log.exception("_rebuild_share_ui 失败")
 
     def _apply_editability(self):
         in_meet = self._role in ("host", "client")

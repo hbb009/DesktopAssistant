@@ -54,6 +54,7 @@ from styles.style_all import (
 from utils.logger import get_logger
 from utils.cursor_toast import (
     in_batch_download, set_batch_progress_note, show_cursor_toast,
+    batch_signal_gen, tag_batch_worker,
 )
 from utils.other_video_records import (
     PLAT_ORDER,
@@ -791,6 +792,7 @@ class PageOtherVideo(PageJimeng):
         self._clear_cards()
         self._emit_nav_progress(True, mode="busy")
         self._parse_worker = OtherParseWorker(url_text, "")
+        tag_batch_worker(self, self._parse_worker)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -907,6 +909,7 @@ class PageOtherVideo(PageJimeng):
         self._emit_nav_progress(True, 0, mode="progress")
 
         self._dl_worker = OtherDownloadWorker(jobs, save_dir, self._cancel_flag)
+        tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
         self._dl_worker.log.connect(self._log)
         self._dl_worker.done.connect(self._on_dl_done)
@@ -923,6 +926,7 @@ class PageOtherVideo(PageJimeng):
                         bool(getattr(self, "_last_download_ok", False)),
                         note=(getattr(self, "_last_batch_note", None) or ""),
                         source=src,
+                        gen=batch_signal_gen(self),
                     )
                     return
                 w = w.parent()

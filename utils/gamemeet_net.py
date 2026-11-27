@@ -1,10 +1,13 @@
 # utils/gamemeet_net.py
 # 游戏会议 — TCP JSON-lines 局域网同步 + UDP 房间发现（stdlib socket + threading）
-# 协议：hello / welcome / nick_assign / roster / set_edit / doc / history / history_add / history_del / ping / bye
-# 发现：UDP broadcast room_announce（与 TCP 分离）
+# 协议：hello / welcome / nick_assign / roster / set_edit / request_edit / doc /
+#       history / history_add / history_del / file_begin / file_part / file_end / ping / bye
+# 发现：UDP broadcast room_announce（need_pw 只表示要不要密码，密码本身不进广播）
 from __future__ import annotations
 
+import base64
 import json
+import os
 import queue
 import secrets
 import socket
@@ -19,6 +22,11 @@ ANNOUNCE_INTERVAL = 1.5    # 主机通告间隔（秒）
 ROOM_STALE_SEC = 5.0       # 无通告后移除房间
 
 HISTORY_CAP = 50
+SHARE_FILE_MAX = 8 * 1024 * 1024  # 单文件上限，避免把会议通道撑爆
+FILE_CHUNK_RAW = 24 * 1024
+
+# 口播友好：去掉 0/O/1/I
+_PW_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 # 轻量调试轨迹（进程内）；单元测试 / 排障可读最近事件
 _DEBUG_EVENTS: list = []
@@ -54,6 +62,151 @@ JUBAO_XIANPEN_NAMES = (
     "任云鹤", "陆怀真", "尹清秋", "夏听澜", "莫问尘",
     "柳如烟", "花映月", "石抱一", "金玉堂", "水清涟",
 )
+
+
+def make_room_password(n: int = 6) -> str:
+    """生成可口播的短密码。空密码表示免密码。"""
+    n = max(4, min(12, int(n or 6)))
+    return "".join(secrets.choice(_PW_ALPHABET) for _ in range(n))
+
+
+def passwords_match(expected: str, supplied) -> bool:
+    """房间密码比对。expected 为空表示免密码，任何 hello 都通过。"""
+    expected = "" if expected is None else str(expected)
+    if not expected:
+        return True
+    if not isinstance(supplied, str):
+        return False
+    try:
+        a = supplied.encode("utf-8")
+        b = expected.encode("utf-8")
+    except Exception:
+        return False
+    if len(a) != len(b):
+        return False
+    return secrets.compare_digest(a, b)
+
+
+def append_request_line(text: str, name: str) -> str:
+    """在共享正文末尾加一行「名字申请书写权限」。"""
+    name = " ".join(str(name or "").split()) or "成员"
+    line = f"{name}申请书写权限"
+    text = "" if text is None else str(text)
+    if not text:
+        return line
+    if text.endswith("\n"):
+        return text + line
+    return text + "\n" + line
+
+
+def _clean_file_id(raw) -> str:
+    fid = str(raw or "").strip()
+    if not fid or len(fid) > 40:
+        return ""
+    for ch in fid:
+        if ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_":
+            return ""
+    return fid
+
+
+def _safe_share_filename(file_id: str, name: str) -> str:
+    fid = _clean_file_id(file_id) or "file"
+    base = os.path.basename(str(name or "file"))
+    cleaned = []
+    for ch in base:
+        if ch in '\\/:*?"<>|' or ord(ch) < 32:
+            cleaned.append("_")
+        else:
+            cleaned.append(ch)
+    base = "".join(cleaned).strip().strip(".") or "file"
+    if len(base) > 80:
+        base = base[:80]
+    return f"{fid}_{base}"
+
+
+def iter_file_messages(file_id: str, name: str, path: str):
+    """把本地文件切成 JSON 行。超过 SHARE_FILE_MAX 直接拒绝。"""
+    fid = _clean_file_id(file_id)
+    if not fid:
+        raise ValueError("文件编号无效")
+    with open(path, "rb") as f:
+        data = f.read(SHARE_FILE_MAX + 1)
+    if len(data) > SHARE_FILE_MAX:
+        raise ValueError("文件超过 8MB")
+    shown = os.path.basename(str(name or path)) or "file"
+    yield {"type": "file_begin", "id": fid, "name": shown, "size": len(data)}
+    n = 0
+    for i in range(0, len(data), FILE_CHUNK_RAW):
+        chunk = data[i:i + FILE_CHUNK_RAW]
+        yield {
+            "type": "file_part",
+            "id": fid,
+            "n": n,
+            "b64": base64.b64encode(chunk).decode("ascii"),
+        }
+        n += 1
+    yield {"type": "file_end", "id": fid}
+
+
+class _FileAssembler:
+    """把 file_begin / file_part / file_end 收成一份完整字节。"""
+
+    def __init__(self):
+        self._cur = None
+
+    def begin(self, msg: dict) -> Optional[str]:
+        fid = _clean_file_id(msg.get("id"))
+        name = os.path.basename(str(msg.get("name") or "file")) or "file"
+        try:
+            size = int(msg.get("size") or 0)
+        except (TypeError, ValueError):
+            self._cur = None
+            return "大小无效"
+        if not fid or size < 0 or size > SHARE_FILE_MAX:
+            self._cur = None
+            return "文件不符合要求"
+        self._cur = {"id": fid, "name": name, "size": size, "buf": bytearray(), "next": 0}
+        return None
+
+    def part(self, msg: dict) -> Optional[str]:
+        cur = self._cur
+        fid = _clean_file_id(msg.get("id"))
+        if not cur or fid != cur["id"]:
+            return "文件片段对不上"
+        try:
+            n = int(msg.get("n"))
+        except (TypeError, ValueError):
+            self._cur = None
+            return "文件片段序号无效"
+        if n != cur["next"]:
+            self._cur = None
+            return "文件片段顺序不对"
+        try:
+            raw = base64.b64decode(str(msg.get("b64") or ""), validate=True)
+        except Exception:
+            self._cur = None
+            return "文件片段无法读取"
+        if len(cur["buf"]) + len(raw) > cur["size"]:
+            self._cur = None
+            return "文件比声明的更大"
+        cur["buf"].extend(raw)
+        cur["next"] += 1
+        return None
+
+    def end(self, msg: dict):
+        cur = self._cur
+        self._cur = None
+        fid = _clean_file_id(msg.get("id"))
+        if not cur or fid != cur["id"]:
+            return None
+        if len(cur["buf"]) != cur["size"]:
+            return None
+        return {
+            "id": cur["id"],
+            "name": cur["name"],
+            "size": cur["size"],
+            "data": bytes(cur["buf"]),
+        }
 
 
 def _nick_key(name: str) -> str:
@@ -238,7 +391,7 @@ class _PeerSender:
 
     def __init__(self, sock):
         self._sock = sock
-        self._pending = queue.Queue(maxsize=32)
+        self._pending = queue.Queue(maxsize=64)
         self._closed = threading.Event()
         threading.Thread(target=self._run, name="MeetPeerSend", daemon=True).start()
 
@@ -246,10 +399,20 @@ class _PeerSender:
         if self._closed.is_set():
             raise OSError("连接已关闭")
         try:
-            self._pending.put_nowait(message)
+            # 短暂等待，避免共享文件占满队列时把文档包直接判死
+            self._pending.put(message, timeout=1.5)
         except queue.Full as exc:
             self.close()
             raise OSError("对方接收过慢") from exc
+
+    def send_patient(self, message, timeout: float = 8.0):
+        """文件分片用：队列满就等，超时只放弃这一份文件，不拆会议连接。"""
+        if self._closed.is_set():
+            raise OSError("连接已关闭")
+        try:
+            self._pending.put(message, timeout=float(timeout))
+        except queue.Full as exc:
+            raise OSError("文件发送超时") from exc
 
     def close(self):
         self._closed.set()
@@ -309,11 +472,12 @@ def _recv_lines(sock: socket.socket, buf: bytearray):
 class RoomAnnouncer:
     """主机侧：周期性 UDP 广播本房间（title / nick / ip / tcp port）。"""
 
-    def __init__(self, host_id: str, nick: str, tcp_port: int, lan_ip: str = ""):
+    def __init__(self, host_id: str, nick: str, tcp_port: int, lan_ip: str = "", need_pw: bool = True):
         self.host_id = host_id
         self.nick = nick or "主机"
         self.tcp_port = int(tcp_port)
         self.lan_ip = lan_ip or get_lan_ipv4()
+        self._need_pw = bool(need_pw)
         self._running = False
         self._thr: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -321,6 +485,10 @@ class RoomAnnouncer:
     def set_nick(self, nick: str):
         with self._lock:
             self.nick = (nick or "").strip() or "主机"
+
+    def set_need_pw(self, need_pw: bool):
+        with self._lock:
+            self._need_pw = bool(need_pw)
 
     def set_endpoint(self, lan_ip: str, tcp_port: int):
         with self._lock:
@@ -344,6 +512,7 @@ class RoomAnnouncer:
             ip = self.lan_ip
             port = self.tcp_port
             hid = self.host_id
+            need_pw = bool(self._need_pw)
         title = f"{nick}的会议"
         obj = {
             "type": "room_announce",
@@ -353,6 +522,7 @@ class RoomAnnouncer:
             "title": title,
             "ip": ip,
             "port": port,
+            "need_pw": need_pw,
             "ts": time.time(),
         }
         return json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -479,6 +649,11 @@ class RoomBrowser:
                 nick = str(msg.get("nick") or "").strip() or "主机"
                 title = str(msg.get("title") or "").strip() or f"{nick}的会议"
                 host_id = str(msg.get("host_id") or "")
+                # 旧主机没带 need_pw：加入码一直是必填，按需要密码处理
+                if "need_pw" not in msg:
+                    need_pw = True
+                else:
+                    need_pw = bool(msg.get("need_pw"))
                 key = self._room_key({**msg, "ip": ip, "port": port})
                 entry = {
                     "key": key,
@@ -487,6 +662,7 @@ class RoomBrowser:
                     "title": title,
                     "ip": ip,
                     "port": port,
+                    "need_pw": need_pw,
                     "seen": time.time(),
                 }
                 with self._lock:
@@ -497,6 +673,7 @@ class RoomBrowser:
                         or prev.get("port") != port
                         or prev.get("title") != title
                         or prev.get("nick") != nick
+                        or bool(prev.get("need_pw")) != bool(need_pw)
                     )
                 if changed:
                     self._emit()
@@ -535,6 +712,7 @@ class MeetHost:
         on_status=None,
         on_error=None,
         on_history=None,
+        on_file=None,
     ):
         self.display_name = display_name or "主机"
         self.on_roster: Optional[Callable] = on_roster
@@ -542,6 +720,7 @@ class MeetHost:
         self.on_status: Optional[Callable] = on_status
         self.on_error: Optional[Callable] = on_error
         self.on_history: Optional[Callable] = on_history
+        self.on_file: Optional[Callable] = on_file
 
         self._sock: Optional[socket.socket] = None
         self._accept_th: Optional[threading.Thread] = None
@@ -556,6 +735,8 @@ class MeetHost:
         self._text = ""
         self._history = []  # [{id, text, preview, ts}, ...] 新在前
         self._announcer: Optional[RoomAnnouncer] = None
+        self._share_dir = ""
+        self._files = {}  # file_id -> {id, name, size, path}
 
     # ---- public ----
     def start(self, preferred_port: int = 0, *, bind_address: str = "0.0.0.0") -> tuple:
@@ -585,6 +766,7 @@ class MeetHost:
                 nick=self.display_name,
                 tcp_port=self.port,
                 lan_ip=self.lan_ip,
+                need_pw=bool(self.join_code),
             )
             self._announcer.start()
         self._emit_status(f"主持中 {self.lan_ip}:{self.port}")
@@ -617,6 +799,120 @@ class MeetHost:
             self._announcer.set_nick(self.display_name)
         self._emit_roster()
         self._broadcast({"type": "roster", "users": self._roster_list()}, exclude=None)
+
+    def set_password(self, password: str) -> str:
+        """空字符串 = 免密码。已在会成员保持连接，只影响之后的加入。"""
+        password = "" if password is None else str(password).strip()
+        with self._lock:
+            self.join_code = password
+        if self._announcer:
+            self._announcer.set_need_pw(bool(password))
+        return password
+
+    def set_share_dir(self, directory: str) -> None:
+        directory = os.path.abspath(str(directory or "").strip() or ".")
+        os.makedirs(directory, exist_ok=True)
+        self._share_dir = directory
+
+    def share_file(self, file_id: str, name: str, path: str) -> None:
+        """登记本地文件并分发给当前成员。调用方已经把文件放在可读路径上。"""
+        info = self._remember_file(file_id, name, path)
+        self._fanout_file(info, exclude_uid=None)
+
+    def _share_root(self) -> str:
+        if self._share_dir:
+            return self._share_dir
+        root = os.path.join(os.path.abspath("."), "userdata", "gamemeet_share")
+        os.makedirs(root, exist_ok=True)
+        self._share_dir = root
+        return root
+
+    def _remember_file(self, file_id: str, name: str, path: str) -> dict:
+        fid = _clean_file_id(file_id)
+        if not fid:
+            raise ValueError("文件编号无效")
+        path = os.path.abspath(path)
+        if not os.path.isfile(path):
+            raise ValueError("文件不存在")
+        size = os.path.getsize(path)
+        if size > SHARE_FILE_MAX:
+            raise ValueError("文件超过 8MB")
+        info = {
+            "id": fid,
+            "name": os.path.basename(str(name or path)) or "file",
+            "size": int(size),
+            "path": path,
+        }
+        with self._lock:
+            self._files[fid] = dict(info)
+        return info
+
+    def _write_share_bytes(self, file_id: str, name: str, data: bytes) -> str:
+        root = self._share_root()
+        dest = os.path.join(root, _safe_share_filename(file_id, name))
+        tmp = dest + ".part"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, dest)
+        return dest
+
+    def _send_file_to(self, sender, info: dict) -> None:
+        path = info.get("path") or ""
+        if not path or not os.path.isfile(path):
+            return
+        for msg in iter_file_messages(info["id"], info["name"], path):
+            sender.send_patient(msg)
+
+    def _fanout_file(self, info: dict, exclude_uid: Optional[str]) -> None:
+        with self._lock:
+            targets = [
+                (uid, c.get("sender"))
+                for uid, c in self._clients.items()
+                if uid != exclude_uid and c.get("sender") is not None
+            ]
+        if not targets:
+            return
+
+        def run():
+            for _uid, sender in targets:
+                try:
+                    self._send_file_to(sender, info)
+                except Exception:
+                    pass
+
+        threading.Thread(target=run, name="MeetShareFile", daemon=True).start()
+
+    def _push_files_to(self, sender) -> None:
+        with self._lock:
+            files = [dict(x) for x in self._files.values()]
+        if not files:
+            return
+
+        def run():
+            for info in files:
+                try:
+                    self._send_file_to(sender, info)
+                except Exception:
+                    return
+
+        threading.Thread(target=run, name="MeetSharePush", daemon=True).start()
+
+    def append_write_request(self, name: str, from_id: Optional[str] = None):
+        """把申请行写进权威正文并广播。不记历史。"""
+        from_id = from_id or self.host_id
+        with self._lock:
+            text = append_request_line(self._text, name)
+            self._rev += 1
+            self._text = text
+            rev = self._rev
+            payload = {"type": "doc", "rev": rev, "text": text, "from": from_id}
+        self._broadcast(payload, exclude=None)
+        if self.on_doc:
+            try:
+                self.on_doc(rev, text, from_id)
+            except Exception:
+                pass
+        return rev
 
     def set_edit(self, user_id: str, can_edit: bool):
         with self._lock:
@@ -915,9 +1211,7 @@ class MeetHost:
         sender = None
         try:
             hello = next(_recv_lines(conn, buf), {})
-            supplied = hello.get("join_code")
-            if (hello.get("type") != "hello" or not isinstance(supplied, str)
-                    or not secrets.compare_digest(supplied.encode("utf-8"), self.join_code.encode("ascii"))):
+            if hello.get("type") != "hello" or not passwords_match(self.join_code, hello.get("join_code")):
                 _send_line(conn, {"type": "auth_error"})
                 return
             conn.settimeout(60.0)
@@ -951,10 +1245,12 @@ class MeetHost:
                     })
                 self._clients[user_id] = {
                     "sender": sender, "name": name, "can_edit": False, "addr": addr,
+                    "files": _FileAssembler(),
                 }
             self._emit_roster()
             self._broadcast({"type": "roster", "users": self._roster_list()}, exclude=None)
             self._emit_status(f"{name} 已加入")
+            self._push_files_to(sender)
 
             while self._running:
                 try:
@@ -1048,8 +1344,67 @@ class MeetHost:
                 except Exception:
                     pass
             return
+        if mtype == "request_edit":
+            with self._lock:
+                info = self._clients.get(user_id)
+                if not info or info.get("can_edit"):
+                    return
+                name = info.get("name") or "成员"
+            self.append_write_request(str(name), from_id=user_id)
+            return
+        if mtype in ("file_begin", "file_part", "file_end"):
+            self._handle_client_file(user_id, msg)
+            return
         if mtype == "set_edit":
             return
+
+    def _handle_client_file(self, user_id: str, msg: dict):
+        with self._lock:
+            info = self._clients.get(user_id)
+            if not info:
+                return
+            asm = info.get("files")
+            if asm is None:
+                asm = _FileAssembler()
+                info["files"] = asm
+        mtype = msg.get("type")
+        err = None
+        done = None
+        try:
+            if mtype == "file_begin":
+                err = asm.begin(msg)
+            elif mtype == "file_part":
+                err = asm.part(msg)
+            elif mtype == "file_end":
+                done = asm.end(msg)
+                if done is None:
+                    err = "文件不完整"
+        except Exception:
+            err = "文件接收失败"
+        if err:
+            self._emit_error(f"共享文件未收下：{err}")
+            return
+        if not done:
+            return
+        try:
+            path = self._write_share_bytes(done["id"], done["name"], done["data"])
+            stored = {
+                "id": done["id"],
+                "name": done["name"],
+                "size": done["size"],
+                "path": path,
+            }
+            with self._lock:
+                self._files[done["id"]] = dict(stored)
+        except Exception as exc:
+            self._emit_error(f"共享文件保存失败：{exc}")
+            return
+        if self.on_file:
+            try:
+                self.on_file(dict(stored))
+            except Exception:
+                pass
+        self._fanout_file(stored, exclude_uid=user_id)
 
     def _drop_client(self, user_id: str):
         with self._lock:
@@ -1077,6 +1432,7 @@ class MeetClient:
         on_history=None,
         on_history_del=None,
         on_nick_assign=None,
+        on_file=None,
     ):
         self.display_name = display_name or "用户"
         self.on_roster = on_roster
@@ -1087,6 +1443,7 @@ class MeetClient:
         self.on_history = on_history
         self.on_history_del = on_history_del
         self.on_nick_assign = on_nick_assign
+        self.on_file = on_file
 
         self._sock: Optional[socket.socket] = None
         self._sender: Optional[_PeerSender] = None
@@ -1097,6 +1454,8 @@ class MeetClient:
         self.host_id = ""
         self._can_edit = False
         self._rev = 0
+        self._share_dir = ""
+        self._files_asm = _FileAssembler()
         self._text = ""
         self._roster = []
         self._history = []
@@ -1164,6 +1523,70 @@ class MeetClient:
             try:
                 sender.send({"type": "hello", "name": self.display_name, "role": "client"})
             except OSError:
+                pass
+
+    def set_share_dir(self, directory: str) -> None:
+        directory = os.path.abspath(str(directory or "").strip() or ".")
+        os.makedirs(directory, exist_ok=True)
+        self._share_dir = directory
+
+    def request_edit(self) -> None:
+        """没有书写权时，请主机在共享正文末尾加一行申请。"""
+        sender = self._sender
+        if sender is None or not self._running or self._can_edit:
+            return
+        try:
+            sender.send({"type": "request_edit"})
+        except OSError as exc:
+            self._emit_error(f"申请书写权限失败: {exc}")
+
+    def share_file(self, file_id: str, name: str, path: str) -> None:
+        sender = self._sender
+        if sender is None or not self._running:
+            return
+        path = os.path.abspath(path)
+        fid = _clean_file_id(file_id)
+        shown = os.path.basename(str(name or path)) or "file"
+
+        def run():
+            try:
+                for msg in iter_file_messages(fid, shown, path):
+                    sender.send_patient(msg)
+            except Exception as exc:
+                self._emit_error(f"发送共享文件失败: {exc}")
+
+        threading.Thread(target=run, name="MeetClientShare", daemon=True).start()
+
+    def _share_root(self) -> str:
+        if self._share_dir:
+            return self._share_dir
+        root = os.path.join(os.path.abspath("."), "userdata", "gamemeet_share")
+        os.makedirs(root, exist_ok=True)
+        self._share_dir = root
+        return root
+
+    def _accept_shared_file(self, done: dict) -> None:
+        if not done:
+            return
+        try:
+            root = self._share_root()
+            dest = os.path.join(root, _safe_share_filename(done["id"], done["name"]))
+            tmp = dest + ".part"
+            with open(tmp, "wb") as f:
+                f.write(done["data"])
+            os.replace(tmp, dest)
+        except Exception as exc:
+            self._emit_error(f"保存共享文件失败: {exc}")
+            return
+        if self.on_file:
+            try:
+                self.on_file({
+                    "id": done["id"],
+                    "name": done["name"],
+                    "size": done["size"],
+                    "path": dest,
+                })
+            except Exception:
                 pass
 
     def publish_doc(self, text: str):
@@ -1434,5 +1857,25 @@ class MeetClient:
             self._emit_status("主机已结束会议")
             return
         if mtype == "ping":
+            return
+        if mtype == "file_begin":
+            err = self._files_asm.begin(msg)
+            if err:
+                self._emit_error(f"共享文件未收下：{err}")
+            return
+        if mtype == "file_part":
+            err = self._files_asm.part(msg)
+            if err:
+                self._emit_error(f"共享文件未收下：{err}")
+            return
+        if mtype == "file_end":
+            try:
+                done = self._files_asm.end(msg)
+            except Exception:
+                done = None
+            if done:
+                self._accept_shared_file(done)
+            else:
+                self._emit_error("共享文件未收下：文件不完整")
             return
 

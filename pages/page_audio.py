@@ -27,7 +27,9 @@ from pages.page_douyin import (
     make_filename,
     _ElideLabel,
 )
-from utils.cursor_toast import set_batch_progress_note, show_cursor_toast
+from utils.cursor_toast import (
+    set_batch_progress_note, show_cursor_toast, batch_signal_gen, tag_batch_worker,
+)
 from utils.logger import get_logger
 from utils.qishui_records import (
     KIND_ORDER,
@@ -238,6 +240,7 @@ class PageQishui(PageDouyin):
         self._log("开始解析…")
         self._emit_nav_progress(True, mode="busy")
         self._parse_worker = ParseWorker(url_text, "")
+        tag_batch_worker(self, self._parse_worker)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -551,6 +554,7 @@ class PageQishui(PageDouyin):
             bool(getattr(self, "_last_download_ok", False)),
             (getattr(self, "_last_batch_note", None) or ""),
             "qishui",
+            batch_signal_gen(self),
         )
         w = self
         try:

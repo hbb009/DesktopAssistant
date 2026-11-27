@@ -71,6 +71,7 @@ _PAGE_ATTR = {
     "region_rec": "page_region_rec",
     "ratio": "page_ratio",
     "dir_link": "page_dir_link",
+    "disk_analysis": "page_disk_analysis",
     "tz_fx": "page_tz_fx",
     "ollama": "page_ollama",
 }

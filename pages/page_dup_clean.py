@@ -1603,6 +1603,7 @@ class _SequenceIndex:
         self._ignore_ext = ignore_ext
         self._groups = defaultdict(lambda: defaultdict(list))
         self._reports = {}
+        self._report_stats = {}
 
     def add(self, path, name):
         folder = os.path.dirname(path)
@@ -1611,6 +1612,11 @@ class _SequenceIndex:
         if ext == ".txt" and ("缺失" in stem or "清单" in stem):
             if name == self._report_name or folder not in self._reports:
                 self._reports[folder] = path
+            if name == self._report_name:
+                try:
+                    self._report_stats[folder] = os.stat(path, follow_symlinks=False)
+                except OSError:
+                    log.debug("无法获取清单状态 %s", path, exc_info=True)
         if ext in (".tmp", ".part"):
             return
         number = self._number.search(stem)
@@ -1633,7 +1639,7 @@ class _SequenceIndex:
             return False
         return True
 
-    def results(self, should_stop):
+    def results(self, should_stop, complete_reports):
         results = []
         for folder, groups in sorted(self._groups.items(), key=lambda item: os.path.normcase(item[0])):
             if should_stop():
@@ -1649,6 +1655,7 @@ class _SequenceIndex:
             count = 0
             labels = []
             fill_ranges = []
+            checked_sequence = False
             for (prefix_key, ext), items in sorted(groups.items()):
                 if should_stop():
                     return results
@@ -1663,6 +1670,7 @@ class _SequenceIndex:
                 elif len(numbers) < 2 or (width == 8 and all(map(self._looks_like_date, numbers))):
                     continue
 
+                checked_sequence = True
                 previous = start - 1
                 numbers.append(end + 1)
                 for number in numbers:
@@ -1681,19 +1689,79 @@ class _SequenceIndex:
                     "folder": folder, "total_missing": count, "labels": labels,
                     "fill_ranges": fill_ranges,
                 })
+            elif folder in self._report_stats:
+                complete_reports.append((folder, report, self._report_stats[folder], checked_sequence))
         return results
+
+    @staticmethod
+    def remove_complete_reports(candidates, incomplete_dirs, should_stop):
+        from pages.page_gallery import folder_image_stems, parse_missing_report, parse_missing_report_files
+        removed = failed = 0
+        for folder, report, original, checked_sequence in candidates:
+            if should_stop():
+                break
+            if folder in incomplete_dirs:
+                continue
+            try:
+                # 旧版解析器遇到不可读文件会返回空字段，清理前先确认可读。
+                with open(report, encoding="utf-8-sig", errors="replace") as stream:
+                    gallery_report = stream.readline(100).strip() == "图集下载未完成报告"
+                expected = parse_missing_report(report)["expected_count"]
+                listed = parse_missing_report_files(report)
+                if gallery_report:
+                    stems = folder_image_stems(folder)
+                else:
+                    with os.scandir(folder) as entries:
+                        stems = {
+                            os.path.splitext(entry.name)[0].casefold() for entry in entries
+                            if entry.path != report and not entry.name.lower().endswith((".tmp", ".part"))
+                            and not _skip_entry(entry) and entry.is_file(follow_symlinks=False)
+                        }
+                numbers = {int(s) for s in stems if s.isascii() and s.isdigit()}
+                if expected:
+                    if sum(1 for n in numbers if 1 <= n <= expected) != expected:
+                        continue
+                if not stems or not (expected or listed or checked_sequence):
+                    continue
+                required = [os.path.splitext(name)[0].casefold() for name, _ in listed]
+                if any(s not in stems and not (s.isascii() and s.isdigit() and int(s) in numbers)
+                       for s in required):
+                    continue
+                # 下载器可能在扫描期间改写清单，留给下一次检查处理。
+                current = os.stat(report, follow_symlinks=False)
+                if not os.path.samestat(original, current) or (
+                    original.st_mtime_ns, original.st_size
+                ) != (current.st_mtime_ns, current.st_size):
+                    continue
+                if should_stop():
+                    break
+                os.remove(report)
+                removed += 1
+            except FileNotFoundError:
+                continue
+            except OSError:
+                failed += 1
+                log.warning("序列检查清理清单失败 %s", report, exc_info=True)
+        return removed, failed
 
 
 def _ext_filt(ext_filter):
     return _as_ext_filt(ext_filter)
 
 
-def walk_files(roots, filt, should_stop, visitor):
+def walk_files(roots, filt, should_stop, visitor, *, incomplete_dirs=None):
     """遍历这些根目录下的普通文件。返回 (文件数, 文件夹数, 错误数, 是否取消)。"""
     files = 0
     folders = 0
     errors = 0
     seen_dir = set()
+
+    def record_error(folder):
+        nonlocal errors
+        errors += 1
+        if incomplete_dirs is not None:
+            incomplete_dirs.add(folder)
+
     for root in roots:
         if should_stop and should_stop():
             return files, folders, errors, True
@@ -1710,7 +1778,7 @@ def walk_files(roots, filt, should_stop, visitor):
             try:
                 iterator = os.scandir(current)
             except OSError:
-                errors += 1
+                record_error(current)
                 continue
             with iterator:
                 for entry in iterator:
@@ -1721,7 +1789,7 @@ def walk_files(roots, filt, should_stop, visitor):
                     try:
                         is_dir = entry.is_dir(follow_symlinks=False)
                     except OSError:
-                        errors += 1
+                        record_error(current)
                         continue
                     if is_dir:
                         stack.append(entry.path)
@@ -1730,14 +1798,14 @@ def walk_files(roots, filt, should_stop, visitor):
                         if not entry.is_file(follow_symlinks=False):
                             continue
                     except OSError:
-                        errors += 1
+                        record_error(current)
                         continue
                     if _ext_blocked(filt, entry.name):
                         continue
                     try:
                         st = entry.stat(follow_symlinks=False)
                     except OSError:
-                        errors += 1
+                        record_error(current)
                         continue
                     files += 1
                     if visitor is not None:
@@ -1816,8 +1884,16 @@ class _MultiScanWorker(QThread):
                 self.progress.emit(checked, path)
 
         scan_filter = _ext_filt(self._ext_filter) if sequences is None else None
-        _files, _folders, errors, cancelled = walk_files(roots, scan_filter, self._halt, _on_file)
-        gaps = sequences.results(self._halt) if sequences is not None and not cancelled else []
+        incomplete_dirs = set()
+        _files, _folders, errors, cancelled = walk_files(
+            roots, scan_filter, self._halt, _on_file, incomplete_dirs=incomplete_dirs,
+        )
+        gaps, complete_reports = [], []
+        removed = failed = 0
+        if sequences is not None and not cancelled:
+            gaps = sequences.results(self._halt, complete_reports)
+            if complete_reports and not self._halt():
+                removed, failed = sequences.remove_complete_reports(complete_reports, incomplete_dirs, self._halt)
         cancelled = cancelled or self._halt()
         self.finished_scan.emit({
             "cancelled": cancelled,
@@ -1826,6 +1902,8 @@ class _MultiScanWorker(QThread):
             "name_groups": index.name_groups if index is not None else 0,
             "suspect_groups": index.suspect_groups if index is not None else 0,
             "sequence_gaps": [] if cancelled else gaps,
+            "reports_removed": removed,
+            "report_cleanup_errors": failed,
         })
 
 
@@ -2337,13 +2415,22 @@ class MultiDupDialog(QDialog):
         err_n = int(info.get("errors") or 0)
         if err_n:
             summary += f"，已跳过 {err_n} 处无法访问的项目"
+        cleanup_note = ""
+        if info.get("reports_removed"):
+            cleanup_note = f"已清理 {info['reports_removed']} 份缺失文件清单"
+        if info.get("report_cleanup_errors"):
+            if cleanup_note:
+                cleanup_note += "，"
+            cleanup_note += f"{info['report_cleanup_errors']} 份清单清理失败"
+        if cleanup_note:
+            summary += "，" + cleanup_note
         self.scan_summary = summary
         if self._is_sequence:
-            self._present_sequence_result(info, done, err_n, gaps, missing)
+            self._present_sequence_result(info, done, err_n, gaps, missing, cleanup_note)
         else:
             self._present_duplicate_result(info, done, err_n, name_n, sus_n)
 
-    def _present_sequence_result(self, info, done, errors, gaps, missing):
+    def _present_sequence_result(self, info, done, errors, gaps, missing, cleanup_note):
         incomplete = info.get("error") or info.get("cancelled") or info.get("empty")
         if not incomplete and done:
             self._metrics["folders"].setText(f"{len(gaps):,}")
@@ -2373,6 +2460,8 @@ class MultiDupDialog(QDialog):
 
         if errors and not info.get("error"):
             detail = f"{detail} 已跳过 {errors:,} 处无法访问的项目。"
+        if cleanup_note:
+            detail += f" {cleanup_note}。"
         self._set_status(title, color, detail, info.get("error"))
 
         compact_height = self.layout().sizeHint().height()

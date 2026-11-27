@@ -33,9 +33,9 @@ _PREFS_VERSION = 1
 DEFAULT_SIDE_ORDER = (
     "video", "audio", "gallery", "fast", "shot", "region_rec",
     "@hdr:assistant",
-    "boot", "paste", "img_proc", "voice", "auk", "points", "ratio", "prompt", "text_edit",
+    "boot", "paste", "img_proc", "video_proc", "voice", "auk", "points", "ratio", "prompt", "text_edit",
     "@hdr:tool",
-    "ollama", "tz_fx", "sub_usage", "pixel_board", "dir_link", "gameassist", "gamebrain", "gamemeet",
+    "ollama", "tz_fx", "sub_usage", "pixel_board", "dir_link", "disk_analysis", "gameassist", "gamebrain", "gamemeet",
 )
 
 # 本程序 user.txt 必须具备的顶层段（至少命中这些才算「像本程序配置」）
@@ -343,7 +343,10 @@ def default_prefs() -> Dict[str, Any]:
         "voice_input": {
             "record_mode": "click",  # hold=A 按住松手 | click=B 点击切换
             "model": "",             # 空=页面按本机模型挑默认
-            "language": "zh",
+        },
+        # 视频处理：抽出的音频放在视频旁边，这里只记格式
+        "video_proc": {
+            "format": "copy",  # copy=原音轨 | mp3 | wav | m4a
         },
         # 文本编辑：前缀符号历史（原属于语音录入，v9.17 拆分后独立成页）
         "text_editor": {
@@ -401,6 +404,7 @@ def default_prefs() -> Dict[str, Any]:
             "video": False,
             "gallery": False,
             "auto_process": False,
+            "whitelist_enabled": False,
             # 侧栏剪贴板归属："" | paste | gamebrain | gamemeet（互斥，默认无）
             "clipboard_owner": "",
             # 静默复制（全局 F7，把前台选中文字推入归属页）总开关；关=注销 F7
@@ -738,6 +742,11 @@ def load_user_prefs() -> Tuple[Dict[str, Any], bool]:
                 log.info("其它视频保存目录已统一为公共保存根下 Video")
         except Exception:
             log.exception("迁移其它视频保存目录失败")
+        try:
+            from utils.app_paths import sync_gallery_eh_save_path
+            sync_gallery_eh_save_path(merged)
+        except Exception:
+            log.exception("改挂 e-hentai 公共保存目录失败")
         try:
             if migrate_clipboard_whitelist(merged):
                 log.info("预下载白名单已升级 rev=%s", _WHITELIST_REV)

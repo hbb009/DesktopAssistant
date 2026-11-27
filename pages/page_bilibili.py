@@ -10,6 +10,8 @@ import re
 import time
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+from utils.download_reuse import MediaProbes, completed_file, remember_file
+from urllib.parse import parse_qs, urlsplit
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
@@ -43,6 +45,7 @@ from styles.style_all import (
 )
 from utils.cursor_toast import (
     show_cursor_toast, in_batch_download, batch_progress_prefix,
+    batch_signal_gen, tag_batch_worker,
 )
 from utils.download_watchdog import (
     DownloadWatchdog, StalledDownloadError, find_socket,
@@ -657,7 +660,7 @@ def _has_downloadable_formats(info: dict) -> bool:
     return False
 
 
-def _strategy_accept(info: dict, log=None) -> bool:
+def _strategy_accept(info: dict, log=None, probe=None) -> bool:
     """判断本策略结果是否可用。
 
     - 有自适应（视频轨+音频轨）：直接接受（高画质靠 yt-dlp 合并，不强制直链探测）
@@ -675,7 +678,7 @@ def _strategy_accept(info: dict, log=None) -> bool:
         return False
     with ThreadPoolExecutor(max_workers=min(6, len(fmts))) as pool:
         futs = [
-            pool.submit(_probe_media_url, f.get("url") or "", f.get("http_headers"))
+            pool.submit(probe or _probe_media_url, f.get("url") or "", f.get("http_headers"))
             for f in fmts
         ]
         ok = any(fut.result() for fut in futs)
@@ -684,7 +687,7 @@ def _strategy_accept(info: dict, log=None) -> bool:
     return ok
 
 
-def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None) -> dict:
+def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None, probe=None) -> dict:
     """线程池工作函数：跑一套提取策略，不抛异常，结果打包成 dict 返回。"""
     name = strat["name"]
     opts = _base_ydl_opts(
@@ -707,7 +710,7 @@ def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None)
         max_q = _max_video_quality(info)
         dims = _best_video_dims_label(info)
         adaptive = _has_adaptive(info)
-        if not _strategy_accept(info, log=log):
+        if not _strategy_accept(info, log=log, probe=probe):
             if log:
                 extra = f" · {dims}" if dims else ""
                 if n_all:
@@ -738,7 +741,7 @@ def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None)
         return {"ok": False, "err": e}
 
 
-def extract_with_strategies(url: str, cookie_path: str = "", log=None):
+def extract_with_strategies(url: str, cookie_path: str = "", log=None, probe=None):
     """多策略解析，全部尝试后选分数最高的一个。
 
     以前是 for 循环逐套策略同步执行——每套都是一次完整的 yt-dlp 网络请求，
@@ -760,11 +763,12 @@ def extract_with_strategies(url: str, cookie_path: str = "", log=None):
 
     best = None  # (score, max_q, n_ok, info, profile)
     last_err = None
+    probe = probe or MediaProbes(_probe_media_url)
     max_workers = min(4, len(strategies))
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = [
-            pool.submit(_run_one_extract_strategy, url, cookie_path, strat, log)
+            pool.submit(_run_one_extract_strategy, url, cookie_path, strat, log, probe)
             for strat in strategies
         ]
         for fut in futs:
@@ -886,8 +890,9 @@ class YtParseWorker(QThread):
             def _lg(msg, level="info"):
                 self.log.emit(msg, level)
 
+            probe = MediaProbes(_probe_media_url)
             info, profile = extract_with_strategies(
-                url, self.cookie_path, log=_lg
+                url, self.cookie_path, log=_lg, probe=probe
             )
             title = info.get("title") or "(无标题)"
             dur = _format_duration(info.get("duration"))
@@ -914,7 +919,7 @@ class YtParseWorker(QThread):
             if probe_targets:
                 with ThreadPoolExecutor(max_workers=min(8, len(probe_targets))) as pool:
                     futs = {
-                        pool.submit(_probe_media_url, t[1], t[2]): t[0]
+                        pool.submit(probe, t[1], t[2]): t[0]
                         for t in probe_targets
                     }
                     for fut, idx in futs.items():
@@ -982,6 +987,7 @@ class YtParseWorker(QThread):
                 "thumbnail": info.get("thumbnail") or "",
                 "ext": info.get("ext") or "mp4",
                 "id": info.get("id") or "",
+                "is_live": bool(info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming")),
                 "formats": formats_full,
                 "quality_options": quality_options,
                 "media_specs": build_media_specs({
@@ -1329,7 +1335,6 @@ class YtDownloadWorker(QThread):
                 fmt_str = job.get("format") or _FALLBACK_BEST[1]
                 audio_only = bool(job.get("audio_only"))
                 self._active_key = f"bili-{i}-{label}"
-                wd.begin(self._active_key)
                 self.log.emit(f"下载「{label}」· format={fmt_str}", "info")
                 self.progress.emit(int(i * 100 / len(self.jobs)), f"开始：{label}")
 
@@ -1342,7 +1347,22 @@ class YtDownloadWorker(QThread):
                 # 界面仍显示解析时的 1080p/1920p → 典型「标称高、文件糊」。
                 # 现在：第一段若是具体 id 或 id+id 且缓存有 url，先直链下这些轨。
                 picked = _pick_formats_for_selector(fmt_str, self.formats_full)
+                media = None
+                if vid and picked and not self._overwrite and not self.video_meta.get("is_live"):
+                    tracks = tuple(
+                        (f["format_id"], f.get("ext"), f.get("height"), f.get("vcodec"), f.get("acodec"))
+                        for f in picked[1:]
+                    )
+                    part = parse_qs(urlsplit(self.url).query).get("p", ["1"])[0]
+                    media = ("bilibili", vid, part, title, label, audio_only, *tracks)
+                    existing = completed_file(save_dir, media)
+                    if existing:
+                        last_ok_path = existing
+                        self.log.emit(f"已下载过：{label}", "ok")
+                        continue
 
+
+                wd.begin(self._active_key)
                 if picked and not audio_only:
                     try:
                         mode = picked[0]
@@ -1372,7 +1392,10 @@ class YtDownloadWorker(QThread):
                                 watchdog=wd, key=self._active_key,
                                 stall_msg=stall_msg,
                             )
+                            downloaded_path = path
                             path = self._finalize_dest(path, canonical)
+                            if path == downloaded_path:
+                                remember_file(save_dir, media, path)
                         elif mode == "merge":
                             # 分轨：先下两个流，有 ffmpeg 再合并
                             vf, af = picked[1], picked[2]
@@ -1428,7 +1451,10 @@ class YtDownloadWorker(QThread):
                                 except Exception as e:
                                     self.log.emit(f"  ffmpeg 失败：{e}", "warn")
                                 if subprocess_ok:
+                                    downloaded_path = out
                                     path = self._finalize_dest(out, out_can)
+                                    if path == downloaded_path:
+                                        remember_file(save_dir, media, path)
                                     for p in (vpath, apath):
                                         try:
                                             os.remove(p)
@@ -1468,7 +1494,10 @@ class YtDownloadWorker(QThread):
                             watchdog=wd, key=self._active_key,
                             stall_msg=stall_msg,
                         )
+                        downloaded_path = path
                         path = self._finalize_dest(path, canonical)
+                        if path == downloaded_path:
+                            remember_file(save_dir, media, path)
                     except Exception as e:
                         last_job_err = e
                         path = ""
@@ -1916,6 +1945,7 @@ class PageBilibili(QWidget):
         显示：busy=解析灰线 / progress=下载彩色。
         隐藏：必须 active=False（完成/失败/取消/跳过/无任务）。
         """
+        self._batch_emit_gen = batch_signal_gen(self)
         self._nav_busy = bool(active)
         if not active:
             try:
@@ -2347,6 +2377,7 @@ class PageBilibili(QWidget):
         self._emit_nav_progress(True, mode="busy")
 
         self._parse_worker = YtParseWorker(url_text, "")
+        tag_batch_worker(self, self._parse_worker)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -2495,10 +2526,12 @@ class PageBilibili(QWidget):
             video_meta={
                 "title": self._info.get("title") or "",
                 "id": self._info.get("id") or "",
+                "is_live": self._info.get("is_live", False),
             },
             cancel_flag=self._cancel_flag,
             overwrite=overwrite,
         )
+        tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
         self._dl_worker.ok.connect(self._on_dl_ok)
         self._dl_worker.err.connect(self._on_dl_err)
@@ -2568,6 +2601,7 @@ class PageBilibili(QWidget):
                         bool(getattr(self, "_last_download_ok", False)),
                         note=(getattr(self, "_last_batch_note", None) or ""),
                         source="bilibili",
+                        gen=batch_signal_gen(self),
                     )
                     return
                 w = w.parent()

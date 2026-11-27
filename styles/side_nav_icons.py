@@ -93,12 +93,14 @@ _NAV_COLORS = {
     "sub_usage": ("#22D3EE", "#0891B2"),   # 青 · 订阅用量
     "shot":      ("#06B6D4", "#0891B2"),   # 青蓝 · 截图
     "ratio":     ("#6366F1", "#4F46E5"),   # 靛 · 比例（实用工具子页图标）
+    "disk_analysis": ("#25857C", "#16645F"),
     "dir_link":  ("#F97316", "#EA580C"),   # 橙 · 目录（实用工具子页图标）
     "dup_clean": ("#14B8A6", "#0D9488"),   # 青 · 同名清理
     "tz_fx":     ("#10B981", "#059669"),
     "ollama":    ("#8B5CF6", "#7C3AED"),   # 紫 · 本地对话（Ollama）   # 翠绿 · 时区汇率（实用工具子页图标）
     "region_rec":("#EF4444", "#DC2626"),   # 录制红 · 区域录屏
     "img_proc":  ("#EC4899", "#DB2777"),   # 品红 · 图片处理
+    "video_proc": ("#0284C7", "#0369A1"),  # 蓝 · 视频处理
     "pixel_board": ("#818CF8", "#4338CA"),  # 靛 · 像素画板
     "about":     ("#64748B", "#475569"),   # 石板灰 · 关于
 }
@@ -398,6 +400,12 @@ def _draw_ratio(p, s):
     p.drawPath(R)
 
 
+def _draw_disk_analysis(p, s):
+    _w(p)
+    for x, y, w, h in ((.20, .26, .32, .48), (.57, .26, .23, .21), (.57, .52, .23, .22)):
+        p.drawRect(QRectF(s * x, s * y, s * w, s * h))
+
+
 def _draw_dir_link(p, s):
     """文件夹"""
     _w(p)
@@ -535,6 +543,24 @@ def _draw_boot(p, s):
     p.drawLine(QPointF(s * 0.50, s * 0.22), QPointF(s * 0.50, s * 0.46))
 
 
+def _draw_video_proc(p, s):
+    """画面框 + 声波：从视频抽出音频。"""
+    _w(p)
+    p.drawRoundedRect(QRectF(s * 0.16, s * 0.26, s * 0.42, s * 0.48), 2.2, 2.2)
+    tri = QPainterPath()
+    tri.moveTo(s * 0.30, s * 0.38)
+    tri.lineTo(s * 0.30, s * 0.62)
+    tri.lineTo(s * 0.46, s * 0.50)
+    tri.closeSubpath()
+    p.drawPath(tri)
+    pen = QPen(QColor("#FFFFFF"), max(1.4, s * 0.07))
+    pen.setCapStyle(Qt.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawArc(QRectF(s * 0.58, s * 0.32, s * 0.22, s * 0.36), -60 * 16, 120 * 16)
+    p.drawArc(QRectF(s * 0.64, s * 0.40, s * 0.16, s * 0.20), -50 * 16, 100 * 16)
+
+
 def _draw_about(p, s):
     """信息 i / 关于"""
     _w(p)
@@ -571,11 +597,13 @@ _DRAWERS = {
     "shot": _draw_shot,
     "ratio": _draw_ratio,
     "dir_link": _draw_dir_link,
+    "disk_analysis": _draw_disk_analysis,
     "dup_clean": _draw_dup_clean,
     "tz_fx": _draw_tz_fx,
     "ollama": _draw_ollama,
     "region_rec": _draw_region_rec,
     "img_proc": _draw_img_proc,
+    "video_proc": _draw_video_proc,
     "pixel_board": _draw_pixel_board,
     "about": _draw_about,
 }

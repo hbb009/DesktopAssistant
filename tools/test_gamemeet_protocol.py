@@ -2,6 +2,7 @@
 """游戏会议协议小测：昵称冲突 + 历史合成（无 Qt）。"""
 from __future__ import annotations
 
+import json
 import sys
 import time
 import unittest
@@ -14,10 +15,14 @@ if str(ROOT) not in sys.path:
 from utils.gamemeet_net import (  # noqa: E402
     MeetClient,
     MeetHost,
+    RoomAnnouncer,
     pick_unique_nickname,
     recent_debug_events,
     _nick_key,
     history_preview,
+    append_request_line,
+    passwords_match,
+    make_room_password,
 )
 
 
@@ -259,6 +264,121 @@ class TestHistorySynthesize(unittest.TestCase):
         self.assertEqual(len(history_items), 1)
         self.assertEqual(history_items[0]["text"], "welcome synced body")
         self.assertFalse(ensure_client_history_for_doc())  # idempotent
+
+
+class TestRoomPassword(unittest.TestCase):
+    def test_match_and_empty(self):
+        self.assertTrue(passwords_match("", "anything"))
+        self.assertTrue(passwords_match("", None))
+        self.assertFalse(passwords_match("甲乙", "甲"))
+        self.assertTrue(passwords_match("甲乙", "甲乙"))
+        pw = make_room_password()
+        self.assertEqual(len(pw), 6)
+        self.assertTrue(pw.isalnum())
+
+    def test_open_room_accepts_blank_code(self):
+        host = MeetHost(display_name="Host")
+        host.set_password("")
+        ip, port = host.start(0, bind_address="127.0.0.1")
+        self.addCleanup(host.stop)
+        client = MeetClient(display_name="甲")
+        self.addCleanup(client.disconnect)
+        client.connect(ip, port, "")
+        self.assertTrue(client.user_id)
+
+    def test_changed_password_keeps_existing_member(self):
+        host = MeetHost(display_name="Host")
+        host.set_password("OLD111")
+        ip, port = host.start(0, bind_address="127.0.0.1")
+        self.addCleanup(host.stop)
+        first = MeetClient(display_name="甲")
+        self.addCleanup(first.disconnect)
+        first.connect(ip, port, "OLD111")
+        host.set_password("NEW222")
+        blocked = MeetClient(display_name="乙")
+        self.addCleanup(blocked.disconnect)
+        with self.assertRaisesRegex(ConnectionError, "加入码不正确"):
+            blocked.connect(ip, port, "OLD111")
+        second = MeetClient(display_name="丙")
+        self.addCleanup(second.disconnect)
+        second.connect(ip, port, "NEW222")
+        self.assertTrue(first.user_id)
+        self.assertTrue(second.user_id)
+        host.set_password("")
+        self.assertEqual(host.join_code, "")
+        opener = MeetClient(display_name="丁")
+        self.addCleanup(opener.disconnect)
+        opener.connect(ip, port, "")
+        self.assertTrue(opener.user_id)
+
+    def test_announce_need_pw_flag(self):
+        ann = RoomAnnouncer("h1", "甲", 19517, lan_ip="127.0.0.1", need_pw=False)
+        payload = json.loads(ann._payload().decode("utf-8"))
+        self.assertFalse(payload["need_pw"])
+        self.assertNotIn("join_code", payload)
+        ann.set_need_pw(True)
+        payload = json.loads(ann._payload().decode("utf-8"))
+        self.assertTrue(payload["need_pw"])
+
+
+class TestWriteRequestAndFiles(unittest.TestCase):
+    def test_append_request_line(self):
+        self.assertEqual(append_request_line("", "甲"), "甲申请书写权限")
+        self.assertEqual(append_request_line("已有", "甲"), "已有\n甲申请书写权限")
+        self.assertEqual(append_request_line("已有\n", "甲"), "已有\n甲申请书写权限")
+
+    def test_client_request_lands_in_doc(self):
+        host = MeetHost(display_name="房主")
+        ip, port = host.start(0, bind_address="127.0.0.1")
+        self.addCleanup(host.stop)
+        seen = {}
+
+        def on_doc(rev, text, fid):
+            seen["text"] = text
+
+        client = MeetClient(display_name="甲", on_doc=on_doc)
+        self.addCleanup(client.disconnect)
+        client.connect(ip, port, host.join_code)
+        deadline = time.time() + 3
+        while time.time() < deadline and not client.user_id:
+            time.sleep(0.05)
+        client.request_edit()
+        deadline = time.time() + 3
+        while time.time() < deadline and not str(host.current_text()).endswith("甲申请书写权限"):
+            time.sleep(0.05)
+        self.assertTrue(str(host.current_text()).endswith("甲申请书写权限"))
+        deadline = time.time() + 3
+        while time.time() < deadline and not str(seen.get("text") or "").endswith("甲申请书写权限"):
+            time.sleep(0.05)
+        self.assertTrue(str(seen.get("text") or "").endswith("甲申请书写权限"))
+
+    def test_share_file_roundtrip(self):
+        import tempfile
+        host_dir = tempfile.mkdtemp(prefix="gm-host-")
+        client_dir = tempfile.mkdtemp(prefix="gm-client-")
+        src = Path(host_dir) / "note.txt"
+        src.write_bytes("会议附件".encode("utf-8"))
+        got = {}
+
+        def on_file(meta):
+            got["meta"] = dict(meta)
+
+        host = MeetHost(display_name="房主")
+        host.set_share_dir(host_dir)
+        ip, port = host.start(0, bind_address="127.0.0.1")
+        self.addCleanup(host.stop)
+        host.share_file("f-note01", "note.txt", str(src))
+        client = MeetClient(display_name="甲", on_file=on_file)
+        client.set_share_dir(client_dir)
+        self.addCleanup(client.disconnect)
+        client.connect(ip, port, host.join_code)
+        deadline = time.time() + 4
+        while time.time() < deadline and "meta" not in got:
+            time.sleep(0.05)
+        self.assertIn("meta", got)
+        path = got["meta"]["path"]
+        self.assertEqual(Path(path).read_bytes(), "会议附件".encode("utf-8"))
+        self.assertEqual(got["meta"]["name"], "note.txt")
 
 
 if __name__ == "__main__":

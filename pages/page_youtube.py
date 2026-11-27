@@ -8,6 +8,7 @@ import re
 import time
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+from utils.download_reuse import MediaProbes, completed_file, remember_file
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
@@ -41,6 +42,7 @@ from styles.style_all import (
 )
 from utils.cursor_toast import (
     show_cursor_toast, in_batch_download, batch_progress_prefix,
+    batch_signal_gen, tag_batch_worker,
 )
 from utils.download_watchdog import (
     DownloadWatchdog, StalledDownloadError, find_socket,
@@ -698,7 +700,7 @@ def _has_downloadable_formats(info: dict) -> bool:
     return False
 
 
-def _filter_https_by_probe(info: dict, log=None) -> dict:
+def _filter_https_by_probe(info: dict, log=None, probe=None) -> dict:
     """探测 HTTPS 直链，丢掉 403 空壳，避免把不能下的 720p 自适应当成最高画质。
 
     HLS/DASH 清单不探测（Range 无意义），留给 yt-dlp。
@@ -710,7 +712,7 @@ def _filter_https_by_probe(info: dict, log=None) -> dict:
     results = {}
     with ThreadPoolExecutor(max_workers=min(6, len(probeable))) as pool:
         futs = {
-            pool.submit(_probe_media_url, f.get("url") or "", f.get("http_headers")): id(f)
+            pool.submit(probe or _probe_media_url, f.get("url") or "", f.get("http_headers")): id(f)
             for f in probeable
         }
         for fut, fid in futs.items():
@@ -762,7 +764,7 @@ def _strategy_accept(info: dict, log=None) -> bool:
     return False
 
 
-def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None) -> dict:
+def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None, probe=None) -> dict:
     """线程池工作函数：跑一套提取策略，不抛异常，结果打包成 dict 返回。"""
     name = strat["name"]
     opts = _base_ydl_opts(
@@ -780,7 +782,7 @@ def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None)
             return {"ok": False}
         if info.get("_type") == "playlist" and info.get("entries"):
             info = info["entries"][0] or info
-        info = _filter_https_by_probe(info, log=log)
+        info = _filter_https_by_probe(info, log=log, probe=probe)
         n_all = len(info.get("formats") or [])
         n_ok = len(_usable_formats(info))
         max_q = _max_video_quality(info)
@@ -817,7 +819,7 @@ def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None)
         return {"ok": False, "err": e}
 
 
-def extract_with_strategies(url: str, cookie_path: str = "", log=None):
+def extract_with_strategies(url: str, cookie_path: str = "", log=None, probe=None):
     """多策略解析，全部尝试后选分数最高的一个。
 
     以前是 for 循环逐套策略同步执行——YouTube 最多有 8 套策略，每套都是一次
@@ -840,11 +842,12 @@ def extract_with_strategies(url: str, cookie_path: str = "", log=None):
 
     best = None  # (score, max_q, n_ok, info, profile)
     last_err = None
+    probe = probe or MediaProbes(_probe_media_url)
     max_workers = min(4, len(strategies))
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = [
-            pool.submit(_run_one_extract_strategy, url, cookie_path, strat, log)
+            pool.submit(_run_one_extract_strategy, url, cookie_path, strat, log, probe)
             for strat in strategies
         ]
         for fut in futs:
@@ -981,8 +984,9 @@ class YtParseWorker(QThread):
             def _lg(msg, level="info"):
                 self.log.emit(msg, level)
 
+            probe = MediaProbes(_probe_media_url)
             info, profile = extract_with_strategies(
-                url, self.cookie_path, log=_lg
+                url, self.cookie_path, log=_lg, probe=probe
             )
             title = info.get("title") or "(无标题)"
             dur = _format_duration(info.get("duration"))
@@ -994,45 +998,12 @@ class YtParseWorker(QThread):
             dims = _best_video_dims_label(info)
             adaptive = _has_adaptive(info)
 
-            # extract 阶段已剔除 403 直链；这里再探一次，丢掉漏网空壳后再生成画质
-            probe_ok_by_id = {}
-            probe_targets = [f for f in usable if _is_https_direct(f)]
-            if probe_targets:
-                with ThreadPoolExecutor(max_workers=min(8, len(probe_targets))) as pool:
-                    futs = {
-                        pool.submit(
-                            _probe_media_url, f.get("url") or "", f.get("http_headers")
-                        ): str(f.get("format_id") or "")
-                        for f in probe_targets
-                    }
-                    for fut, fid in futs.items():
-                        try:
-                            probe_ok_by_id[fid] = bool(fut.result())
-                        except Exception:
-                            probe_ok_by_id[fid] = False
-            usable_kept = []
-            for f in usable:
-                fid = str(f.get("format_id") or "")
-                if fid in probe_ok_by_id and not probe_ok_by_id[fid]:
-                    continue
-                usable_kept.append(f)
-            if usable_kept:
-                usable = usable_kept
-                info = dict(info)
-                info["formats"] = usable
-                max_q = _max_video_quality(info)
-                dims = _best_video_dims_label(info)
-                adaptive = _has_adaptive(info)
-
             formats_full = []
             live_n = 0
             for f in usable:
                 f_url = f.get("url") or ""
                 fid = str(f.get("format_id") or "")
-                if fid in probe_ok_by_id:
-                    probe_ok = bool(probe_ok_by_id[fid])
-                else:
-                    probe_ok = False
+                probe_ok = _is_https_direct(f)
                 if probe_ok:
                     live_n += 1
                 w, h = _fmt_dims(f)
@@ -1090,6 +1061,7 @@ class YtParseWorker(QThread):
                 "thumbnail": info.get("thumbnail") or "",
                 "ext": info.get("ext") or "mp4",
                 "id": info.get("id") or "",
+                "is_live": bool(info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming")),
                 "formats": formats_full,
                 "quality_options": quality_options,
                 "media_specs": build_media_specs({
@@ -1574,7 +1546,6 @@ class YtDownloadWorker(QThread):
                 fmt_str = job.get("format") or _FALLBACK_BEST[1]
                 audio_only = bool(job.get("audio_only"))
                 self._active_key = f"yt-{i}-{label}"
-                wd.begin(self._active_key)
                 self.log.emit(f"下载「{label}」· format={fmt_str}", "info")
                 self.progress.emit(int(i * 100 / len(self.jobs)), f"开始：{label}")
 
@@ -1587,7 +1558,21 @@ class YtDownloadWorker(QThread):
                 # 界面仍显示解析时的 1080p/1920p → 典型「标称高、文件糊」。
                 # 现在：第一段若是具体 id 或 id+id 且缓存有 url，先直链下这些轨。
                 picked = _pick_formats_for_selector(fmt_str, self.formats_full)
+                media = None
+                if vid and picked and not self._overwrite and not self.video_meta.get("is_live"):
+                    tracks = tuple(
+                        (f["format_id"], f.get("ext"), f.get("height"), f.get("vcodec"), f.get("acodec"))
+                        for f in picked[1:]
+                    )
+                    media = ("youtube", vid, title, label, audio_only, *tracks)
+                    existing = completed_file(save_dir, media)
+                    if existing:
+                        last_ok_path = existing
+                        self.log.emit(f"已下载过：{label}", "ok")
+                        continue
 
+
+                wd.begin(self._active_key)
                 if picked and not audio_only:
                     try:
                         mode = picked[0]
@@ -1628,7 +1613,10 @@ class YtDownloadWorker(QThread):
                                     f"直链下载到的不是有效媒体文件（{_why}），"
                                     "大概率是签名过期/被限流返回了错误页，放弃直链改走 yt-dlp"
                                 )
+                            downloaded_path = path
                             path = self._finalize_dest(path, canonical)
+                            if path == downloaded_path:
+                                remember_file(save_dir, media, path)
                         elif mode == "merge":
                             # 分轨：先下两个流，有 ffmpeg 再合并
                             vf, af = picked[1], picked[2]
@@ -1754,7 +1742,10 @@ class YtDownloadWorker(QThread):
                                     ) and _probe_ok(out)
 
                                 if subprocess_ok:
+                                    downloaded_path = out
                                     path = self._finalize_dest(out, out_can)
+                                    if path == downloaded_path:
+                                        remember_file(save_dir, media, path)
                                     for p in (vpath, apath):
                                         try:
                                             os.remove(p)
@@ -1806,7 +1797,10 @@ class YtDownloadWorker(QThread):
                                 pass
                             path = ""
                             raise Exception(f"直链音频不是有效媒体文件（{_why}）")
+                        downloaded_path = path
                         path = self._finalize_dest(path, canonical)
+                        if path == downloaded_path:
+                            remember_file(save_dir, media, path)
                     except Exception as e:
                         last_job_err = e
                         path = ""
@@ -2329,6 +2323,7 @@ class PageYoutube(QWidget):
         显示：busy=解析灰线 / progress=下载彩色。
         隐藏：必须 active=False（完成/失败/取消/跳过/无任务）。
         """
+        self._batch_emit_gen = batch_signal_gen(self)
         self._nav_busy = bool(active)
         if not active:
             try:
@@ -2767,6 +2762,7 @@ class PageYoutube(QWidget):
         self._emit_nav_progress(True, mode="busy")
 
         self._parse_worker = YtParseWorker(url_text, "")
+        tag_batch_worker(self, self._parse_worker)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -2914,10 +2910,12 @@ class PageYoutube(QWidget):
             video_meta={
                 "title": self._info.get("title") or "",
                 "id": self._info.get("id") or "",
+                "is_live": self._info.get("is_live", False),
             },
             cancel_flag=self._cancel_flag,
             overwrite=overwrite,
         )
+        tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
         self._dl_worker.ok.connect(self._on_dl_ok)
         self._dl_worker.err.connect(self._on_dl_err)
@@ -2987,6 +2985,7 @@ class PageYoutube(QWidget):
                         bool(getattr(self, "_last_download_ok", False)),
                         note=(getattr(self, "_last_batch_note", None) or ""),
                         source="youtube",
+                        gen=batch_signal_gen(self),
                     )
                     return
                 w = w.parent()

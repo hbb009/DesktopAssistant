@@ -1,6 +1,6 @@
 # pages/pre_download_panel.py
 # 「预下载记录」：弹窗浏览/删除/清空队列（系统总览「预处理文件」或按平台打开）。
-# 「预处理文件」：系统总览开关旁按钮，整表查看/编辑七平台 + 无法处理（样式对齐速存「记录文件」）。
+# 「预处理文件」：系统总览开关旁按钮，按分类查看和编辑队列（样式对齐速存「记录文件」）。
 
 from __future__ import annotations
 
@@ -53,20 +53,10 @@ QPushButton:disabled {
     font-weight: 600;
 }
 """
-from utils.pre_download import PLAT_LABEL, normalize_line
-try:
-    from utils.pre_download import FAILED_PLAT, SECTION_KEYS, reclassify_failed
-except ImportError:
-    reclassify_failed = None  # type: ignore
-    # 主进程若仍是改分类前加载的 utils.pre_download，按字面补齐，避免弹窗直接起不来
-    FAILED_PLAT = "failed"
-    SECTION_KEYS = (
-        "douyin", "qishui", "bilibili", "youtube", "jimeng", "liblib",
-        "xvideos", "pornhub", "missav", "xcom", "ehentai", "pixiv", "hitomi", FAILED_PLAT,
-    )
-    if FAILED_PLAT not in PLAT_LABEL:
-        PLAT_LABEL = dict(PLAT_LABEL)
-        PLAT_LABEL[FAILED_PLAT] = "无法处理"
+from utils.pre_download import (
+    FAILED_PLAT, PLAT_LABEL, PLAT_WHITELIST_KEY, SECTION_KEYS, normalize_line,
+    reclassify_failed,
+)
 from utils.flow_layout import FlowLayout
 from utils.records_dialog_ui import RecordsTotalBar
 from utils.logger import get_logger
@@ -74,19 +64,32 @@ from utils.logger import get_logger
 log = get_logger(__name__)
 
 
+# 弹窗按下载页分类，队列仍用具体平台分发下载。
+_OTHER_PLATFORMS = tuple(k for k in SECTION_KEYS if PLAT_WHITELIST_KEY.get(k) == "other")
+_SECTION_KEYS = tuple(dict.fromkeys(
+    "other" if key in _OTHER_PLATFORMS else key for key in SECTION_KEYS
+))
+_SECTION_LABELS = {**PLAT_LABEL, "other": "其它视频"}
+
+
+def _section_lines(queues, section):
+    if section == "other":
+        return list(dict.fromkeys(
+            line for key in ("other", *_OTHER_PLATFORMS) for line in queues.get(key, ())
+        ))
+    return queues.get(section, [])
+
+
+def _format_sections(queues) -> str:
+    return "\n\n".join(
+        "\n".join([f"# {_SECTION_LABELS[section]}", *_section_lines(queues, section)])
+        for section in _SECTION_KEYS
+    ) + "\n"
+
+
 def format_pre_process_text(get_store: Callable) -> str:
-    """七平台 + 无法处理 → 可读文本（# 平台名 分段，供预处理文件弹窗编辑）。"""
     store = get_store() if callable(get_store) else None
-    lines: List[str] = []
-    for plat in SECTION_KEYS:
-        lab = PLAT_LABEL.get(plat, plat)
-        lines.append(f"# {lab}")
-        if store is not None:
-            for u in store.list_platform(plat):
-                if u:
-                    lines.append(u)
-        lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+    return _format_sections({k: store.list_platform(k) for k in SECTION_KEYS} if store else {})
 
 
 def parse_pre_process_text(text: str) -> Dict[str, List[str]]:
@@ -97,9 +100,10 @@ def parse_pre_process_text(text: str) -> Dict[str, List[str]]:
     label_to_plat = {v.lower(): k for k, v in PLAT_LABEL.items()}
     for k in SECTION_KEYS:
         label_to_plat[k.lower()] = k
-    label_to_plat["无法处理"] = FAILED_PLAT
+    label_to_plat.update({"其它视频": "other", "other": "other"})
 
     queues: Dict[str, List[str]] = {k: [] for k in SECTION_KEYS}
+    queues["other"] = []
     cur: Optional[str] = None
     for raw in (text or "").splitlines():
         s = (raw or "").strip()
@@ -301,12 +305,6 @@ _EXPORT_CARD_NAME = {
     "douyin": "抖音",
     "bilibili": "B站",
     "youtube": "YouTube",
-    "jimeng": "即梦",
-    "liblib": "LibTV",
-    "xvideos": "XVideos",
-    "pornhub": "Pornhub",
-    "missav": "MissAV",
-    "xcom": "x.com",
     "ehentai": "e-hentai.org",
     "pixiv": "pixiv",
     "hitomi": "hitomi.la",
@@ -397,8 +395,12 @@ def open_pre_process_file_dialog(
         f"QTextEdit{{background:{tk('input_bg')};color:{tk('text')};"
         f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
     )
+    known_sources = {}
     try:
-        preview.setPlainText(format_pre_process_text(get_store))
+        store = get_store()
+        initial = {k: store.list_platform(k) for k in SECTION_KEYS} if store else {}
+        known_sources = {line: k for k in _OTHER_PLATFORMS for line in initial.get(k, [])}
+        preview.setPlainText(_format_sections(initial))
     except Exception:
         log.exception("加载预处理文件文本失败")
         preview.setPlainText("（无法读取预处理文件）")
@@ -479,6 +481,20 @@ def open_pre_process_file_dialog(
         if store is None:
             message_box_warn(dlg, "保存失败", "预下载存储未初始化。")
             return False
+        # 编辑器把六个平台合在一段。旧记录沿用原来源，新粘贴的链接再识别。
+        grouped = queues.pop("other", [])
+        if grouped:
+            detect = _resolve_detect()
+            if detect is None:
+                from pages.page_other_video import detect_other_platform as detect
+            for line in grouped:
+                source = known_sources.get(line)
+                if source is None:
+                    source = detect(line)
+                key = source if source in _OTHER_PLATFORMS else FAILED_PLAT
+                if line not in queues[key]:
+                    queues[key].append(line)
+        known_sources.update((line, k) for k in _OTHER_PLATFORMS for line in queues[k])
         store.replace_queues(queues)
         if on_changed is not None:
             try:
@@ -489,18 +505,7 @@ def open_pre_process_file_dialog(
 
     def _sync_preview_from_queues(queues: Dict[str, List[str]]):
         """用内存队列重写文本区（不读盘，避免与未保存编辑不同步）。"""
-        lines: List[str] = []
-        for plat in SECTION_KEYS:
-            lab = PLAT_LABEL.get(plat, plat)
-            lines.append(f"# {lab}")
-            for u in queues.get(plat) or []:
-                if u:
-                    lines.append(u)
-            lines.append("")
-        preview.blockSignals(True)
-        preview.setPlainText("\n".join(lines).rstrip() + "\n")
-        preview.blockSignals(False)
-        _set_total_text()
+        preview.setPlainText(_format_sections(queues))
 
     export_btns: Dict[str, QPushButton] = {}
 
@@ -511,8 +516,8 @@ def open_pre_process_file_dialog(
         except Exception:
             queues = {k: [] for k in SECTION_KEYS}
         for plat, btn in export_btns.items():
-            n = len(queues.get(plat) or [])
-            lab = PLAT_LABEL.get(plat, plat)
+            n = len(_section_lines(queues, plat))
+            lab = _SECTION_LABELS[plat]
             has = n > 0
             btn.setEnabled(has)
             if has:
@@ -547,11 +552,11 @@ def open_pre_process_file_dialog(
 
     def _export_to_record_card(plat: str):
         """把某平台记录转出为 cards/ 记录卡，并清空预处理侧该段。"""
-        lab = _EXPORT_CARD_NAME.get(plat, PLAT_LABEL.get(plat, plat))
+        lab = _EXPORT_CARD_NAME.get(plat, _SECTION_LABELS[plat])
         try:
             # 以当前编辑区为准（含未点保存的修改）
             queues = parse_pre_process_text(preview.toPlainText())
-            lines = list(queues.get(plat) or [])
+            lines = _section_lines(queues, plat)
             if not lines:
                 _refresh_export_btn_states()
                 return
@@ -567,8 +572,12 @@ def open_pre_process_file_dialog(
                     pass
             os.replace(tmp, path)
             queues[plat] = []
+            if plat == "other":
+                for source in _OTHER_PLATFORMS:
+                    queues[source] = []
             if not _apply_queues_to_store(queues):
                 log.error("转出后写回预处理队列失败 plat=%s path=%s", plat, path)
+                return
             _sync_preview_from_queues(queues)
             _refresh_export_btn_states()
             _refresh_fast_record_cards(parent if parent is not None else dlg)
@@ -587,31 +596,13 @@ def open_pre_process_file_dialog(
             log.exception("转出记录卡失败 plat=%s", plat)
             message_box_warn(dlg, "转出失败", str(e))
 
-    # ── 各平台「转出」：流式换行（无法处理不转出）──────────────
-    # 可读短名；窄窗自动换行，避免单行挤扁（对齐 settings FlowLayout 习惯）
-    _EXPORT_SHORT = {
-        "douyin": "抖音",
-        "qishui": "汽水",
-        "bilibili": "B站",
-        "youtube": "YouTube",
-        "jimeng": "即梦",
-        "liblib": "LibTV",
-        "xvideos": "XVideos",
-        "pornhub": "Pornhub",
-        "missav": "MissAV",
-        "xcom": "x.com",
-        "ehentai": "EH",
-        "pixiv": "Pixiv",
-        "hitomi": "hitomi",
-    }
+    _EXPORT_SHORT = {"qishui": "汽水", "ehentai": "EH", "hitomi": "hitomi"}
     export_host = QWidget()
     export_host.setMinimumWidth(0)
     export_host.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
     export_flow = FlowLayout(export_host, margin=0, h_spacing=8, v_spacing=6)
-    for plat in SECTION_KEYS:
-        if plat == FAILED_PLAT:
-            continue
-        short = _EXPORT_SHORT.get(plat, PLAT_LABEL.get(plat, plat))
+    for plat in _SECTION_KEYS:
+        short = _EXPORT_SHORT.get(plat, _SECTION_LABELS[plat])
         b = _make_btn(f"转出 {short}", compact=True)
         b.setMinimumWidth(0)
         b.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
@@ -663,30 +654,7 @@ def open_pre_process_file_dialog(
             if not failed:
                 _refresh_reprocess_btn_state()
                 return
-            rf = reclassify_failed
-            if not callable(rf):
-                from utils.pre_download import PLATFORMS as _PLATS
-                still = []
-                moved = 0
-                for raw in failed:
-                    line = normalize_line(str(raw))
-                    if not line:
-                        continue
-                    try:
-                        plat = (detect(line) or "").strip()
-                    except Exception:
-                        plat = ""
-                    if plat and plat in _PLATS:
-                        q = queues.setdefault(plat, [])
-                        if line not in q:
-                            q.append(line)
-                        moved += 1
-                    else:
-                        still.append(line)
-                queues[FAILED_PLAT] = still
-                still_n = len(still)
-            else:
-                moved, still_n = rf(queues, detect)
+            moved, still_n = reclassify_failed(queues, detect)
             if not _apply_queues_to_store(queues):
                 return
             _sync_preview_from_queues(queues)

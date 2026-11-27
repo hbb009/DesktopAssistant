@@ -437,19 +437,15 @@ class PreDownloadStore:
         line = normalize_line(text)
         if not line:
             return False
-        new_items: List[Tuple[str, str]] = []
-        removed = False
-        for p, u in self.items:
-            if not removed and u == line and (not plat or p == plat):
-                removed = True
-                continue
-            new_items.append((p, u))
-        self.items = new_items
-        if line not in self.failed:
-            self.failed.append(line)
-        self._rebuild_queues()
-        self.save()
-        return True
+        for index, (queued_plat, record) in enumerate(self.items):
+            if queued_plat == plat and record == line:
+                self.items.pop(index)
+                if record not in self.failed:
+                    self.failed.append(record)
+                self._rebuild_queues()
+                self.save()
+                return True
+        return False
 
     def can_move_to_end(self) -> bool:
         """整表至少 2 条才能把当前条排到最后。"""

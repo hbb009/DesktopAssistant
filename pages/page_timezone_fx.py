@@ -676,6 +676,7 @@ class PageTimezoneFx(QWidget):
             "SGD": ("🇸🇬", "新加坡元",   5.39,   "S$"),
             "TWD": ("🇹🇼", "新台币",     0.22,   "NT$"),
             "KRW": ("🇰🇷", "韩元",       0.0053, "₩"),
+            "INR": ("🇮🇳", "卢比",       0.072,  "₹"),
         }
         self._fx_inputs = {}
         self._fx_rate_labels = {}
@@ -1335,8 +1336,6 @@ class PageTimezoneFx(QWidget):
             f"  background-color: {panel};"
             "  padding: 0px 2px 0px 2px;"
             "  margin: 0;"
-            "  min-height: 20px;"
-            "  max-height: 22px;"
             "  qproperty-alignment: AlignRight;"
             f"  selection-background-color: {panel};"
             f"  selection-color: {color};"
@@ -1348,7 +1347,8 @@ class PageTimezoneFx(QWidget):
             st.unpolish(inp)
             st.polish(inp)
         fm = inp.fontMetrics()
-        inp.setFixedHeight(max(20, fm.height() + 4))
+        # 高度只跟字体走，键入时重刷颜色不能把行撑高。
+        inp.setFixedHeight(max(20, fm.height() + 2))
 
     def _fx_refresh_amount_colors(self):
         for code, inp in getattr(self, "_fx_inputs", {}).items():

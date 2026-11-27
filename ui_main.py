@@ -4,14 +4,17 @@ import os
 import re
 import sys
 import time
+from collections import deque
+from html import escape
 
 from PyQt5.QtCore import (
     Qt, QUrl, QSize, QTimer, QRect, QRectF, QPoint, QPointF, QPropertyAnimation, QEasingCurve,
-    pyqtProperty, QEvent, QObject,
+    pyqtProperty, QEvent, QObject, QMimeData,
 )
 from PyQt5.QtGui import (
     QIcon, QDesktopServices, QFont, QFontMetrics, QPixmap, QColor, QPainter,
     QPen, QBrush, QLinearGradient, QRadialGradient, QPolygonF, QRegion,
+    QStandardItem, QStandardItemModel,
 )
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
@@ -33,15 +36,16 @@ from styles.side_nav_icons import (
 from utils.user_prefs import load_user_prefs, save_user_prefs, default_prefs, DEFAULT_SIDE_ORDER
 from utils.logger import get_logger
 from utils.clock_idle import ClockIdleController
-from utils.selection_capture import F7SelectionHotkey, SelectionCapture
+from utils.selection_capture import F7SelectionHotkey, SelectionCapture, clip_seq
 
 log = get_logger(__name__)
+_HISTORY_COPY_MIME = "application/x-desktop-assistant-history-copy"
 
 # ── 页面集合：当前主程序包含的全部页面 ───────────────────────────────────
 _PAGES_MAIN = {
     "overview", "fast", "video", "audio", "gallery",
-    "boot", "paste", "img_proc", "pixel_board", "voice", "auk", "text_edit", "gameassist", "gamebrain", "gamemeet", "prompt", "points", "sub_usage", "shot", "region_rec",
-    "ratio", "dir_link", "tz_fx", "ollama",
+    "boot", "paste", "img_proc", "video_proc", "pixel_board", "voice", "auk", "text_edit", "gameassist", "gamebrain", "gamemeet", "prompt", "points", "sub_usage", "shot", "region_rec",
+    "ratio", "dir_link", "disk_analysis", "tz_fx", "ollama",
     "about",
 }
 
@@ -61,21 +65,22 @@ _NAV_WHEEL_COALESCE_S = 0.09
 _SIDE_SECTION_MAP = {
     "fast": "pinned", "video": "pinned", "audio": "pinned", "gallery": "pinned",
     "shot": "pinned", "region_rec": "pinned",
-    "boot": "assistant", "paste": "assistant", "img_proc": "assistant", "pixel_board": "assistant", "points": "assistant", "sub_usage": "assistant",
+    "boot": "assistant", "paste": "assistant", "img_proc": "assistant", "video_proc": "assistant", "pixel_board": "assistant", "points": "assistant", "sub_usage": "assistant",
     "voice": "assistant", "auk": "assistant", "gameassist": "assistant", "gamebrain": "assistant", "gamemeet": "assistant", "prompt": "assistant", "ollama": "assistant",
     "ratio": "assistant",
-    "text_edit": "tool", "tz_fx": "tool", "dir_link": "tool",
+    "text_edit": "tool", "tz_fx": "tool", "dir_link": "tool", "disk_analysis": "tool",
 }
 
 # 导航 key → 按钮属性名（key 与按钮属性名并非一一对应）
 _NAV_BTN_ATTR = {
     "fast": "btn_fast", "video": "btn_douyin", "audio": "btn_audio",
     "gallery": "btn_gallery", "boot": "btn_boot", "paste": "btn_paste", "img_proc": "btn_img_proc",
+    "video_proc": "btn_video_proc",
     "pixel_board": "btn_pixel_board",
     "voice": "btn_voice", "auk": "btn_auk", "text_edit": "btn_text_edit",
     "gameassist": "btn_gameassist", "gamebrain": "btn_gamebrain", "gamemeet": "btn_gamemeet", "prompt": "btn_prompt",
     "points": "btn_points", "sub_usage": "btn_sub_usage", "shot": "btn_shot", "region_rec": "btn_region_rec",
-    "ratio": "btn_ratio", "dir_link": "btn_dir_link", "tz_fx": "btn_tz_fx",
+    "ratio": "btn_ratio", "dir_link": "btn_dir_link", "disk_analysis": "btn_disk_analysis", "tz_fx": "btn_tz_fx",
     "ollama": "btn_ollama",
 }
 
@@ -86,6 +91,7 @@ _PAGE_LOADERS = {
     "boot": ("pages.page_boot", "PageBoot", "page_boot"),
     "paste": ("pages.page_paste", "PagePaste", "page_paste"),
     "img_proc": ("pages.page_image_proc", "PageImageProc", "page_img_proc"),
+    "video_proc": ("pages.page_video_proc", "PageVideoProc", "page_video_proc"),
     "pixel_board": ("pages.page_pixel_board", "PagePixelBoard", "page_pixel_board"),
     "voice": ("pages.page_voice_input", "PageVoiceInput", "page_voice"),
     "auk": ("pages.page_auk", "PageAudioProcess", "page_auk"),
@@ -101,6 +107,7 @@ _PAGE_LOADERS = {
     "audio": ("pages.page_audio", "PageAudio", "page_audio"),
     "gallery": ("pages.page_gallery", "PageGallery", "page_gallery"),
     "ratio": ("pages.page_ratio_calc", "PageRatioCalc", "page_ratio"),
+    "disk_analysis": ("pages.page_disk_analysis", "PageDiskAnalysis", "page_disk_analysis"),
     "dir_link": ("pages.page_dir_link", "PageDirLink", "page_dir_link"),
     "tz_fx": ("pages.page_timezone_fx", "PageTimezoneFx", "page_tz_fx"),
     "ollama": ("pages.page_ollama_chat", "PageOllamaChat", "page_ollama"),
@@ -120,8 +127,8 @@ _DEFAULT_SECTION_TITLES = {
 # 与按钮一起参与拖拽占位计算，只是分项名本身不可被拖拽。
 _SIDE_SECTIONS = [
     ("pinned",    None,                  ["video", "audio", "gallery", "fast", "shot", "region_rec"]),
-    ("assistant", "助手 · 主手脚",          ["boot", "paste", "img_proc", "pixel_board", "voice", "auk", "points", "sub_usage", "gameassist", "gamebrain", "gamemeet", "ratio", "prompt", "ollama"]),
-    ("tool",      "工具 · 小偏门",          ["text_edit", "tz_fx", "dir_link"]),
+    ("assistant", "助手 · 主手脚",          ["boot", "paste", "img_proc", "video_proc", "pixel_board", "voice", "auk", "points", "sub_usage", "gameassist", "gamebrain", "gamemeet", "ratio", "prompt", "ollama"]),
+    ("tool",      "工具 · 小偏门",          ["text_edit", "tz_fx", "dir_link", "disk_analysis"]),
 ]
 
 # 分区名集合（用于校验 @hdr:xxx 槽位）
@@ -1733,6 +1740,7 @@ class MainWindow(QWidget):
         self.btn_boot         = _nav("boot", "开机员") if self._page_enabled("boot") else None
         self.btn_paste        = _nav("paste", "粘贴助手") if self._page_enabled("paste") else None
         self.btn_img_proc     = _nav("img_proc", "图片处理") if self._page_enabled("img_proc") else None
+        self.btn_video_proc   = _nav("video_proc", "视频处理") if self._page_enabled("video_proc") else None
         self.btn_pixel_board  = _nav("pixel_board", "像素画板") if self._page_enabled("pixel_board") else None
         self.btn_voice        = _nav("voice", "语音录入") if self._page_enabled("voice") else None
         self.btn_auk          = _nav("auk", "音频处理") if self._page_enabled("auk") else None
@@ -1750,6 +1758,7 @@ class MainWindow(QWidget):
         self.btn_region_rec   = _nav("region_rec", "区域录屏") if self._page_enabled("region_rec") else None
         # 工具 · 小偏门（原「实用工具」合页拆成三个单页）
         self.btn_ratio        = _nav("ratio", "比例计算") if self._page_enabled("ratio") else None
+        self.btn_disk_analysis = _nav("disk_analysis", "磁盘分析") if self._page_enabled("disk_analysis") else None
         self.btn_dir_link     = _nav("dir_link", "目录映射") if self._page_enabled("dir_link") else None
         self.btn_tz_fx        = _nav("tz_fx", "时区汇率") if self._page_enabled("tz_fx") else None
         self.btn_ollama       = _nav("ollama", "ollama") if self._page_enabled("ollama") else None
@@ -1762,6 +1771,7 @@ class MainWindow(QWidget):
                 getattr(self, "btn_gallery", None),
                 getattr(self, "btn_boot", None),
                 getattr(self, "btn_paste", None), getattr(self, "btn_img_proc", None),
+                getattr(self, "btn_video_proc", None),
                 getattr(self, "btn_pixel_board", None),
                 getattr(self, "btn_voice", None), getattr(self, "btn_auk", None),
                 getattr(self, "btn_text_edit", None),
@@ -1774,6 +1784,7 @@ class MainWindow(QWidget):
                 getattr(self, "btn_shot", None),
                 getattr(self, "btn_region_rec", None),
                 getattr(self, "btn_ratio", None), getattr(self, "btn_dir_link", None),
+                getattr(self, "btn_disk_analysis", None),
                 getattr(self, "btn_tz_fx", None),
             )
             if b is not None
@@ -1849,7 +1860,7 @@ class MainWindow(QWidget):
             if self._page_enabled("gamemeet") else None
         )
         for _slot, _tip in (
-            (self.clip_owner_paste, "剪贴板归属：粘贴助手"),
+            (self.clip_owner_paste, "将复制的文本和 F7 选区记入粘贴助手的剪贴板"),
             (self.clip_owner_gamebrain, "剪贴板归属：游戏大脑"),
             (self.clip_owner_gamemeet, "剪贴板归属：游戏会议"),
         ):
@@ -2151,10 +2162,12 @@ class MainWindow(QWidget):
 
         self._setup_pre_download()
 
-        self._clipboard_auto_pending_text = ""
+        self._clipboard_history = QStandardItemModel(self)
+        self._clipboard_last_sequence = 0
+        self._clipboard_whitelist_enabled = False
+        self._clipboard_auto_pending = deque()
         self._clipboard_auto_timer = QTimer(self)
-        self._clipboard_auto_timer.setSingleShot(True)
-        self._clipboard_auto_timer.setInterval(200)
+        self._clipboard_auto_timer.setInterval(0)
         self._clipboard_auto_timer.timeout.connect(self._process_global_clipboard_auto)
         try:
             QApplication.clipboard().dataChanged.connect(self._on_global_clipboard_changed)
@@ -2244,6 +2257,11 @@ class MainWindow(QWidget):
             if key == "overview":
                 page.set_main_window(self)
                 self.page_about = getattr(page, "about_section", None)
+            elif key == "paste":
+                page.clipboard_history.setModel(self._clipboard_history)
+                page.clipboard_history.clicked.connect(self._copy_history_record)
+                page.whitelist_switch.setChecked(self._clipboard_whitelist_enabled)
+                page.whitelist_switch.clicked.connect(self._set_clipboard_whitelist_enabled)
             elif key == "fast":
                 page.background_enabled_changed.connect(self._sync_fast_led)
                 page.request_show.connect(
@@ -2254,6 +2272,10 @@ class MainWindow(QWidget):
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
             elif key == "img_proc":
+                cb = getattr(page, "set_prefs_dirty_callback", None)
+                if callable(cb):
+                    cb(self._schedule_save_user_prefs)
+            elif key == "video_proc":
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
@@ -2388,6 +2410,8 @@ class MainWindow(QWidget):
                     rr["save_path"] = derived
                     prefs["region_record"] = rr
                 page.apply_settings(rr)
+            elif key == "video_proc" and hasattr(page, "apply_settings"):
+                page.apply_settings(prefs.get("video_proc") or {})
             elif key == "img_proc":
                 ip = dict(prefs.get("image_proc") or {})
                 derived = _usable_or_derived_save_path(
@@ -2707,6 +2731,7 @@ class MainWindow(QWidget):
         if w is getattr(self, "page_boot",         None): return "开机员"
         if w is getattr(self, "page_paste",        None): return "粘贴助手"
         if w is getattr(self, "page_img_proc",     None): return "图片处理"
+        if w is getattr(self, "page_video_proc",   None): return "视频处理"
         if w is getattr(self, "page_pixel_board",  None): return "像素画板"
         if w is getattr(self, "page_voice",        None): return "语音录入"
         if w is getattr(self, "page_auk",          None): return "音频处理"
@@ -2721,6 +2746,7 @@ class MainWindow(QWidget):
         if w is getattr(self, "page_audio",        None): return "音频下载"
         if w is getattr(self, "page_gallery",      None): return "图集下载"
         if w is getattr(self, "page_ratio",       None): return "比例计算"
+        if w is getattr(self, "page_disk_analysis", None): return "磁盘分析"
         if w is getattr(self, "page_dir_link",    None): return "目录映射"
         if w is getattr(self, "page_tz_fx",       None): return "时区汇率"
         if w is getattr(self, "page_ollama",      None): return "ollama"
@@ -2758,27 +2784,62 @@ class MainWindow(QWidget):
             self.page_shot.checkbox_enable.setChecked(not self.page_shot.checkbox_enable.isChecked())
 
     # ── 预下载：全局剪贴板 → 白名单入队 ─────────────────────
-    def _on_global_clipboard_changed(self):
-        """剪贴板变化：短延迟合并后按白名单写入预下载记录。
+    def _set_clipboard_whitelist_enabled(self, enabled: bool, *, persist: bool = True):
+        self._clipboard_whitelist_enabled = bool(enabled)
+        if not enabled:
+            self._clipboard_auto_timer.stop()
+            self._clipboard_auto_pending.clear()
+        page = getattr(self, "page_paste", None)
+        if page is not None:
+            page.whitelist_switch.setChecked(enabled)
+        if persist:
+            self._schedule_save_user_prefs()
 
-        必须先看到 https:// 才触发；本地文件/纯文本/http 都不进预下载。
-        """
+    def _copy_history_record(self, index):
+        text = index.data(Qt.UserRole)
+        if isinstance(text, str):
+            data = QMimeData()
+            data.setText(text)
+            data.setData(_HISTORY_COPY_MIME, b"1")
+            QApplication.clipboard().setMimeData(data)
+
+    def _on_global_clipboard_changed(self):
+        """记录每次复制的文本，白名单开启时按复制顺序送到预下载入口。"""
+        if self.get_clipboard_owner() != "paste":
+            return
         if int(getattr(self, "_f7_sel_suppress", 0) or 0) > 0:
             return
         if getattr(getattr(self, "_sel_capture", None), "busy", False):
             return
+        sequence = clip_seq()
+        if sequence and sequence == self._clipboard_last_sequence:
+            return
         text = ""
         try:
             cb = QApplication.clipboard()
-            if cb is None:
+            data = cb.mimeData() if cb is not None else None
+            if data is None or data.hasFormat(_HISTORY_COPY_MIME):
                 return
-            text = (cb.text() or "").strip()
+            text = data.text() or ""
         except Exception:
             return
-        if "https://" not in text.lower():
+        if not text.strip():
             return
-        self._clipboard_auto_pending_text = text
-        self._clipboard_auto_timer.start()
+        self._clipboard_last_sequence = sequence
+        self._append_paste_clipboard_record(text)
+
+    def _append_paste_clipboard_record(self, text: str):
+        record = QStandardItem(" ".join(text.splitlines()))
+        record.setData(text, Qt.UserRole)
+        record.setEditable(False)
+        record.setToolTip("<pre>" + escape(text) + "</pre>")
+        self._clipboard_history.insertRow(0, record)
+        if self._clipboard_history.rowCount() > 200:
+            self._clipboard_history.removeRow(200)
+        if self._clipboard_whitelist_enabled and "https://" in text.lower():
+            self._clipboard_auto_pending.append(text.strip())
+            if not self._clipboard_auto_timer.isActive():
+                self._clipboard_auto_timer.start()
 
     def _clipboard_whitelist(self) -> dict:
         """读取当前预下载域名白名单（关于页可编辑；缺省用默认表）。"""
@@ -2918,13 +2979,16 @@ class MainWindow(QWidget):
 
         无论当前是否正在跑预下载/其它下载，都应能入队并气泡提示。
         """
-        if getattr(self, "_data_backup_worker", None) is not None or getattr(self, "_data_restore_pending", False):
-            self._clipboard_auto_pending_text = ""
+        if (not self._clipboard_whitelist_enabled or
+                getattr(self, "_data_backup_worker", None) is not None or
+                getattr(self, "_data_restore_pending", False)):
+            self._clipboard_auto_pending.clear()
+        if not self._clipboard_auto_pending:
+            self._clipboard_auto_timer.stop()
             return
-        text = (getattr(self, "_clipboard_auto_pending_text", "") or "").strip()
-        self._clipboard_auto_pending_text = ""
-        if not text or "https://" not in text.lower():
-            return
+        text = self._clipboard_auto_pending.popleft()
+        if not self._clipboard_auto_pending:
+            self._clipboard_auto_timer.stop()
         plat = self._detect_pre_download_platform(text)
         if not plat:
             log.info("预下载：剪贴板未命中白名单 text=%s", text[:80])
@@ -2999,6 +3063,7 @@ class MainWindow(QWidget):
         # 打开开关后先等冷却，再开第一条
         self._pre_dl_arm_timer = QTimer(self)
         self._pre_dl_arm_timer.setSingleShot(True)
+        self._pre_dl_arm_timer.setTimerType(Qt.PreciseTimer)
         self._pre_dl_arm_timer.timeout.connect(self._pre_dl_try_schedule)
 
         if self._page_enabled("video"):
@@ -3330,7 +3395,7 @@ class MainWindow(QWidget):
                     self._pre_dl_finish_current(ok=False)
                     return
             try:
-                self._pre_dl_idle_timer.start()
+                self._pre_dl_idle_timer.start(80 if self._pre_dl_query_last_ok() else 4500)
             except Exception:
                 self._pre_dl_on_idle_settled()
 
@@ -3343,13 +3408,18 @@ class MainWindow(QWidget):
         """
         if not getattr(self, "_pre_dl_running", False):
             return
+        if self._pre_dl_query_last_ok():
+            page = self._pre_dl_page_for(self._pre_dl_current_plat)
+            if page is not None and not self._page_workers_busy(page):
+                self._pre_dl_finish_current(ok=True)
+                return
         if self._is_any_download_busy(ignore_pre_dl_flag=True):
             # 仍在忙（可能刚进入下载阶段），继续等
             self._pre_dl_was_busy = True
             self._pre_dl_idle_gap_rounds = 0
             self._pre_dl_note_download_phase()
             try:
-                self._pre_dl_idle_timer.start()
+                self._pre_dl_idle_timer.start(80 if self._pre_dl_query_last_ok() else 4500)
             except Exception:
                 pass
             return
@@ -3371,7 +3441,7 @@ class MainWindow(QWidget):
                 rounds, getattr(self, "_pre_dl_current_plat", ""),
             )
             try:
-                self._pre_dl_idle_timer.start()
+                self._pre_dl_idle_timer.start(4500)
             except Exception:
                 pass
             return
@@ -3545,7 +3615,7 @@ class MainWindow(QWidget):
                 )
             return
         # 冷却结束后再由定时器拉下一条
-        QTimer.singleShot(1000, self._pre_dl_try_schedule)
+        self._pre_dl_try_schedule()
 
 
     # ── 侧栏剪贴板归属（粘贴 / 游戏大脑 / 游戏会议互斥）────────────
@@ -3601,6 +3671,9 @@ class MainWindow(QWidget):
                 key = ""
         prev = self.get_clipboard_owner()
         self._clipboard_owner = key
+        if prev == "paste" and key != "paste":
+            self._clipboard_auto_timer.stop()
+            self._clipboard_auto_pending.clear()
         # 刷新三枚图标勾选态
         for slot, k in (
             (getattr(self, "clip_owner_paste", None), "paste"),
@@ -3662,14 +3735,8 @@ class MainWindow(QWidget):
                 log.exception("辅助粘贴锁定剪贴板归属失败")
 
     def _apply_clipboard_owner_to_pages(self, *, sync_now: bool = True):
-        """把归属状态下发到三页（未创建的页跳过）。"""
+        """游戏页自行监听剪贴板，粘贴助手的记录由主窗口接收。"""
         owner = self.get_clipboard_owner()
-        paste = getattr(self, "page_paste", None)
-        if paste is not None and hasattr(paste, "set_clipboard_capture_enabled"):
-            try:
-                paste.set_clipboard_capture_enabled(owner == "paste", sync_now=sync_now)
-            except Exception:
-                log.exception("下发粘贴助手剪贴板归属失败")
         brain = getattr(self, "page_gamebrain", None)
         if brain is not None and hasattr(brain, "set_clipboard_capture_enabled"):
             try:
@@ -3833,19 +3900,18 @@ class MainWindow(QWidget):
             self._tip_clipboard_owner_page(owner, "未能读取选区")
 
     def _on_f7_selection_captured(self, text: str):
-        owner = str(getattr(self, "_f7_sel_owner_snap", "") or self.get_clipboard_owner() or "")
+        owner = self.get_clipboard_owner()
         self._f7_sel_owner_snap = ""
         text = text or ""
         if not owner:
             return
-        # 捕获期间归属可能被改掉：以当前归属为准，且须仍是可推送页
-        cur = self.get_clipboard_owner()
-        if cur and cur in ("paste", "gamebrain", "gamemeet"):
-            owner = cur
         if not str(text).strip():
             self._tip_clipboard_owner_page(owner, "没有选中文本")
             return
         try:
+            if owner == "paste":
+                self._append_paste_clipboard_record(text)
+                return
             page = self._ensure_page(owner)
             if page is not None and hasattr(page, "ingest_external_text"):
                 page.ingest_external_text(text)
@@ -3998,7 +4064,11 @@ class MainWindow(QWidget):
         if getattr(self, "_pre_dl_stop_after_current", False):
             return
         store = getattr(self, "_pre_dl_store", None)
-        if store is None or not store.can_activate():
+        if store is None or not store.total_count():
+            return
+        remaining = store.cooldown_remaining()
+        if remaining > 0:
+            self._pre_dl_arm_timer.start(max(1, int(remaining * 1000) + 1))
             return
         if self._is_any_download_busy():
             return
@@ -4064,7 +4134,7 @@ class MainWindow(QWidget):
                     sub.url_edit.setText(url)
                 elif hasattr(gal, "url_edit") and plat == "ehentai":
                     gal.url_edit.setText(url)
-                QTimer.singleShot(120, lambda s=sub: s._start_flow(False))
+                QTimer.singleShot(0, lambda s=sub: s._start_flow(False))
             else:
                 raise RuntimeError(f"未知平台 {plat}")
             # 若子页未立刻报 busy，稍后仍由定时器/超时收口
@@ -4919,6 +4989,7 @@ class MainWindow(QWidget):
             getattr(self, "page_gallery", None),
             getattr(self, "page_ratio", None),      # 工具·小偏门
             getattr(self, "page_dir_link", None),   # 内含磁盘扫描线程
+            getattr(self, "page_disk_analysis", None),
             getattr(self, "page_tz_fx", None),
             getattr(self, "page_ollama", None),   # 本地对话（流式线程）
             getattr(self, "page_sub_usage", None),  # 订阅用量（重置计时）
@@ -4927,6 +4998,7 @@ class MainWindow(QWidget):
             getattr(self, "page_region_rec", None),
             getattr(self, "page_paste", None),
             getattr(self, "page_img_proc", None),
+            getattr(self, "page_video_proc", None),
             getattr(self, "page_pixel_board", None),
         )
         for p in pages:
@@ -5085,6 +5157,14 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("导出语音录入设置失败")
         try:
+            page = getattr(self, "page_video_proc", None)
+            if page is not None and hasattr(page, "export_settings"):
+                if not isinstance(prefs.get("video_proc"), dict):
+                    prefs["video_proc"] = {}
+                prefs["video_proc"].update(page.export_settings())
+        except Exception:
+            log.exception("导出视频处理设置失败")
+        try:
             if not isinstance(prefs.get("text_editor"), dict):
                 prefs["text_editor"] = {}
             te = getattr(self, "page_text_editor", None)
@@ -5133,6 +5213,7 @@ class MainWindow(QWidget):
             prefs["clipboard_auto"]["video"] = False
             prefs["clipboard_auto"]["gallery"] = False
             prefs["clipboard_auto"]["auto_process"] = self.is_pre_dl_auto_process_enabled()
+            prefs["clipboard_auto"]["whitelist_enabled"] = self._clipboard_whitelist_enabled
             prefs["clipboard_auto"]["clipboard_owner"] = self.get_clipboard_owner()
             prefs["clipboard_auto"]["silent_copy"] = self.is_silent_copy_enabled()
             # 白名单：关于页已 reload 过才以页面为准；否则保留内存/默认
@@ -5392,14 +5473,11 @@ class MainWindow(QWidget):
             except Exception:
                 log.exception("接线音频下载偏好自动保存失败")
 
-        # 语音录入：录音方式 A/B
+        # 语音录入：模型偏好
         if self._page_enabled("voice") and "voice" not in wired and getattr(self, "page_voice", None) is not None:
             wired.add("voice")
             try:
-                self.page_voice.radio_hold.toggled.connect(self._schedule_save_user_prefs)
-                self.page_voice.radio_click.toggled.connect(self._schedule_save_user_prefs)
                 self.page_voice.combo_model.currentIndexChanged.connect(self._schedule_save_user_prefs)
-                self.page_voice.combo_lang.currentIndexChanged.connect(self._schedule_save_user_prefs)
             except Exception:
                 log.exception("接线语音录入偏好自动保存失败")
 
@@ -5662,7 +5740,9 @@ class MainWindow(QWidget):
     def _apply_pre_dl_auto_from_prefs(self, prefs=None, *, persist: bool = False):
         """按 user.txt 恢复预下载开关。"""
         prefs = prefs if isinstance(prefs, dict) else (getattr(self, "_user_prefs", None) or {})
-        want = bool((prefs.get("clipboard_auto") or {}).get("auto_process"))
+        settings = prefs.get("clipboard_auto") or {}
+        self._set_clipboard_whitelist_enabled(bool(settings.get("whitelist_enabled")), persist=False)
+        want = bool(settings.get("auto_process"))
         self.set_pre_dl_auto_process_enabled(want, persist=persist)
 
     def _apply_window_geometry(self, ui_prefs: dict):
@@ -6849,28 +6929,10 @@ class MainWindow(QWidget):
             log.exception("系统总览 on_enter 失败")
 
     def _close_app_log_handlers(self):
-        """关闭 app.log 文件句柄，便于删除/清空 records。"""
-        import logging
-        import utils.logger as logger_mod
+        """关闭并拦住 app.log，便于删除或被备份替换。"""
+        from utils.logger import suspend_file_logging
 
-        root = logging.getLogger("deskassist")
-        for h in list(root.handlers):
-            try:
-                h.flush()
-            except Exception:
-                pass
-            try:
-                h.close()
-            except Exception:
-                pass
-            try:
-                root.removeHandler(h)
-            except Exception:
-                pass
-        try:
-            logger_mod._CONFIGURED = False
-        except Exception:
-            pass
+        suspend_file_logging()
 
     # ── 数据管理：导出 / 导入 / 重置（覆盖全部本地业务数据）────────
     def _local_data_roots(self):
@@ -7134,8 +7196,11 @@ class MainWindow(QWidget):
             log.exception("应用静默复制开关失败")
         return False
 
-    def _apply_factory_defaults_after_records_reset(self):
-        """磁盘清空后：界面与内存配置恢复出厂默认，并写回干净 user.txt。"""
+    def _apply_factory_defaults_after_records_reset(self) -> bool:
+        """磁盘清空后：界面与内存配置恢复出厂默认，并写回干净 user.txt。
+
+        返回当前进程缩放是否不是 1×。调用方先弹出完成提示，再重启。
+        """
         prefs = default_prefs()
         self._user_prefs = prefs
         self._ui_scale = 1.0
@@ -7147,12 +7212,11 @@ class MainWindow(QWidget):
             self._save_user_prefs()
         except Exception:
             log.exception("重置后保存默认 user.txt 失败")
-        # 缩放：默认 1×；与当前进程不一致则重启
         try:
-            if abs(self._read_active_qt_scale() - 1.0) > 1e-6:
-                self._apply_ui_scale(1.0, from_prefs=False, save=True, restart=True)
+            return abs(self._read_active_qt_scale() - 1.0) > 1e-6
         except Exception:
-            log.exception("重置后应用默认缩放失败")
+            log.exception("重置后检查界面缩放失败")
+            return False
 
     def _run_data_backup(self, parent, title, progress_text, work, completed):
         from PyQt5.QtWidgets import QProgressDialog
@@ -7221,7 +7285,6 @@ class MainWindow(QWidget):
     def _on_import_records(self, parent=None):
         from PyQt5.QtWidgets import QFileDialog, QMessageBox
         from utils.data_backup import restore_backup
-        from utils.logger import get_logger
 
         if getattr(self, "_data_backup_worker", None) is not None:
             return
@@ -7256,36 +7319,51 @@ class MainWindow(QWidget):
             roots = self._local_data_roots()
 
             def restore():
+                from utils.logger import resume_file_logging
                 return restore_backup(
                     path, roots, local,
                     before_replace=self._close_app_log_handlers,
-                    after_replace=lambda: get_logger(__name__),
+                    after_replace=resume_file_logging,
                 )
 
             def completed(_result):
                 try:
-                    self._apply_records_from_disk()
+                    needs_restart = self._apply_records_from_disk()
                 except Exception:
                     log.exception("导入后应用配置失败")
                     message_box_warn(parent, "导入完成", "数据已恢复，请重新启动以刷新界面。")
                     return
                 message_box_info(parent, "导入完成", "本地数据已从备份恢复。")
+                if needs_restart:
+                    self._apply_ui_scale(
+                        self._ui_scale, from_prefs=False, save=True, restart=True
+                    )
 
             self._run_data_backup(parent, "导入", "正在验证并恢复备份…", restore, completed)
         finally:
             self._data_restore_pending = False
 
-    def _apply_records_from_disk(self):
-        """从磁盘重载偏好与各页数据（导入后用）。"""
+    def _apply_records_from_disk(self) -> bool:
+        """从磁盘重载偏好与各页数据（导入后用）。
+
+        返回是否要在提示之后重启，以套用备份里的界面缩放。
+        不在刷新页面的中途重启，否则完成提示会叠在正在退出的窗口上。
+        """
         from utils.pre_download import PreDownloadStore
 
         prefs, _created = load_user_prefs()
         self._pre_dl_store = PreDownloadStore()
         self._refresh_pre_dl_panels()
-        self._apply_prefs_to_all_pages(prefs, allow_scale_restart=True)
+        self._apply_prefs_to_all_pages(prefs, allow_scale_restart=False)
         agent = getattr(getattr(self, "page_ollama", None), "agent_panel", None)
         if agent is not None:
             agent.reload_from_disk()
+        try:
+            want = self._normalize_ui_scale(float((prefs.get("ui") or {}).get("scale", 1.0) or 1.0))
+            return abs(want - self._read_active_qt_scale()) > 1e-6
+        except Exception:
+            log.exception("导入后检查界面缩放失败")
+            return False
 
     def _on_reset_records(self, parent=None):
         """数据管理「重置」：清空全部本地数据目录并恢复出厂设置。"""
@@ -7297,7 +7375,7 @@ class MainWindow(QWidget):
         reply = QMessageBox.warning(
             parent,
             "重置本地数据",
-            "将清除 data/ 下全部本地业务数据，包括：\n"
+            "将清除本机的本地数据，包括：\n"
             "· 用户偏好、粘贴仓库、积分历史、时区城市、日志\n"
             "· 已下记录（downloaded.txt）\n"
             "· 速存记录模式卡片\n"
@@ -7310,29 +7388,33 @@ class MainWindow(QWidget):
         if reply != QMessageBox.Yes:
             return
 
-        try:
-            self._close_app_log_handlers()
-        except Exception:
-            log.exception("关闭日志句柄失败")
+        from utils.logger import resume_file_logging
 
         cleared, errors = [], []
+        wipe_exc = None
         try:
+            self._close_app_log_handlers()
             cleared, errors = self._wipe_all_local_data()
-        except Exception:
-            log.exception("清空本地数据失败")
+        except Exception as exc:
+            wipe_exc = exc
+        finally:
+            resume_file_logging()
+        if wipe_exc is not None:
+            log.error(
+                "清空本地数据失败",
+                exc_info=(type(wipe_exc), wipe_exc, wipe_exc.__traceback__),
+            )
             message_box_critical(parent, "重置失败", "清空本地数据时出错，请查看日志。")
             return
 
         try:
-            from utils.logger import get_logger as _gl
-            _gl(__name__).info(
-                "用户重置本地数据：cleared=%s errors=%s", cleared, errors
-            )
+            log.info("用户重置本地数据：cleared=%s errors=%s", cleared, errors)
         except Exception:
             pass
 
+        needs_restart = False
         try:
-            self._apply_factory_defaults_after_records_reset()
+            needs_restart = bool(self._apply_factory_defaults_after_records_reset())
         except Exception:
             log.exception("重置后恢复默认设置失败")
 
@@ -7342,7 +7424,14 @@ class MainWindow(QWidget):
             msg += "\n\n以下项未能完全删除：\n" + "\n".join(errors[:8])
             if len(errors) > 8:
                 msg += f"\n…共 {len(errors)} 项"
+        if needs_restart:
+            msg += "\n\n当前界面缩放不是 1×，点确定后会重新打开程序。"
         message_box_info(parent, "重置完成", msg)
+        if needs_restart:
+            try:
+                self._apply_ui_scale(1.0, from_prefs=False, save=True, restart=True)
+            except Exception:
+                log.exception("重置后应用默认缩放失败")
 
     def _toggle_theme(self):
         self.is_light_theme = not self.is_light_theme

@@ -9,10 +9,13 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
+import tempfile
+from pathlib import Path
 
-from PyQt5.QtCore import QThread, pyqtSignal
+from PyQt5.QtCore import QObject, QProcess, QProcessEnvironment, QThread, QTimer, pyqtSignal
 
 
 def _pkg_available(name: str) -> bool:
@@ -34,17 +37,12 @@ def _refresh_pkg_finders() -> None:
 # 轻量探测：find_spec 几乎瞬时；真正 import 推迟到录音/转写时
 HAS_SOUNDDEVICE = _pkg_available("sounddevice") and _pkg_available("numpy")
 from utils.whisper_runtime import isolated_whisper_command, whisper_available
-
-HAS_FASTER_WHISPER = whisper_available()
+from utils.qwen_voice_job import QWEN_MODELS, ASR, weights_ready
 
 SAMPLE_RATE = 16000  # whisper 原生 16k 单声道
 
 # (目录后缀 / 规格名, 展示文案)
-MODEL_CHOICES = [
-    ("tiny", "tiny · 最快"),
-    ("small", "small · 推荐"),
-    ("large-v3", "large-v3 · 最准"),
-]
+MODEL_CHOICES = [(name, name) for name in QWEN_MODELS]
 
 LANGUAGE_CHOICES = [
     (None, "自动检测"),
@@ -489,7 +487,7 @@ def save_transcript_txt(text: str, src_name: str = "") -> str:
 
 def local_model_dir(model_size: str) -> str:
     """本地模型：model/faster-whisper-<size>/（优先 exe 旁，其次包内）。"""
-    name = f"faster-whisper-{model_size}"
+    name = model_size if model_size in QWEN_MODELS else f"faster-whisper-{model_size}"
     beside = os.path.join(base_dir(), "model", name)
     if os.path.isdir(beside):
         return beside
@@ -505,37 +503,57 @@ def local_model_dir(model_size: str) -> str:
 
 def scan_local_models() -> list:
     """返回本地已就绪的模型规格 key 列表（按 MODEL_CHOICES 顺序）。"""
-    found = []
-    for key, _ in MODEL_CHOICES:
-        d = local_model_dir(key)
-        if os.path.isdir(d) and os.listdir(d):
-            found.append(key)
-    return found
+    return [key for key in QWEN_MODELS if weights_ready(local_model_dir(key))]
 
 
 def pick_default_model() -> str:
-    """优先 small，否则第一个本地模型，再否则 small（可能需联网）。"""
-    local = scan_local_models()
+    """语音录入首选 ASR，只有 Omni 已就绪时使用 Omni。"""
+    ready = scan_local_models()
+    return ASR if ASR in ready or not ready else ready[0]
+
+
+def pick_default_whisper_model() -> str:
+    """为声音克隆选择原声逐字稿模型。"""
     for prefer in ("small", "tiny", "large-v3"):
-        if prefer in local:
+        directory = local_model_dir(prefer)
+        if os.path.isdir(directory) and os.listdir(directory):
             return prefer
     return "small"
 
 
-def voice_deps_ok() -> tuple:
+def _qwen_runtime_command():
+    from pathlib import Path
+    from utils.app_paths import resource_root
+
+    runtime = Path(base_dir()) / "runtime" / "qwen-voice"
+    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    for script in (Path(resource_root()) / "utils" / "qwen_voice_job.py", runtime / "qwen_voice_job.py"):
+        if python.is_file() and script.is_file():
+            return [str(python), str(script)]
+    return None
+
+
+def voice_deps_ok(model_size="small", *, recording=True) -> tuple:
     """(ok, missing_packages_list)。可重复调用，会重新 find_spec。
 
     进程内刚 pip 装完时也会 invalidate_caches，避免语音页仍显示「缺少依赖」。
     """
-    global HAS_SOUNDDEVICE, HAS_FASTER_WHISPER
+    global HAS_SOUNDDEVICE
     _refresh_pkg_finders()
     HAS_SOUNDDEVICE = _pkg_available("sounddevice") and _pkg_available("numpy")
-    HAS_FASTER_WHISPER = whisper_available()
     missing = []
-    if not HAS_SOUNDDEVICE:
+    if recording and not HAS_SOUNDDEVICE:
         missing.append("sounddevice")
         missing.append("numpy")
-    if not HAS_FASTER_WHISPER:
+    if model_size in QWEN_MODELS:
+        if not weights_ready(local_model_dir(model_size)):
+            missing.append(f"model/{model_size} 模型权重")
+        if not _qwen_runtime_command():
+            packages = ["torch", "transformers", "av", "accelerate"]
+            if model_size == ASR:
+                packages.append("qwen_asr")
+            missing.extend(pkg for pkg in packages if not _pkg_available(pkg))
+    elif not whisper_available():
         missing.append("faster-whisper")
     return (len(missing) == 0, missing)
 
@@ -544,13 +562,16 @@ class RecordWorker(QThread):
     """持续录音到内存，stop() 后发出 float32 单声道数组。"""
 
     finished_audio = pyqtSignal(object, int)  # audio, samplerate
+    waveform = pyqtSignal(object)
+    preview_audio = pyqtSignal(object)
     fail = pyqtSignal(str)
 
-    def __init__(self, samplerate: int = SAMPLE_RATE, parent=None):
+    def __init__(self, samplerate: int = SAMPLE_RATE, parent=None, *, preview=False):
         super().__init__(parent)
         self.samplerate = samplerate
         self._frames = []
         self._stop_flag = False
+        self.preview = preview
 
     def stop(self):
         self._stop_flag = True
@@ -568,14 +589,27 @@ class RecordWorker(QThread):
                 if not self._stop_flag:
                     self._frames.append(indata.copy())
 
+            blocksize = max(1, self.samplerate // 20)
+            cursor = preview_start = 0
+            blocks_per_preview = max(1, round(5 * self.samplerate / blocksize))
             with sd.InputStream(
                 samplerate=self.samplerate,
+                blocksize=blocksize,
                 channels=1,
                 dtype="float32",
                 callback=_cb,
             ):
                 while not self._stop_flag:
                     self.msleep(50)
+                    blocks = self._frames[cursor:]
+                    if not blocks:
+                        continue
+                    cursor += len(blocks)
+                    self.waveform.emit([(float(b.min()), float(b.max())) for b in blocks])
+                    while self.preview and cursor - preview_start >= blocks_per_preview:
+                        end = preview_start + blocks_per_preview
+                        self.preview_audio.emit(np.concatenate(self._frames[preview_start:end]).ravel())
+                        preview_start = end
 
             if self._frames:
                 audio = np.concatenate(self._frames, axis=0).reshape(-1)
@@ -584,6 +618,113 @@ class RecordWorker(QThread):
             self.finished_audio.emit(audio, self.samplerate)
         except Exception as e:
             self.fail.emit(f"录音失败：{e}")
+
+
+def _voice_job_command(qwen):
+    from utils.app_paths import is_frozen
+
+    isolated = _qwen_runtime_command() if qwen else isolated_whisper_command()
+    if isolated:
+        return isolated
+    if is_frozen():
+        return [sys.executable, "--qwen-voice-job" if qwen else "--whisper-job"]
+    return [sys.executable, "-m", "utils.qwen_voice_job" if qwen else "utils.whisper_job"]
+
+
+class LiveAsrSession(QObject):
+    """One isolated ASR process per recording, shared by previews and the final pass."""
+
+    done = pyqtSignal(str)
+    fail = pyqtSignal(str)
+    draft = pyqtSignal(str)
+
+    def __init__(self, language, parent):
+        super().__init__(parent)
+        self.temp = tempfile.TemporaryDirectory(prefix="deskassist_asr_", ignore_cleanup_errors=True)
+        self.folder = Path(self.temp.name)
+        self.count = 0
+        self.closed = False
+        self.proc = QProcess(self)
+        self.proc.setWorkingDirectory(base_dir())
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("HF_HUB_OFFLINE", "1")
+        env.remove("QT_PLUGIN_PATH")
+        self.proc.setProcessEnvironment(env)
+        self.proc.readyReadStandardOutput.connect(self._read_drafts)
+        self.proc.setStandardErrorFile(QProcess.nullDevice())
+        self.proc.finished.connect(self._finished)
+        self.proc.errorOccurred.connect(self._error)
+        self.timeout = QTimer(self)
+        self.timeout.setSingleShot(True)
+        self.timeout.timeout.connect(lambda: self._failed("最终转写超时"))
+        meta = dict(model_size=ASR, model_dir=local_model_dir(ASR), language=language,
+                    live_dir=str(self.folder), out=str(self.folder / "out.txt"),
+                    err=str(self.folder / "err.txt"))
+        self.meta = self.folder / "meta.json"
+        self.meta.write_text(json.dumps(meta), encoding="utf-8")
+
+    def feed(self, audio):
+        import numpy as np
+
+        # Keep at most one pending preview when loading or decoding is slow.
+        # The final pass always reads the complete recording.
+        if self.count and (self.folder / f"{self.count - 1}.npy").exists():
+            return
+        pending = self.folder / "chunk.npy"
+        np.save(pending, audio)
+        pending.replace(self.folder / f"{self.count}.npy")
+        self.count += 1
+        if self.count == 1:
+            program, *args = _voice_job_command(True)
+            self.proc.start(program, [*args, str(self.meta)])
+        self.proc.write(b"chunk\n")
+
+    def _read_drafts(self):
+        while self.proc.canReadLine():
+            line = bytes(self.proc.readLine())
+            if line.startswith(b"DRAFT "):
+                self.draft.emit(json.loads(line[6:]))
+
+    def finish(self, wav_path):
+        pending = self.folder / "final.tmp"
+        pending.write_text(json.dumps(wav_path), encoding="utf-8")
+        pending.replace(self.folder / "final.json")
+        self.proc.closeWriteChannel()
+        self.timeout.start(600_000)
+
+    def _error(self, error):
+        if error == QProcess.FailedToStart:
+            self._failed(self.proc.errorString())
+
+    def _finished(self, code, status):
+        if self.closed:
+            return
+        try:
+            if code or status != QProcess.NormalExit:
+                err = self.folder / "err.txt"
+                raise RuntimeError(err.read_text("utf-8")[-1000:] if err.exists() else f"模型进程退出 ({code})")
+            text = (self.folder / "out.txt").read_text("utf-8")
+        except (OSError, RuntimeError) as exc:
+            self._failed(str(exc))
+            return
+        self.close()
+        self.done.emit(text)
+
+    def _failed(self, detail):
+        if not self.closed:
+            self.close()
+            self.fail.emit(detail)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.timeout.stop()
+        if self.proc.state() != QProcess.NotRunning:
+            self.proc.kill()
+            self.proc.waitForFinished(3000)
+        self.temp.cleanup()
+        self.deleteLater()
 
 
 def load_whisper_model(model_size: str = "small", *, force_cpu: bool = True):
@@ -690,25 +831,19 @@ def _run_whisper_job(
         meta["out"] = out_path
         meta["err"] = err_path
         meta["model_root"] = base_dir()
+        qwen = meta.get("model_size") in QWEN_MODELS
+        if qwen:
+            meta["model_dir"] = local_model_dir(meta["model_size"])
         meta_path = os.path.join(td, "meta.json")
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False)
 
         # 子进程必须用无 Qt 的 whisper_job（import PyQt 会触发 ctranslate2 硬崩）
         # 开发：python -m utils.whisper_job；打包：exe --whisper-job（mainv919 在 import Qt 前分流）
-        try:
-            from utils.app_paths import is_frozen
-            frozen = is_frozen()
-        except Exception:
-            frozen = bool(getattr(sys, "frozen", False)) or hasattr(sys, "_MEIPASS")
-        isolated = isolated_whisper_command()
-        if isolated:
-            cmd = [*isolated, meta_path]
-        elif frozen:
-            cmd = [sys.executable, "--whisper-job", meta_path]
-        else:
-            cmd = [sys.executable, "-m", "utils.whisper_job", meta_path]
+        cmd = [*_voice_job_command(qwen), meta_path]
         env = os.environ.copy()
+        if qwen:
+            env["HF_HUB_OFFLINE"] = "1"
         env.setdefault("OMP_NUM_THREADS", "1")
         env.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
         env.pop("QT_PLUGIN_PATH", None)
@@ -876,7 +1011,7 @@ class TranscribeWorker(QThread):
             else:
                 self.status.emit("下载模型…")
 
-            if self.use_subprocess:
+            if self.use_subprocess or self.model_size in QWEN_MODELS:
                 self.status.emit("识别中…")
                 text = transcribe_in_subprocess(
                     self.audio,

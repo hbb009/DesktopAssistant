@@ -42,6 +42,7 @@ from styles.style_all import (
 from utils.logger import get_logger
 from utils.cursor_toast import (
     show_cursor_toast, in_batch_download, batch_progress_prefix,
+    batch_signal_gen,
 )
 from utils.download_watchdog import (
     DownloadWatchdog, StalledDownloadError, find_socket,
@@ -724,6 +725,7 @@ class PageJimeng(QWidget):
             self._emit_nav_progress(True, int(value), mode="progress")
 
     def _emit_nav_progress(self, active: bool, pct: int = 0, mode: str = "progress"):
+        self._batch_emit_gen = batch_signal_gen(self)
         self._nav_busy = bool(active)
         if not active:
             try:
@@ -1144,6 +1146,7 @@ class PageJimeng(QWidget):
                         bool(getattr(self, "_last_download_ok", False)),
                         note=(getattr(self, "_last_batch_note", None) or ""),
                         source="jimeng",
+                        gen=batch_signal_gen(self),
                     )
                     return
                 w = w.parent()

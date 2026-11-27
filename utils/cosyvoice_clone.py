@@ -890,12 +890,12 @@ def transcribe_prompt_wav(path: str, cancel_flag=None) -> str:
             audio,
         ).astype("float32")
         sr = target
-    from utils.voice_input import pick_default_model, transcribe_in_subprocess
+    from utils.voice_input import pick_default_whisper_model, transcribe_in_subprocess
 
     raw = transcribe_in_subprocess(
         audio,
         int(sr or target),
-        model_size=pick_default_model(),
+        model_size=pick_default_whisper_model(),
         language="zh",
         force_cpu=True,
         timeout=600,

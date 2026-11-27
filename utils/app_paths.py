@@ -662,6 +662,51 @@ def public_save_base(prefs: dict = None) -> str:
     return _public_base_dir(prefs)
 
 
+def gallery_eh_public_save_path(prefs: dict = None) -> str:
+    """公共保存根下的 e-hentai 目录。尊重 save_subdir_names 里改过的文件夹名。"""
+    if prefs is None:
+        prefs = _read_user_prefs_early()
+    if not isinstance(prefs, dict):
+        prefs = {}
+    base = public_save_base(prefs).replace("\\", "/").rstrip("/")
+    if not base:
+        return ""
+    name = resolved_subdir_name(prefs, "gallery", None, "e-hentai.org")
+    return os.path.join(base, name).replace("\\", "/")
+
+
+def sync_gallery_eh_save_path(prefs: dict) -> bool:
+    """把 gallery.save_path 改到公共根下的 e-hentai.org。
+
+    别的盘上的旧目录即使还在，也不再当作 e-hentai 的保存位置。
+    不改 hitomi / pixiv。
+    """
+    if not isinstance(prefs, dict):
+        return False
+    target = gallery_eh_public_save_path(prefs)
+    if not target:
+        return False
+    sec = prefs.get("gallery")
+    if not isinstance(sec, dict):
+        sec = {}
+        prefs["gallery"] = sec
+    cur = (sec.get("save_path") or "").strip().replace("\\", "/")
+    if cur and _path_key(cur) == _path_key(target):
+        if sec.get("save_path") != target:
+            sec["save_path"] = target
+            return True
+        return False
+    sec["save_path"] = target
+    try:
+        from utils.logger import get_logger
+        get_logger(__name__).info(
+            "e-hentai 保存目录改用公共目录 old=%s new=%s", cur, target
+        )
+    except Exception:
+        pass
+    return True
+
+
 def _walk_relocate_prefix(obj, old_base: str, new_base: str):
     """把 obj 里以 old_base 开头的路径串改写为 new_base 下对应相对路径。"""
     old_l = os.path.normcase(os.path.normpath(old_base))

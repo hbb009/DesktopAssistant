@@ -2,7 +2,7 @@
 
 import ctypes as ct
 from ctypes import wintypes as wt
-from queue import Empty, Full, Queue
+from queue import Empty, Queue
 import re
 import threading
 import time
@@ -16,6 +16,7 @@ _COPY_IMAGE_NAMES = {
     "複製圖片網址", "複製圖片連結", "複製影像網址", "複製影像連結", "複製圖像網址", "複製圖像連結",
 }
 _OBJECT_FOCUS = 0x8005
+_SAVE_IMAGE_NAMES = {"save image as", "图片另存为", "图像另存为", "将图片另存为", "將圖片另存為", "另存圖片", "另存影像", "圖片另存新檔"}
 _ROLE_MENU_ITEM = 0x0C
 _ROLE_GRAPHIC = 0x28
 _IMAGE_HOTKEY = ord("1")
@@ -113,7 +114,12 @@ class _AccessibleImage:
 
 class _AccessibleMenu:
     def __init__(self):
-        self._from_event = ct.WinDLL("oleacc").AccessibleObjectFromEvent
+        oleacc = ct.WinDLL("oleacc")
+        self._from_window = oleacc.AccessibleObjectFromWindow
+        self._from_window.argtypes = (wt.HWND, wt.DWORD, ct.c_void_p, _OUT_POINTER)
+        self._children = oleacc.AccessibleChildren
+        self._children.argtypes = (ct.c_void_p, wt.LONG, wt.LONG, ct.POINTER(_Variant), ct.POINTER(wt.LONG))
+        self._from_event = oleacc.AccessibleObjectFromEvent
         self._from_event.argtypes = (
             wt.HWND, wt.DWORD, wt.DWORD, ct.POINTER(ct.c_void_p), ct.POINTER(_Variant),
         )
@@ -124,6 +130,59 @@ class _AccessibleMenu:
         self._free_string = ole.SysFreeString
         self._free_string.argtypes = (ct.c_void_p,)
         self._free_string.restype = None
+
+    def activate(self, hwnd, names, still_current):
+        """Invoke the verified native item without walking the menu with arrow keys."""
+        root = ct.c_void_p()
+        if self._from_window(hwnd, 0xfffffffc, ct.byref(_IID_ACCESSIBLE), ct.byref(root)) < 0 or not root:
+            return False
+        try:
+            return self._find_item(root, _Variant(type=3), 0, names, still_current)
+        finally:
+            _com_method(root, 2, wt.ULONG)(root)
+
+    def _find_item(self, node, child, depth, names, still_current):
+        role, name = _Variant(), ct.c_void_p()
+        try:
+            get_role = _com_method(node, 13, wt.LONG, _Variant, ct.POINTER(_Variant))
+            if get_role(node, child, ct.byref(role)) < 0 or role.type != 3:
+                return False
+            if role.integer == _ROLE_MENU_ITEM:
+                get_name = _com_method(node, 10, wt.LONG, _Variant, _OUT_POINTER)
+                if get_name(node, child, ct.byref(name)) >= 0 and name:
+                    if _menu_label(ct.wstring_at(name.value)) in names and still_current():
+                        return _com_method(node, 25, wt.LONG, _Variant)(node, child) == 0
+                return False
+            if depth >= 8 or child.integer:
+                return False
+            count = wt.LONG()
+            if _com_method(node, 8, wt.LONG, ct.POINTER(wt.LONG))(node, ct.byref(count)) < 0 or not 0 < count.value <= 128:
+                return False
+            items = (_Variant * count.value)()
+            fetched = wt.LONG()
+            try:
+                if self._children(node, 0, count, items, ct.byref(fetched)) < 0:
+                    return False
+                for item in items[:fetched.value]:
+                    if item.type == 3 and item.integer and self._find_item(node, item, depth + 1, names, still_current):
+                        return True
+                    if item.type == 9:  # VT_DISPATCH, obtain an IAccessible reference.
+                        dispatch = item.record[0]
+                        obj = ct.c_void_p()
+                        if dispatch and _com_method(dispatch, 0, wt.LONG, ct.c_void_p, _OUT_POINTER)(
+                                dispatch, ct.byref(_IID_ACCESSIBLE), ct.byref(obj)) >= 0 and obj:
+                            try:
+                                if self._find_item(obj, _Variant(type=3), depth + 1, names, still_current):
+                                    return True
+                            finally:
+                                _com_method(obj, 2, wt.ULONG)(obj)
+            finally:
+                for item in items:
+                    self._clear(ct.byref(item))
+            return False
+        finally:
+            self._free_string(name)
+            self._clear(ct.byref(role))
 
     def event_item(self, hwnd, obj_id, child_id):
         accessible, child = ct.c_void_p(), _Variant()
@@ -148,7 +207,7 @@ class _AccessibleMenu:
 
 
 class _CopyImageMenu:
-    def __init__(self, user32, gui, process, pythoncom):
+    def __init__(self, user32, gui, process, pythoncom, log):
         import win32api
         import win32clipboard
 
@@ -157,6 +216,7 @@ class _CopyImageMenu:
         self._process = process
         self._input = win32api
         self._clipboard = win32clipboard
+        self._log = log
         self._pump = pythoncom.PumpWaitingMessages
         self._menu = _AccessibleMenu()
         self._callback_type = ct.WINFUNCTYPE(None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
@@ -172,9 +232,14 @@ class _CopyImageMenu:
         windows = []
 
         def collect(hwnd, _):
-            if hwnd != browser and self._gui.IsWindowVisible(hwnd) and self._gui.GetAncestor(hwnd, 3) == browser:
-                if self._gui.GetClassName(hwnd).startswith("Chrome_WidgetWin_"):
-                    windows.append(hwnd)
+            try:
+                if hwnd != browser and self._gui.IsWindowVisible(hwnd) and self._gui.GetAncestor(hwnd, 3) == browser:
+                    if self._gui.GetClassName(hwnd).startswith("Chrome_WidgetWin_"):
+                        windows.append(hwnd)
+            except self._gui.error as exc:
+                if exc.winerror != 1400 and self._gui.IsWindow(hwnd):
+                    raise
+                # A window enumerated by Windows can disappear before inspection.
             return True
 
         self._gui.EnumWindows(collect, None)
@@ -186,16 +251,43 @@ class _CopyImageMenu:
 
     def _clipboard_snapshot(self):
         clipboard = self._clipboard
-        clipboard.OpenClipboard()
+        deadline = time.monotonic() + 0.4
+        while True:
+            try:
+                clipboard.OpenClipboard()
+                break
+            except clipboard.error as exc:
+                if exc.winerror != 5 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
         try:
             formats = []
             kind = clipboard.EnumClipboardFormats(0)
             while kind:
-                if kind < 0xC000 and kind not in (1, 7, 13, 16):  # Only restorable text and registered formats.
-                    return None
                 formats.append(kind)
                 kind = clipboard.EnumClipboardFormats(kind)
-            values = [(kind, clipboard.GetClipboardData(kind)) for kind in formats]
+            # Keep this OLE-owned format and its original provider intact. It
+            # can be advertised even when GetClipboardData returns a null handle.
+            if clipboard.RegisterClipboardFormat("EnterpriseDataProtectionId") in formats:
+                self._log.info("速存图片：剪贴板带 EnterpriseDataProtectionId，使用浏览器另存为")
+                return None
+            values = []
+            for kind in formats:
+                if kind == clipboard.CF_BITMAP and any(dib in formats for dib in (clipboard.CF_DIB, clipboard.CF_DIBV5)):
+                    continue  # Windows synthesizes the bitmap from the restored DIB.
+                if kind in (clipboard.CF_DIB, clipboard.CF_DIBV5, clipboard.CF_HDROP):
+                    data = clipboard.GetGlobalMemory(clipboard.GetClipboardDataHandle(kind))
+                elif kind >= 0xC000 or kind in (1, 7, 13, 16):
+                    try:
+                        data = clipboard.GetClipboardData(kind)
+                    except clipboard.error as exc:
+                        if exc.funcname != "GetClipboardData" or exc.winerror != 0:
+                            raise
+                        self._log.info("速存图片：剪贴板格式 %d 无可读数据，改用浏览器另存为", kind)
+                        return None
+                else:
+                    return None
+                values.append((kind, data))
             if any(not isinstance(data, (str, bytes)) for _, data in values):
                 return None
             return clipboard.GetClipboardSequenceNumber(), values
@@ -228,6 +320,7 @@ class _CopyImageMenu:
         window = None
         hook = None
         focused_item = None
+        stage = "检查浏览器窗口"
 
         @self._callback_type
         def on_focus(_hook, _event, hwnd, obj, child, _thread, _time):
@@ -245,16 +338,29 @@ class _CopyImageMenu:
                 return "", "无法确认鼠标位置。"
             if gui.GetForegroundWindow() != browser or (cursor.x, cursor.y) != (point.x, point.y):
                 return "", "识别后鼠标已移动，未继续取址。"
-            if any(self._user32.GetAsyncKeyState(key) & 0x8000 for key in (0x12, 0x01, 0x02)):
-                return "", "请松开 Alt 和鼠标后重试。"
+            # The request is posted on key-down. A normal tap still has Alt down here.
+            deadline = time.monotonic() + 1.0
+            while self._user32.GetAsyncKeyState(0x12) & 0x8000:
+                if stop.wait(0.01) or time.monotonic() >= deadline:
+                    return "", "请松开 Alt 后重试。"
+            if any(self._user32.GetAsyncKeyState(key) & 0x8000 for key in (0x01, 0x02)):
+                return "", "请松开鼠标后重试。"
+            stage = "备份剪贴板"
             snapshot = self._clipboard_snapshot()
-            if snapshot is None:
-                return "", "当前剪贴板包含无法完整保留的数据，已跳过浏览器取址。"
-            sequence, saved = snapshot
-            owner = gui.CreateWindow("Static", "", 0, 0, 0, 0, 0, 0, 0, self._input.GetModuleHandle(None), None)
+            native = snapshot is None
+            if native:
+                from utils.browser_save_dialog import owned_save_dialogs
+                previous_dialogs = owned_save_dialogs(browser)
+                names, item_text = _SAVE_IMAGE_NAMES, "图片另存为"
+            else:
+                sequence, saved = snapshot
+                names, item_text = _COPY_IMAGE_NAMES, "复制图片地址"
+            stage = "定位浏览器菜单"
+            if not native:
+                owner = gui.CreateWindow("Static", "", 0, 0, 0, 0, 0, 0, 0, self._input.GetModuleHandle(None), None)
             before = set(self._popups(browser))
             if (
-                stop.is_set() or clipboard.GetClipboardSequenceNumber() != sequence
+                stop.is_set() or (not native and clipboard.GetClipboardSequenceNumber() != sequence)
                 or gui.GetForegroundWindow() != browser or not self._user32.GetPhysicalCursorPos(ct.byref(cursor))
                 or (cursor.x, cursor.y) != (point.x, point.y)
             ):
@@ -263,12 +369,12 @@ class _CopyImageMenu:
             if not hook:
                 return "", "无法读取浏览器图片菜单。"
             self._input.mouse_event(0x0008, 0, 0, 0, 0)  # MOUSEEVENTF_RIGHTDOWN
-            if stop.wait(0.03):
-                self._input.mouse_event(0x0010, 0, 0, 0, 0)
-                return "", "后台下载已关闭。"
             self._input.mouse_event(0x0010, 0, 0, 0, 0)  # MOUSEEVENTF_RIGHTUP
-            for _ in range(18):
-                if stop.wait(0.03) or gui.GetAncestor(gui.GetForegroundWindow(), 3) != browser:
+            for _ in range(50):
+                if stop.wait(0.01):
+                    return "", "浏览器状态已变化，未继续取址。"
+                foreground = gui.GetForegroundWindow()
+                if not foreground or gui.GetAncestor(foreground, 3) != browser:
                     return "", "浏览器状态已变化，未继续取址。"
                 window = next((hwnd for hwnd in self._popups(browser) if hwnd not in before), None)
                 if window:
@@ -277,51 +383,85 @@ class _CopyImageMenu:
                 return "", "浏览器没有显示图片菜单。"
             visited = set()
             deadline = time.monotonic() + 2.5
-            while time.monotonic() < deadline:
-                if stop.is_set() or not gui.IsWindowVisible(window) or gui.GetAncestor(gui.GetForegroundWindow(), 3) != browser:
+            def still_current():
+                foreground = gui.GetForegroundWindow()
+                return (not stop.is_set() and gui.IsWindowVisible(window)
+                        and foreground and gui.GetAncestor(foreground, 3) == browser
+                        and (native or clipboard.GetClipboardSequenceNumber() == sequence))
+
+            stage = "选择" + item_text
+            activated = self._menu.activate(window, names, still_current)
+            while not activated:
+                if time.monotonic() >= deadline:
+                    return "", f"浏览器没有提供「{item_text}」菜单项。"
+                if not still_current():
                     return "", "浏览器图片菜单已关闭。"
                 self._pump()
                 if focused_item is not None:
                     child, label = focused_item
-                    if label in _COPY_IMAGE_NAMES:
-                        if clipboard.GetClipboardSequenceNumber() != sequence:
+                    if label in names:
+                        if not native and clipboard.GetClipboardSequenceNumber() != sequence:
                             return "", "剪贴板已改变，取消浏览器取址。"
                         self._press(0x0D)  # Enter, while the verified menu item is focused.
                         break
                     if child in visited:
-                        return "", "浏览器没有提供「复制图片地址」菜单项。"
+                        return "", f"浏览器没有提供「{item_text}」菜单项。"
                     visited.add(child)
                     focused_item = None
-                self._press(0x28)  # Down to read the next native menu item.
-                stop.wait(0.04)
-            else:
-                return "", "浏览器没有提供「复制图片地址」菜单项。"
+                self._press(0x28)  # Wait for this item's focus event before advancing again.
+                until = time.monotonic() + 0.15
+                while focused_item is None and time.monotonic() < until and not stop.wait(0.005):
+                    self._pump()
+            if native:
+                from utils.browser_save_dialog import wait_for_save_dialog
+                dialog = wait_for_save_dialog(browser, previous_dialogs, stop)
+                if not dialog:
+                    return "", "未识别到浏览器新打开的另存为窗口。"
+                return dialog, "浏览器图片另存为"
+            stage = "读取图片地址并恢复剪贴板"
             pid = self._process.GetWindowThreadProcessId(browser)[1]
-            for _ in range(18):
+            for attempt in range(18):
                 try:
                     address = self._read_and_restore(pid, sequence, saved, owner)
-                except clipboard.error:
+                except clipboard.error as exc:
+                    if exc.funcname not in ("OpenClipboard", "GetClipboardData") or attempt == 17:
+                        raise
                     address = None
                 if address is not None:
                     return address, "浏览器菜单取址。" if address else "浏览器未返回可下载的图片地址。"
                 time.sleep(0.025)
             return "", "浏览器没有返回图片地址。"
-        except (OSError, gui.error):
-            return "", "浏览器菜单取址失败。"
+        except (OSError, gui.error) as exc:
+            self._log.exception("速存图片取址失败：%s", stage)
+            code = getattr(exc, "winerror", None)
+            if getattr(exc, "funcname", "") == "OpenClipboard" and code == 5:
+                return "", "剪贴板正被占用，请稍后再按 Alt+1。"
+            detail = getattr(exc, "funcname", None) or type(exc).__name__
+            if code is not None:
+                detail += f"，错误码 {code}"
+            return "", f"{stage}失败（{detail}）。"
         finally:
             if hook:
                 self._unhook(hook)
-            if window and gui.IsWindowVisible(window) and gui.GetAncestor(gui.GetForegroundWindow(), 3) == browser:
-                self._press(0x1B)
+            try:
+                foreground = gui.GetForegroundWindow() if window else None
+                if window and foreground in (browser, window) and gui.IsWindowVisible(window):
+                    self._press(0x1B)
+            except (OSError, gui.error):
+                self._log.debug("速存图片：关闭浏览器菜单失败", exc_info=True)
             if owner:
-                gui.DestroyWindow(owner)
+                try:
+                    gui.DestroyWindow(owner)
+                except (OSError, gui.error):
+                    self._log.debug("速存图片：释放剪贴板窗口失败", exc_info=True)
 
 
 class BrowserImageSave:
-    def __init__(self, log, on_link, on_hover=None, on_trigger=None):
+    def __init__(self, log, on_link, on_hover=None, on_trigger=None, on_save_dialog=None):
         self._on_link = on_link
         self._on_hover = on_hover
         self._on_trigger = on_trigger
+        self._on_save_dialog = on_save_dialog
         self._log = log
         self._lock = threading.Lock()
         self._run = None
@@ -360,7 +500,7 @@ class BrowserImageSave:
                 if self._run is stop:
                     self._run = None
 
-    def _capture_hover_links(self, stop, requests, user32, pythoncom, gui, process, supported_browser):
+    def _capture_hover_links(self, stop, requests, capturing, user32, pythoncom, gui, process, supported_browser):
         # Keep COM hit testing off the keyboard-hook thread, since the browser may respond slowly.
         window_at_point = user32.WindowFromPhysicalPoint
         window_at_point.argtypes = (wt.POINT,)
@@ -388,7 +528,7 @@ class BrowserImageSave:
             hover_check_at = 0.0
             while not stop.is_set():
                 try:
-                    operation_id, hwnd, x, y = requests.get(timeout=0.15)
+                    operation_id, hwnd, x, y, pressed_at = requests.get(timeout=0.15)
                 except Empty:
                     if self._on_hover is None:
                         continue
@@ -413,29 +553,27 @@ class BrowserImageSave:
                         self._on_hover(ready)
                     continue
                 point = wt.POINT(x, y)
-                link = ""
-                for _ in range(5):
-                    if stop.is_set() or gui.GetForegroundWindow() != hwnd:
-                        break
-                    link = link_at(hwnd, point)
-                    if link or stop.wait(0.06):
-                        break
-                if not stop.is_set() and self._on_link is not None:
-                    if gui.GetForegroundWindow() != hwnd:
-                        self._on_link(operation_id, "", "读取链接前切换了浏览器窗口。")
-                    else:
-                        reason = ""
-                        if not link:
-                            hit = window_at_point(point)
-                            if hit and gui.GetAncestor(hit, 2) == hwnd:
-                                if menu is None:
-                                    menu = _CopyImageMenu(user32, gui, process, pythoncom)
-                                link, reason = menu.capture(hwnd, point, stop)
-                            else:
-                                reason = "光标未命中当前浏览器窗口。"
-                        if not stop.is_set():
-                            self._on_link(operation_id, link, reason)
+                # A carousel may retain the previous slide's IA2 src, and srcset may
+                # display a different URL from src. Only the renderer context menu
+                # identifies the resource actually hit by this click.
+                hit = window_at_point(point)
+                link, reason = "", "光标未命中当前浏览器窗口。"
+                if time.monotonic() - pressed_at > 0.5:
+                    reason = "浏览器响应超时，请在目标图片上重试。"
+                elif hit and gui.GetAncestor(hit, 2) == hwnd and gui.GetForegroundWindow() == hwnd:
+                    if menu is None:
+                        menu = _CopyImageMenu(user32, gui, process, pythoncom, self._log)
+                    link, reason = menu.capture(hwnd, point, stop)
+                if not stop.is_set():
+                    if isinstance(link, int):
+                        if self._on_save_dialog:
+                            self._on_save_dialog(operation_id, hwnd, link)
+                        elif self._on_link:
+                            self._on_link(operation_id, "", "请在浏览器中确认保存。")
+                    elif self._on_link is not None:
+                        self._on_link(operation_id, link, reason)
                 operation_id = ""
+                capturing.clear()
         except Exception:
             self._log.exception("读取光标下图片地址失败")
             stop.set()
@@ -449,6 +587,8 @@ class BrowserImageSave:
             pythoncom.CoUninitialize()
 
     def _watch_windows(self, stop, pythoncom, gui, process, psutil):
+        import win32event
+
         user32 = ct.WinDLL("user32", use_last_error=True)
         key_callback_type = ct.WINFUNCTYPE(ct.c_ssize_t, ct.c_int, ct.c_size_t, ct.c_ssize_t)
         hook_keyboard = user32.SetWindowsHookExW
@@ -464,6 +604,7 @@ class BrowserImageSave:
         cursor_pos.argtypes = (ct.POINTER(wt.POINT),)
         cursor_pos.restype = wt.BOOL
         requests = Queue(maxsize=1)
+        capturing = threading.Event()
         hotkey_down = False
 
         def browser_for(hwnd):
@@ -500,11 +641,11 @@ class BrowserImageSave:
                         if self._on_trigger is not None:
                             self._on_trigger(operation_id, browser)
                         point = wt.POINT()
-                        if cursor_pos(ct.byref(point)):
-                            try:
-                                requests.put_nowait((operation_id, hwnd, point.x, point.y))
-                            except Full:
-                                self._on_link(operation_id, "", "图片识别队列忙，请稍后重试。")
+                        if capturing.is_set():
+                            self._on_link(operation_id, "", "正在识别前一张图片，请稍后重试。")
+                        elif cursor_pos(ct.byref(point)):
+                            capturing.set()
+                            requests.put_nowait((operation_id, hwnd, point.x, point.y, time.monotonic()))
                         else:
                             self._on_link(operation_id, "", "无法读取鼠标位置。")
                         return 1
@@ -515,10 +656,11 @@ class BrowserImageSave:
             raise ct.WinError(ct.get_last_error())
         try:
             threading.Thread(
-                target=self._capture_hover_links, args=(stop, requests, user32, pythoncom, gui, process, supported_browser),
+                target=self._capture_hover_links, args=(stop, requests, capturing, user32, pythoncom, gui, process, supported_browser),
                 name="browser-image-hit-test", daemon=True,
             ).start()
-            while not stop.wait(0.03):
+            while not stop.is_set():
+                win32event.MsgWaitForMultipleObjects((), False, 100, win32event.QS_ALLINPUT)
                 if pythoncom.PumpWaitingMessages():
                     break
         finally:

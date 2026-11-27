@@ -38,6 +38,11 @@ from utils.cursor_toast import (
 
 log = get_logger(__name__)
 
+# 其它视频子页能下的平台。分发、清进度、写状态都走这一组。
+_BATCH_OTHER_KEYS = ("jimeng", "liblib", "xvideos", "pornhub", "missav", "xcom")
+# 一条没有任何进度就跳过。和下载看门狗一样，只看静默，不看总时长。
+_BATCH_STALL_MS = 180_000
+
 
 def _show_batch_done_dialog(parent, summary: str, detail: str, ok: int, err: int):
     """批量下载完成弹窗：顶部摘要固定，中间链接列表可滚动缩略，高度不超过屏幕。"""
@@ -459,6 +464,11 @@ class PageVideo(QWidget):
         self._batch_timer = QTimer(self)
         self._batch_timer.setSingleShot(True)
         self._batch_timer.timeout.connect(self._batch_check_next)
+        self._batch_stall_timer = QTimer(self)
+        self._batch_stall_timer.setSingleShot(True)
+        self._batch_stall_timer.timeout.connect(self._batch_on_stall)
+        self._batch_flushed = False
+        self._batch_busy_waits = 0
 
         self.page_douyin = PageDouyin()
         self.page_bilibili = None
@@ -559,14 +569,27 @@ class PageVideo(QWidget):
             plat = "other"
         self._on_child_nav_progress(plat, active, pct, color)
 
-    def notify_batch_item_done(self, ok: bool, note: str = "", source: str = ""):
+    def notify_batch_item_done(self, ok: bool, note: str = "", source: str = "", gen=None):
         """子页显式上报本条结果：校验通过才删记录行，再续跑下一条。
 
         与 nav_progress 空闲信号双通道；_batch_active 做单飞，避免重复结算。
+        gen 必须等于当前条的世代号，过期信号（上一条迟到）直接丢掉。
         ok=True / 已下载过：从记录文件删除当前 URL 对应行。
         """
         if not getattr(self, "_batch_mode", False) or not getattr(self, "_batch_active", False):
             return
+        cur_gen = int(getattr(self, "_batch_item_gen", 0) or 0)
+        try:
+            got = None if gen is None else int(gen)
+        except (TypeError, ValueError):
+            got = None
+        if got != cur_gen:
+            log.info(
+                "批处理忽略过期结果 gen=%s current=%s source=%s",
+                gen, cur_gen, source,
+            )
+            return
+        self._batch_disarm_stall()
         src = (source or getattr(self, "_batch_current_platform", "") or "").strip()
         cur = (getattr(self, "_batch_current_platform", "") or "").strip()
         if src and cur and src != cur:
@@ -616,6 +639,13 @@ class PageVideo(QWidget):
         """汇总抖音/B站/YouTube（图集信号仅用于批量完成续跑，不更新视频侧栏进度线）。"""
         # 图集信号：只走批量完成逻辑，不碰视频侧栏进度线（图集有自己的侧栏线）
         if source in ("ehentai", "pixiv", "hitomi", "qishui"):
+            if (
+                active
+                and self._batch_mode
+                and self._batch_active
+                and source == self._batch_current_platform
+            ):
+                self._batch_arm_stall()
             if not active and self._batch_mode and self._batch_active and source == self._batch_current_platform:
                 if source == "qishui":
                     p = self._qishui_page()
@@ -634,12 +664,20 @@ class PageVideo(QWidget):
                         p._last_batch_note = ""
                     except Exception:
                         pass
-                self.notify_batch_item_done(ok, note=note, source=source)
+                self.notify_batch_item_done(
+                    ok, note=note, source=source, gen=self._batch_result_gen(p),
+                )
             return
 
         # 视频源：更新视频侧栏进度线 + 批量完成
         self._nav_sources[source] = (bool(active), int(pct if pct is not None else 0), color or "")
         if active:
+            if (
+                self._batch_mode
+                and self._batch_active
+                and source == self._batch_current_platform
+            ):
+                self._batch_arm_stall()
             try:
                 self.nav_progress.emit(True, int(pct if pct is not None else 0), color or "")
             except Exception:
@@ -687,7 +725,9 @@ class PageVideo(QWidget):
                     p._last_batch_note = ""
                 except Exception:
                     pass
-            self.notify_batch_item_done(ok, note=note, source=source)
+            self.notify_batch_item_done(
+                ok, note=note, source=source, gen=self._batch_result_gen(p),
+            )
 
     def _install_pre_dl_tab_badges(self):
         """页签右侧内边距叠数字角标（不占按钮位）。超过两位时该页签加数字宽。"""
@@ -941,6 +981,9 @@ class PageVideo(QWidget):
         self._batch_n_platforms = n_plat
         self._batch_platform_counts = dict(counts)
         self._batch_item_gen = 0
+        self._batch_flushed = False
+        self._batch_busy_waits = 0
+        self._batch_disarm_stall()
         # 用户手动开的批处理优先：预下载不再开下一条；当前条下完再让路
         waiting = bool(self._set_clipboard_auto_frozen(True))
 
@@ -1028,6 +1071,7 @@ class PageVideo(QWidget):
         except Exception:
             pass
         self._abort_active_download_pages()
+        self._batch_disarm_stall()
         # 先落锁，避免取消收尾时再结算下一条
         self._batch_active = False
         QTimer.singleShot(0, self._batch_finish)
@@ -1052,6 +1096,12 @@ class PageVideo(QWidget):
             return "liblib"
         if re.search(r"xvideos\d*\.com/video", low):
             return "xvideos"
+        try:
+            from utils.pornhub import looks_like_pornhub
+            if looks_like_pornhub(url):
+                return "pornhub"
+        except Exception:
+            pass
         try:
             from utils.missav import looks_like_missav
             if looks_like_missav(url):
@@ -1087,6 +1137,94 @@ class PageVideo(QWidget):
                 page = None
         return getattr(page, "page_qishui", None) if page is not None else None
 
+    def _ensure_host_page(self, key: str):
+        """主窗口上的页面用到才建。批处理不能假定用户已经点开过。"""
+        w = self.window()
+        if w is None or not hasattr(w, "_ensure_page"):
+            return None
+        try:
+            return w._ensure_page(key)
+        except Exception:
+            log.exception("批处理创建页面失败 key=%s", key)
+            return None
+
+    def _batch_page(self, platform: str, create: bool = False):
+        """当前平台对应的下载子页。create 时顺带把还没打开过的页建出来。"""
+        if platform == "douyin":
+            return getattr(self, "page_douyin", None)
+        if platform == "bilibili":
+            return self.platform_page("bilibili", create=create)
+        if platform == "youtube":
+            return self.platform_page("youtube", create=create)
+        if platform == "qishui":
+            return self._qishui_page()
+        if platform in _BATCH_OTHER_KEYS or platform == "other":
+            return getattr(self, "page_other", None)
+        if platform in ("ehentai", "pixiv", "hitomi"):
+            if create:
+                self._ensure_host_page("gallery")
+            eh, pixiv, hitomi, _pg = self._get_gallery_pages()
+            return {"ehentai": eh, "pixiv": pixiv, "hitomi": hitomi}.get(platform)
+        return None
+
+    def _stamp_batch_gen(self, page) -> None:
+        if page is None:
+            return
+        try:
+            page._batch_run_gen = self._batch_item_gen
+            page._batch_emit_gen = None
+        except Exception:
+            pass
+
+    def _batch_result_gen(self, page):
+        if page is None:
+            return None
+        emitted = getattr(page, "_batch_emit_gen", None)
+        if emitted is not None:
+            return emitted
+        return getattr(page, "_batch_run_gen", None)
+
+    def _batch_workers_busy(self, page) -> bool:
+        if page is None:
+            return False
+        for attr in ("_parse_worker", "_dl_worker", "_worker"):
+            worker = getattr(page, attr, None)
+            try:
+                if worker is not None and worker.isRunning():
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _batch_arm_stall(self) -> None:
+        try:
+            self._batch_stall_timer.start(_BATCH_STALL_MS)
+        except Exception:
+            pass
+
+    def _batch_disarm_stall(self) -> None:
+        try:
+            self._batch_stall_timer.stop()
+        except Exception:
+            pass
+
+    def _batch_on_stall(self) -> None:
+        """当前条 180 秒没有任何进度：取消它，记失败，继续下一条。"""
+        if not getattr(self, "_batch_mode", False) or not getattr(self, "_batch_active", False):
+            return
+        gen = int(getattr(self, "_batch_item_gen", 0) or 0)
+        plat = (getattr(self, "_batch_current_platform", "") or "").strip()
+        self._log_to_current("180秒无进度，跳过当前条", "warn")
+        page = self._batch_page(plat, create=False)
+        if page is not None:
+            try:
+                page._batch_run_gen = None
+                page._batch_emit_gen = None
+            except Exception:
+                pass
+        self._abort_active_download_pages()
+        self.notify_batch_item_done(False, note="180秒无进度", source=plat, gen=gen)
+
     def _start_qishui_batch(self, url: str):
         """混链批处理里的汽水链接：切到音频下载页再解析。"""
         sub = self._qishui_page()
@@ -1094,6 +1232,7 @@ class PageVideo(QWidget):
             self._batch_err += 1
             self._batch_err_urls.append(url)
             self._batch_active = False
+            self._batch_disarm_stall()
             self._notify_batch_badges()
             self._batch_timer.start(500)
             return
@@ -1147,8 +1286,24 @@ class PageVideo(QWidget):
             self._batch_finish()
             return
         url = self._batch_urls[self._batch_index].strip()
-        self._batch_index += 1
         platform = self._batch_platform_for(url)
+        if platform:
+            page = self._batch_page(platform, create=True)
+            if self._batch_workers_busy(page):
+                waits = int(getattr(self, "_batch_busy_waits", 0) or 0)
+                if waits < 20:
+                    # 还在等上一条收尾：不推进下标。等满之后只再让出一次事件循环，然后照常开跑。
+                    self._batch_busy_waits = waits + 1
+                    self._batch_flushed = False
+                    self._batch_timer.start(400)
+                    return
+            if not getattr(self, "_batch_flushed", False):
+                self._batch_flushed = True
+                QTimer.singleShot(0, self._batch_next)
+                return
+        self._batch_flushed = False
+        self._batch_busy_waits = 0
+        self._batch_index += 1
         self._batch_current_platform = platform
 
         if not platform:
@@ -1182,15 +1337,17 @@ class PageVideo(QWidget):
         # 开跑前清目标页成功标志，避免混链时读到上一次的成功结果
         self._batch_reset_ok_flag(platform)
         # 视频三平台：清其它源残留 active，避免侧栏逻辑干扰（批处理续跑已不依赖此）
-        if platform in ("douyin", "bilibili", "youtube", "jimeng", "liblib", "xvideos", "missav", "xcom"):
+        if platform in ("douyin", "bilibili", "youtube") or platform in _BATCH_OTHER_KEYS:
             for k in list(self._nav_sources.keys()):
                 if k != platform:
                     self._nav_sources[k] = (False, 0, "")
+        self._stamp_batch_gen(self._batch_page(platform, create=False))
+        self._batch_arm_stall()
         if platform == "douyin":
             self.handoff_to_douyin(url, auto_start=True)
         elif platform == "qishui":
             self._start_qishui_batch(url)
-        elif platform in ("jimeng", "liblib", "xvideos", "missav", "xcom", "other"):
+        elif platform in _BATCH_OTHER_KEYS or platform == "other":
             self.handoff_to_other(url, auto_start=True)
         elif platform == "bilibili":
             self.handoff_to_bilibili(url, auto_start=True)
@@ -1207,6 +1364,7 @@ class PageVideo(QWidget):
                 self._batch_err += 1
                 self._batch_err_urls.append(url)
                 self._batch_active = False
+                self._batch_disarm_stall()
                 self._notify_batch_badges()
                 self._batch_timer.start(500)
                 return
@@ -1257,7 +1415,7 @@ class PageVideo(QWidget):
             page = getattr(self, "page_douyin", None)
         elif platform == "qishui":
             page = self._qishui_page()
-        elif platform in ("jimeng", "liblib", "xvideos", "missav", "xcom", "other"):
+        elif platform in _BATCH_OTHER_KEYS or platform == "other":
             page = getattr(self, "page_other", None)
         elif platform == "bilibili":
             page = getattr(self, "page_bilibili", None)
@@ -1387,6 +1545,7 @@ class PageVideo(QWidget):
             self._batch_timer.stop()
         except Exception:
             pass
+        self._batch_disarm_stall()
         try:
             stop_batch_progress_toast()
         except Exception:
@@ -1592,7 +1751,7 @@ class PageVideo(QWidget):
             page = getattr(self, "page_youtube", None)
         elif plat == "qishui":
             page = self._qishui_page()
-        elif plat in ("jimeng", "liblib", "xvideos", "missav", "xcom", "other"):
+        elif plat in _BATCH_OTHER_KEYS or plat == "other":
             page = getattr(self, "page_other", None)
         elif plat in ("ehentai", "pixiv", "hitomi"):
             eh, pixiv, hitomi, _pg = self._get_gallery_pages()
@@ -1630,6 +1789,7 @@ class PageVideo(QWidget):
         """主窗口关窗：停抖音/B站/YouTube 子页 worker + 自动下载。"""
         try:
             self._batch_timer.stop()
+            self._batch_disarm_stall()
             self._batch_mode = False
         except Exception:
             pass
@@ -1682,7 +1842,7 @@ class PageVideo(QWidget):
             QTimer.singleShot(0, lambda: page._start_flow(False))
 
     def handoff_to_other(self, link_text: str, auto_start: bool = True):
-        """把链接交给「其它视频」页（即梦 / LibTV / 汽水音乐 / XVideos）。"""
+        """把链接交给「其它视频」页（即梦 / LibTV / XVideos / Pornhub / MissAV / x.com）。"""
         self.tabs.setCurrentWidget(self.page_other)
         text = (link_text or "").strip()
         if text:

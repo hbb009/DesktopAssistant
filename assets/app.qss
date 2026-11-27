@@ -644,6 +644,29 @@ QLabel[typo="h3"] {
 
 /* QComboBox#FastSaveHotkey：外观走全站 build_combo_qss */
 
+QListView#PasteClipboardHistory {
+  background: transparent;
+  border: none;
+  show-decoration-selected: 1;
+}
+QListView#PasteClipboardHistory::item {
+  color: #e3ecff;
+  background: #182239;
+  border: 1px solid #526685;
+  border-radius: 4px;
+  margin: 3px 0;
+  padding: 2px 8px;
+}
+QListView#PasteClipboardHistory::item:hover {
+  background: #253d62;
+  border-color: #79acff;
+}
+QListView#PasteClipboardHistory::item:selected {
+  color: #ffffff;
+  background: #254778;
+  border-color: #90baff;
+}
+
 /* 日志列表：选中 = 高亮底 + 左侧 4px 橙色竖条（速存图文运行记录） */
 QListWidget#FastSaveList {
   background: transparent;

@@ -4,10 +4,13 @@
 
 import json
 import os
+import queue
 import re
 import time
 import html as html_lib
-from urllib.parse import urljoin, urlparse
+from collections import OrderedDict
+from html.parser import HTMLParser
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QSize, QRectF, QPointF
 from PyQt5.QtGui import QTextCursor, QIcon, QPixmap, QPainter, QColor, QPen, QBrush
@@ -50,6 +53,7 @@ from utils.flow_layout import FlowLayout
 from utils.cursor_toast import (
     show_cursor_toast, in_batch_download, show_batch_progress_toast,
     stop_batch_progress_toast, set_batch_progress_note,
+    batch_signal_gen, tag_batch_worker,
 )
 from utils.gallery_records import (
     has_record, add_record, scan_dir_records, load_records,
@@ -124,6 +128,8 @@ _DELAY_SEC_MAX = 3.0
 _DELAY_MS_MIN = 0
 _DELAY_MS_MAX = int(_DELAY_SEC_MAX * 1000)
 _DELAY_DEFAULT_SEC = 1.0
+# 单张总时限。hath / CDN 卡死时到点就跳过，留给「补全」再试。
+_IMAGE_DEADLINE_SEC = 50
 
 
 def _clamp_delay_ms(ms: int) -> int:
@@ -616,7 +622,8 @@ def parse_hitomi_gallery(session, gallery_id, log=None, cancel_flag=None, title_
     ).strip()
     if callable(title_callback):
         try:
-            title_callback(title)
+            if title_callback(title) is True:
+                return {"record_hit": title}
         except Exception:
             pass
     files = data.get("files") or []
@@ -1058,13 +1065,17 @@ def _find_unified_batch_engine(widget):
     return None
 
 
-def _make_session(cookie_path: str = "") -> "req_lib.Session":
-    """图集请求会话。参数保留，避免旧调用要改签名。"""
+def _make_session(cookie_path: str = "", *, trust_env: bool = False) -> "req_lib.Session":
+    """图集请求会话。cookie 参数保留，避免旧调用要改签名。
+
+    默认不走系统代理：坏代理会让 e-hentai / hitomi 整本失败。
+    Pixiv 解析要传 trust_env=True，和后面 curl 下载用的系统代理一致。
+    """
     del cookie_path
     if not HAS_REQUESTS:
         raise RuntimeError("未安装 requests，请 pip install requests")
     s = req_lib.Session()
-    s.trust_env = False
+    s.trust_env = bool(trust_env)
     s.headers.update({
         "User-Agent": _UA,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -1156,9 +1167,12 @@ def parse_eh_gallery(
     cancel_flag=None,
     title_callback=None,
     only_indices=None,
+    image_callback=None,
+    meta_callback=None,
 ) -> dict:
     """解析 e-hentai / exhentai 图库，返回 {title, images:[{url,referer,index,name}], site}。
 
+    title_callback 在首次取得标题时调用；返回 True 表示命中已下记录，立即结束解析。
     only_indices:
       若给出（1-based 页码或 '0442' 等），只解析这些页：
         · 缩略图只翻可能含目标的分页
@@ -1200,7 +1214,21 @@ def parse_eh_gallery(
         if log and filecount:
             log(f"API 页数：{filecount}", "info")
 
-    # 拉取图库首页 HTML
+    def record_hit(name):
+        if cancel_flag and cancel_flag[0]:
+            raise RuntimeError("用户取消")
+        if not callable(title_callback):
+            return False
+        try:
+            return title_callback(name) is True
+        except Exception:
+            get_logger(__name__).debug("图库标题检查失败，继续解析", exc_info=True)
+            return False
+
+    api_title = title
+    if api_title and record_hit(api_title):
+        return {"record_hit": api_title}
+    # API 没有标题才需要从 HTML 取名；已知重复的图库到此已经返回。
     r = session.get(base, timeout=30)
     r.raise_for_status()
     html = r.text
@@ -1230,11 +1258,42 @@ def parse_eh_gallery(
     title = title or f"eh_{gid}"
     if log:
         log(f"图库：{title[:100]}", "ok")
-    if callable(title_callback):
+    if not api_title and record_hit(title):
+        return {"record_hit": title}
+
+    # 目录已齐时不再翻缩略图、不再打开每一张阅读页。
+    # 那些请求每个都要等网络，界面会长时间停在「解析中」，预下载也进不了下载。
+    # meta_callback 收到 probe=True 时返回 False 表示跳过。
+    if not selective and filecount > 0 and callable(meta_callback):
         try:
-            title_callback(title)
+            keep_images = meta_callback({
+                "title": title,
+                "filecount": int(filecount),
+                "source_url": base,
+                "probe": True,
+            })
         except Exception:
-            pass
+            keep_images = None
+        if keep_images is False:
+            if log:
+                log(f"目录已有 {filecount} 张，跳过阅读页", "ok")
+            images = [
+                {
+                    "url": "",
+                    "referer": base,
+                    "index": n,
+                    "name": f"{n:04d}",
+                }
+                for n in range(1, filecount + 1)
+            ]
+            return {
+                "site": host,
+                "title": title,
+                "source_url": base,
+                "images": images,
+                "filecount": filecount,
+                "local_complete": True,
+            }
 
     # 过滤非法页码
     if selective and filecount:
@@ -1391,6 +1450,16 @@ def parse_eh_gallery(
             more = f" 等{len(still)}个" if len(still) > 10 else ""
             log(f"  缩略图未找到阅读链：{prev}{more}", "warn")
 
+    if callable(meta_callback):
+        try:
+            meta_callback({
+                "title": title,
+                "filecount": int(filecount or 0),
+                "source_url": base,
+            })
+        except Exception:
+            pass
+
     if not show_by_page:
         raise RuntimeError("图库页未找到阅读链接（可能被拦或需要登录）")
 
@@ -1450,6 +1519,13 @@ def parse_eh_gallery(
                     "index": page_num,
                     "name": f"{page_num:04d}",
                 })
+                if selective:
+                    images[-1]["reload_url"] = _eh_nl_href_from_show_html(body, show_url)
+                if callable(image_callback):
+                    try:
+                        image_callback(dict(images[-1]))
+                    except Exception:
+                        pass
                 if log and (
                     j == 0
                     or j + 1 == total_show
@@ -1583,6 +1659,8 @@ def parse_gallery_url(
     cancel_flag=None,
     title_callback=None,
     only_indices=None,
+    image_callback=None,
+    meta_callback=None,
 ) -> dict:
     url = (url or "").strip()
     if _EH_GALLERY_RE.search(url):
@@ -1593,6 +1671,8 @@ def parse_gallery_url(
             cancel_flag=cancel_flag,
             title_callback=title_callback,
             only_indices=only_indices,
+            image_callback=image_callback,
+            meta_callback=meta_callback,
         )
     # 单页 e-h 阅读链：尝试反查图库较复杂，先当通用
     if _EH_PAGE_RE.search(url):
@@ -1662,6 +1742,60 @@ def _numeric_name_candidates(stem: str) -> list:
             seen.add(c)
             uniq.append(c)
     return uniq
+
+
+_SKIP_STEM_EXT = {
+    ".txt", ".part", ".tmp", ".json", ".html", ".htm", ".url", ".log",
+}
+
+
+def folder_image_stems(folder: str) -> set:
+    """一次列出目录里已有图片的文件名主干（含小写）。"""
+    stems = set()
+    if not folder:
+        return stems
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                stem, ext = os.path.splitext(entry.name)
+                if not stem or entry.name.startswith(".") or ext.lower() in _SKIP_STEM_EXT:
+                    continue
+                try:
+                    if entry.is_file() and entry.stat().st_size > 256:
+                        stems.update((stem, stem.lower()))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return stems
+
+
+def _stem_hit(stems: set, name: str) -> bool:
+    """序号是否已在 folder_image_stems 的结果里。"""
+    if not stems:
+        return False
+    stem = os.path.splitext(str(name or "").strip())[0]
+    if not stem:
+        return False
+    for cand in _numeric_name_candidates(stem):
+        if cand in stems or cand.lower() in stems:
+            return True
+    return False
+
+
+def _remember_stem(stems: set, name: str) -> None:
+    stem = os.path.splitext(str(name or "").strip())[0]
+    for cand in _numeric_name_candidates(stem):
+        if cand:
+            stems.add(cand)
+            stems.add(cand.lower())
+
+
+def _forget_stem(stems: set, name: str) -> None:
+    stem = os.path.splitext(str(name or "").strip())[0]
+    for cand in _numeric_name_candidates(stem):
+        stems.discard(cand)
+        stems.discard(cand.lower())
 
 
 def image_file_exists(folder: str, name: str) -> bool:
@@ -1768,10 +1902,11 @@ def scan_sequence_missing_names(
 
 def list_missing_images(images: list, folder: str) -> list:
     """返回尚未成功落盘的条目（用于补全下载）。"""
+    stems = folder_image_stems(folder)
     missing = []
     for it in images or []:
         name = it.get("name") or f"{int(it.get('index') or 0):04d}"
-        if not image_file_exists(folder, name):
+        if not _stem_hit(stems, name):
             missing.append(it)
     return missing
 
@@ -2262,33 +2397,45 @@ def _eh_extract_img_urls_from_show_html(body: str) -> list:
     return out
 
 
+class _EhReloadLinkParser(HTMLParser):
+    def __init__(self, show_url):
+        super().__init__()
+        self.page = urlparse(show_url)
+        self.reload_url = ""
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "a":
+            return
+        attrs = dict(attrs)
+        href = attrs.get("href") or ""
+        button = attrs.get("id") == "loadfail"
+        if button:
+            match = re.search(
+                r"""\bnl\s*\(\s*(['"])([\w-]+)\1\s*\)""", attrs.get("onclick") or ""
+            )
+            if match:
+                query = [
+                    (k, v) for k, v in parse_qsl(self.page.query, keep_blank_values=True)
+                    if k != "nl"
+                ]
+                query.append(("nl", match.group(2)))
+                self.reload_url = self.page._replace(query=urlencode(query), fragment="").geturl()
+                return
+        if "nl=" in href and (button or not self.reload_url):
+            target = urlparse(urljoin(self.page.geturl(), href))
+            if target.netloc == self.page.netloc and dict(parse_qsl(target.query)).get("nl"):
+                self.reload_url = target.geturl()
+
+
 def _eh_nl_href_from_show_html(body: str, show_url: str = "") -> str:
-    """阅读页「图片加载失败点这里」→ 换 H@H 节点的 nl 链接。"""
-    body = body or ""
-    m = re.search(
-        r'id=["\']loadfail["\'][^>]*href=["\']([^"\']+)["\']',
-        body,
-        re.I,
-    )
-    if not m:
-        m = re.search(
-            r'href=["\']([^"\']*[?&]nl=[^"\']+)["\'][^>]*>\s*Click here if',
-            body,
-            re.I,
-        )
-    if not m:
-        m = re.search(r'href=["\']([^"\']*[?&]nl=[0-9a-fA-F\-]+[^"\']*)["\']', body, re.I)
-    if not m:
-        return ""
-    href = html_lib.unescape(m.group(1).strip())
-    if href.startswith("http"):
-        return href
-    base = show_url or "https://e-hentai.org/"
-    return urljoin(base, href)
+    """兼容阅读页的 nl(token) 按钮和带 ?nl= 的旧式重载链接。"""
+    parser = _EhReloadLinkParser(show_url or "https://e-hentai.org/")
+    parser.feed(body or "")
+    return parser.reload_url
 
 
 def refresh_image_url(
-    session, item: dict, gallery_url: str = "", *, rotate_nl: bool = False
+    session, item: dict, gallery_url: str = "", *, rotate_nl: bool = False, deadline=None
 ) -> str:
     """从阅读页 referer 重新抓原图直链（hath keystamp 过期 / SSL 坏节点时必须）。
 
@@ -2308,48 +2455,32 @@ def refresh_image_url(
         except Exception:
             pass
 
-    page_url = referer
-    # 换节点：先读阅读页拿 nl，再请求 nl 页
-    if rotate_nl:
-        try:
-            r0 = session.get(referer, timeout=30, headers=headers or None)
-            r0.raise_for_status()
-            if _EH_SKIP_HATH_RE.search(r0.text or ""):
-                raise RuntimeError("触发 e-hentai 浏览限额 / IP 限制")
-            nl = _eh_nl_href_from_show_html(r0.text or "", referer)
-            if nl:
-                page_url = nl
-        except RuntimeError:
-            raise
-        except Exception:
-            page_url = referer
+    def read_page(url):
+        timeout = _budget_timeout(deadline, 6, 8) if deadline is not None else 30
+        page_headers = {"Referer": referer} if url != referer else headers
+        r = session.get(url, timeout=timeout, headers=page_headers)
+        r.raise_for_status()
+        body = r.text or ""
+        if _EH_SKIP_HATH_RE.search(body):
+            raise RuntimeError("触发 e-hentai 浏览限额 / IP 限制")
+        item["reload_url"] = _eh_nl_href_from_show_html(body, url)
+        return _eh_extract_img_urls_from_show_html(body)
 
-    r = session.get(page_url, timeout=30, headers=headers or None)
-    r.raise_for_status()
-    body = r.text or ""
-    if _EH_SKIP_HATH_RE.search(body):
-        raise RuntimeError("触发 e-hentai 浏览限额 / IP 限制")
-
-    urls = _eh_extract_img_urls_from_show_html(body)
-    # 若本页仍是旧节点、且尚未 rotate，再试一次 nl
-    if not urls and not rotate_nl:
-        nl = _eh_nl_href_from_show_html(body, referer)
-        if nl:
-            r2 = session.get(nl, timeout=30, headers=headers or None)
-            r2.raise_for_status()
-            body2 = r2.text or ""
-            if _EH_SKIP_HATH_RE.search(body2):
-                raise RuntimeError("触发 e-hentai 浏览限额 / IP 限制")
-            urls = _eh_extract_img_urls_from_show_html(body2)
-            page_url = nl
+    reload_url = item.pop("reload_url", "") if rotate_nl else ""
+    if reload_url:
+        urls = read_page(reload_url)
+    else:
+        urls = read_page(referer)
+        if (rotate_nl or not urls) and item["reload_url"]:
+            urls = read_page(item.pop("reload_url"))
 
     if not urls:
         return (item or {}).get("url") or ""
 
     old = (item or {}).get("url") or ""
-    # 优先选与旧链不同的 hath 主机（真正换节点）
+    # 换节点后优先取阅读页 img 主图；其它图片不一定是目标页。
     primary = urls[0]
-    if old and "hath.network" in old:
+    if not rotate_nl and old and "hath.network" in old:
         try:
             old_host = urlparse(old).netloc
             for u in urls:
@@ -2390,6 +2521,27 @@ def _system_proxy_for_curl() -> str:
         return ""
 
 
+def _budget_timeout(deadline, connect=15, read=40):
+    """把单次请求的超时收进单张截止时间。截止已过则抛「单张超时」。"""
+    if deadline is None:
+        return (float(connect), float(read))
+    left = float(deadline) - time.monotonic()
+    if left <= 2:
+        raise RuntimeError("单张超时")
+    read_s = min(float(read), max(2.0, left - 1.0))
+    conn_s = min(float(connect), read_s)
+    return (conn_s, read_s)
+
+
+def _curl_max_time(deadline, default=40) -> int:
+    if deadline is None:
+        return int(default)
+    left = int(float(deadline) - time.monotonic()) - 1
+    if left < 5:
+        raise RuntimeError("单张超时")
+    return max(5, min(int(default), left))
+
+
 def download_one_image(
     session,
     url: str,
@@ -2398,8 +2550,13 @@ def download_one_image(
     referer: str = "",
     cancel_flag=None,
     timeout=(20, 120),
+    deadline=None,
+    quick_node_attempt=False,
 ) -> str:
-    """流式下载一张图。dest_base 为无扩展名路径前缀（…/0001）。返回最终文件路径。"""
+    """流式下载一张图。dest_base 为无扩展名路径前缀（…/0001）。返回最终文件路径。
+
+    deadline 是 time.monotonic() 的截止点。到点不再重试。
+    """
     # pixiv CDN (i.pximg.net)：requests 库 TLS 指纹会被拦截，用系统 curl
     if referer and "pximg.net" in url:
         parent = os.path.dirname(dest_base)
@@ -2416,11 +2573,14 @@ def download_one_image(
 
         # 先试直连（curl 原生 TLS 指纹，更接近浏览器）
         for attempt in range(2):  # 直连 → 镜像
+            if cancel_flag and cancel_flag[0]:
+                raise Exception("用户取消")
             target = url if attempt == 0 else url.replace("i.pximg.net", "i.pixiv.re", 1)
             try:
                 import subprocess
                 import shutil
                 curl_exe = shutil.which("curl") or shutil.which("curl.exe") or "curl"
+                max_time = _curl_max_time(deadline, 40)
                 # curl 参数：-L 跟随重定向 -o 输出文件 -H 自定义头 -sS 静默但显示错误
                 # -w 把最终 HTTP 状态码打印到 stdout，用来判断 403/404 等错误
                 # （curl 默认即使收到 403/404 也会把错误页正文写进 -o 的文件、
@@ -2430,13 +2590,13 @@ def download_one_image(
                        "-H", f"User-Agent: {_UA}",
                        "-H", f"Referer: {referer}",
                        "-H", "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-                       "--connect-timeout", "20", "--max-time", "120",
+                       "--connect-timeout", "15", "--max-time", str(max_time),
                        "-w", "\n%{http_code}", "-sS"]
                 if proxy_url:
                     cmd += ["-x", proxy_url]
                 cmd.append(target)
                 proc = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=130,
+                    cmd, capture_output=True, text=True, timeout=max_time + 15,
                     creationflags=subprocess.CREATE_NO_WINDOW
                 )
                 http_code = ""
@@ -2501,6 +2661,8 @@ def download_one_image(
                     for chunk in resp.iter_content(256 * 1024):
                         if cancel_flag and cancel_flag[0]:
                             raise Exception("用户取消")
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise RuntimeError("单张超时")
                         if chunk:
                             f.write(chunk)
                 if os.path.getsize(tmp) < 64:
@@ -2528,18 +2690,18 @@ def download_one_image(
         real_ext = _guess_ext(target_url, "")
         dest = f"{dest_base}.{real_ext}"
         tmp = dest + ".part"
+        max_time = _curl_max_time(deadline, 40)
         cmd = [
             curl_exe, "-L", "-o", tmp,
             "-H", f"User-Agent: {_UA}",
             "-H", f"Referer: {referer or 'https://e-hentai.org/'}",
             "-H", "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            "--connect-timeout", "25", "--max-time", "180",
-            "--retry", "2", "--retry-delay", "1",
+            "--connect-timeout", "15", "--max-time", str(max_time),
             "-w", "\n%{http_code}", "-sS",
             target_url,
         ]
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=200,
+            cmd, capture_output=True, text=True, timeout=max_time + 15,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         http_code = ""
@@ -2574,17 +2736,22 @@ def download_one_image(
         return dest2
 
     is_hath = "hath.network" in (url or "").lower()
-    # hath 节点 SSL 断连频繁：requests 多试 2 次，再 curl
-    attempts = 3 if is_hath else 1
+    if is_hath and quick_node_attempt:
+        # 首个节点卡住时尽早交回补全线程，让它用阅读页的重载按钮换源。
+        timeout = _budget_timeout(deadline, 5, 8)
+        return _save_stream(session, url)
+    # 外层还有整张截止时间，这里最多再试一轮，避免和 curl 重试叠成几分钟
+    attempts = 2 if is_hath else 1
     last_err = None
     for i in range(attempts):
         if cancel_flag and cancel_flag[0]:
             raise Exception("用户取消")
         try:
+            timeout = _budget_timeout(deadline, 15, 35)
             return _save_stream(session, url)
         except Exception as e:
             last_err = e
-            if "用户取消" in str(e):
+            if "用户取消" in str(e) or "单张超时" in str(e):
                 raise
             # SSL / 连接类错误才多轮；HTTP 4xx 直接失败
             msg = str(e).lower()
@@ -2597,9 +2764,16 @@ def download_one_image(
             )
             if not retryable or i + 1 >= attempts:
                 break
-            time.sleep(0.4 + 0.6 * i)
+            pause = 0.4 + 0.6 * i
+            if deadline is not None:
+                pause = min(pause, max(0.0, deadline - time.monotonic() - 1.0))
+            if pause > 0:
+                time.sleep(pause)
 
-    if is_hath:
+    hath_curl = is_hath and (
+        deadline is None or (deadline - time.monotonic()) > 8
+    )
+    if hath_curl:
         try:
             return _save_via_curl(url)
         except Exception as ce:
@@ -2616,7 +2790,9 @@ class GalleryParseWorker(QThread):
     ok = pyqtSignal(dict)
     err = pyqtSignal(str)
     log = pyqtSignal(str, str)
-    title_ready = pyqtSignal(str)
+    # 全本解析：标题和页数就绪 / 每抽出一页原图。用来边解析边下。
+    meta_ready = pyqtSignal(dict)
+    image_ready = pyqtSignal(dict)
 
     def __init__(
         self,
@@ -2624,6 +2800,10 @@ class GalleryParseWorker(QThread):
         cookie_path: str = "",
         cancel_flag=None,
         only_indices=None,
+        stream_images: bool = False,
+        local_complete_fn=None,
+        record_key="",
+        known_titles=None,
     ):
         super().__init__()
         self.url_text = url_text
@@ -2631,6 +2811,13 @@ class GalleryParseWorker(QThread):
         self._cancel = cancel_flag if cancel_flag is not None else [False]
         # 补全定点：只解析这些 1-based 页码（None=全本）
         self.only_indices = only_indices
+        self.stream_images = bool(stream_images)
+        # 在工作线程里调用，不能碰 Qt 控件。返回 True 表示目录已齐。
+        self.local_complete_fn = local_complete_fn
+        self.record_key = record_key
+        self.known_titles = known_titles
+        self.gallery_key = None
+        self.duplicate_title = ""
 
     def run(self):
         if not HAS_REQUESTS:
@@ -2648,19 +2835,48 @@ class GalleryParseWorker(QThread):
             more = f" 等{len(only)}页" if len(only) > 10 else ""
             self.log.emit(f"定点解析：{prev}{more}（跳过已有页）", "ok")
         try:
-            session = _make_session("")
-    
             def _lg(msg, level="info"):
                 self.log.emit(msg, level)
 
-            def _on_title(title_str: str):
-                self.title_ready.emit(title_str)
+            def matches_record(title):
+                return has_record(self.record_key, _safe_folder_name(title, "gallery"))
 
-            info = parse_gallery_url(
-                session, url, log=_lg, cancel_flag=self._cancel,
-                title_callback=_on_title,
-                only_indices=only or None,
-            )
+            match = _EH_GALLERY_RE.match(url)
+            if self.record_key and match:
+                self.gallery_key = (match.group(1), match.group(2).lower())
+                known = (self.known_titles or {}).get(self.gallery_key)
+                if known and matches_record(known):
+                    self.duplicate_title = known
+                    return
+
+            def _on_meta(meta: dict):
+                if isinstance(meta, dict) and meta.get("probe"):
+                    fn = self.local_complete_fn
+                    if not callable(fn):
+                        return None
+                    try:
+                        return False if fn(meta) else None
+                    except Exception:
+                        log.debug("目录已齐探测失败", exc_info=True)
+                        return None
+                if self.stream_images and isinstance(meta, dict):
+                    self.meta_ready.emit(dict(meta))
+
+            def _on_image(item: dict):
+                if self.stream_images and isinstance(item, dict):
+                    self.image_ready.emit(dict(item))
+
+            with _make_session("") as session:
+                info = parse_gallery_url(
+                    session, url, log=_lg, cancel_flag=self._cancel,
+                    title_callback=matches_record if self.record_key else None,
+                    only_indices=only or None,
+                    image_callback=_on_image if self.stream_images else None,
+                    meta_callback=_on_meta if self.stream_images else None,
+                )
+            if info.get("record_hit"):
+                self.duplicate_title = info["record_hit"]
+                return
             if self._cancel[0]:
                 self.err.emit("已取消")
                 return
@@ -2705,8 +2921,8 @@ class PixivParseWorker(QThread):
             return
         self.log.emit(f"链接：{url}", "info")
         try:
-            session = _make_session("")
-    
+            session = _make_session("", trust_env=True)
+
             info = parse_pixiv_page(
                 session, url,
                 log=lambda msg, level="info": self.log.emit(msg, level),
@@ -2732,10 +2948,13 @@ class HitomiParseWorker(QThread):
     ok = pyqtSignal(dict)
     err = pyqtSignal(str)
     log = pyqtSignal(str, str)
-    title_ready = pyqtSignal(str)
 
-    def __init__(self, url_text: str, cancel_flag=None):
+    def __init__(self, url_text: str, cancel_flag=None, *, check_records=False, known_titles=None):
         super().__init__()
+        self.check_records = check_records
+        self.known_titles = known_titles
+        self.duplicate_title = ""
+        self.gallery_id = None
         self.url_text = url_text
         self._cancel = cancel_flag if cancel_flag is not None else [False]
 
@@ -2750,14 +2969,23 @@ class HitomiParseWorker(QThread):
             return
         self.log.emit(f"图库 ID：{gid}（官网 Download 同款 zip）", "info")
         try:
-            session = _make_session("")
-            info = parse_hitomi_gallery(
-                session,
-                gid,
-                log=lambda msg, level="info": self.log.emit(msg, level),
-                cancel_flag=self._cancel,
-                title_callback=lambda t: self.title_ready.emit(t),
-            )
+            def recorded(title):
+                return has_record("gallery_hitomi", _safe_folder_name(title, "hitomi") + ".zip")
+
+            self.gallery_id = gid
+            known = (self.known_titles or {}).get(gid)
+            if self.check_records and known and recorded(known):
+                self.duplicate_title = known
+                return
+            with _make_session("") as session:
+                info = parse_hitomi_gallery(
+                    session, gid, log=lambda msg, level="info": self.log.emit(msg, level),
+                    cancel_flag=self._cancel,
+                    title_callback=recorded if self.check_records else None,
+                )
+            if info.get("record_hit"):
+                self.duplicate_title = info["record_hit"]
+                return
             if self._cancel[0]:
                 self.err.emit("已取消")
                 return
@@ -2789,6 +3017,38 @@ class HitomiDebugWorker(QThread):
             self.done.emit(rep)
         except Exception as ex:
             self.done.emit({"ok": False, "error": str(ex), "report_path": ""})
+
+
+def _hitomi_part_dir(save_dir: str, title: str) -> str:
+    """未完成的 hitomi 单张暂存目录。下完并打成 zip 后删掉。"""
+    leaf = _safe_folder_name(title or "hitomi", "hitomi")
+    return os.path.join(save_dir, "." + leaf + ".hitomi-part")
+
+
+def _hitomi_part_count(part_dir: str) -> int:
+    if not part_dir or not os.path.isdir(part_dir):
+        return 0
+    count = 0
+    try:
+        names = os.listdir(part_dir)
+    except Exception:
+        return 0
+    for fn in names:
+        if fn.startswith("_"):
+            continue
+        path = os.path.join(part_dir, fn)
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 256:
+                count += 1
+        except Exception:
+            continue
+    return count
+
+
+def _hitomi_url_expired(err) -> bool:
+    """直链失效才需要重拉 gg.js。超时和断线沿用当前地址再试。"""
+    text = str(err or "").lower()
+    return any(k in text for k in ("403", "404", "html", "过期", "forbidden"))
 
 
 class HitomiZipDownloadWorker(QThread):
@@ -2854,12 +3114,13 @@ class HitomiZipDownloadWorker(QThread):
             and data[8:12] == b"WEBP"
         )
 
-    def _fetch_webp(self, session, url: str, referer: str) -> bytes:
+    def _fetch_webp(self, session, url: str, referer: str, deadline=None) -> bytes:
         headers = {
             "Referer": referer or "https://hitomi.la/",
             "Accept": "image/webp,image/apng,image/*,*/*;q=0.8",
         }
-        r = session.get(url, headers=headers, timeout=(20, 120))
+        timeout = _budget_timeout(deadline, 15, 35)
+        r = session.get(url, headers=headers, timeout=timeout)
         r.raise_for_status()
         data = r.content or b""
         ct = (r.headers.get("Content-Type") or "").lower()
@@ -2945,52 +3206,92 @@ class HitomiZipDownloadWorker(QThread):
         ok_n = 0
         fail_n = 0
         failed = []
-        # 先写到内存/临时 zip，成功后再替换正式文件
+        # 先落单张，全部成功再打 zip。中断后同一标题可以接着下。
+        part_dir = _hitomi_part_dir(save_dir, self.title)
+        manifest_path = os.path.join(part_dir, "_manifest.json")
         tmp_zip = zip_path + ".part"
         try:
-            if os.path.isfile(tmp_zip):
+            os.makedirs(part_dir, exist_ok=True)
+        except Exception as e:
+            self.err.emit(f"无法创建暂存目录：{e}")
+            self.finished_clean.emit()
+            return
+        manifest = {}
+        try:
+            if os.path.isfile(manifest_path):
+                with open(manifest_path, "r", encoding="utf-8") as mf:
+                    loaded = json.load(mf)
+                if isinstance(loaded, dict):
+                    manifest = loaded
+        except Exception:
+            manifest = {}
+
+        def _save_manifest():
+            try:
+                with open(manifest_path, "w", encoding="utf-8") as mf:
+                    json.dump(manifest, mf, ensure_ascii=False)
+            except Exception:
+                pass
+
+        try:
+            used_names = set()
+            for i, item in enumerate(self.images):
+                if self._cancel[0]:
+                    self.err.emit("已取消")
+                    self.finished_clean.emit()
+                    return
+                item = dict(item)
+                name = item.get("name") or f"{i + 1:04d}"
+                zip_name = (item.get("zip_name") or f"{name}.webp").replace("\\", "/")
+                base_zn = zip_name
+                n = 1
+                while zip_name.lower() in used_names:
+                    stem, ext = os.path.splitext(base_zn)
+                    zip_name = f"{stem}_{n}{ext or '.webp'}"
+                    n += 1
+                used_names.add(zip_name.lower())
+
+                pct = int(i * 100 / max(1, total))
+                self.progress.emit(pct, f"打包 {i + 1}/{total}")
+                part_path = os.path.join(part_dir, name + ".img")
                 try:
-                    os.remove(tmp_zip)
+                    reused = os.path.isfile(part_path) and os.path.getsize(part_path) > 256
                 except Exception:
-                    pass
-            with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
-                used_names = set()
-                for i, item in enumerate(self.images):
+                    reused = False
+                if reused:
+                    manifest[name] = zip_name
+                    ok_n += 1
+                    try:
+                        self.item_done.emit(name)
+                    except Exception:
+                        pass
+                    if (i + 1) % 5 == 0 or i + 1 == total:
+                        self.log.emit(f"  ✓ {i + 1}/{total}  沿用暂存 {name}", "ok")
+                    continue
+
+                url = item.get("url") or ""
+                referer = item.get("referer") or "https://hitomi.la/"
+                last_err = None
+                data = None
+                deadline = time.monotonic() + _IMAGE_DEADLINE_SEC
+                for attempt in range(1, self.retries + 1):
                     if self._cancel[0]:
                         self.err.emit("已取消")
                         self.finished_clean.emit()
                         return
-                    item = dict(item)
-                    name = item.get("name") or f"{i + 1:04d}"
-                    zip_name = (item.get("zip_name") or f"{name}.webp").replace("\\", "/")
-                    # zip 内重名处理
-                    base_zn = zip_name
-                    n = 1
-                    while zip_name.lower() in used_names:
-                        stem, ext = os.path.splitext(base_zn)
-                        zip_name = f"{stem}_{n}{ext or '.webp'}"
-                        n += 1
-                    used_names.add(zip_name.lower())
-
-                    pct = int(i * 100 / max(1, total))
-                    self.progress.emit(pct, f"打包 {i + 1}/{total}")
-
-                    url = item.get("url") or ""
-                    referer = item.get("referer") or "https://hitomi.la/"
-                    last_err = None
-                    data = None
-                    for attempt in range(1, self.retries + 1):
-                        if self._cancel[0]:
-                            self.err.emit("已取消")
-                            self.finished_clean.emit()
-                            return
-                        try:
-                            if attempt > 1:
-                                self.log.emit(
-                                    f"  ↻ {name} 第 {attempt}/{self.retries} 次重试…",
-                                    "info",
-                                )
-                                # 重试时强制刷 gg 重算
+                    if time.monotonic() >= deadline:
+                        last_err = RuntimeError(
+                            f"单张超过 {_IMAGE_DEADLINE_SEC} 秒，先跳过"
+                        )
+                        break
+                    try:
+                        if attempt > 1:
+                            self.log.emit(
+                                f"  ↻ {name} 第 {attempt}/{self.retries} 次重试…",
+                                "info",
+                            )
+                            expired = _hitomi_url_expired(last_err)
+                            if expired:
                                 try:
                                     cases, default_m, case_m, b = _hitomi_load_gg(
                                         session, force=True
@@ -3001,70 +3302,122 @@ class HitomiZipDownloadWorker(QThread):
                                             h, cases, default_m, case_m, b
                                         )
                                         item["url"] = url
+                                    self.log.emit("  直链失效，已重拉 gg.js", "info")
                                 except Exception:
                                     pass
-                                if self._interruptible_sleep(min(2000, 500 * attempt)):
-                                    self.err.emit("已取消")
-                                    self.finished_clean.emit()
-                                    return
-                            if not url:
-                                raise RuntimeError("无图片地址")
-                            data = self._fetch_webp(session, url, referer)
-                            last_err = None
-                            break
-                        except Exception as e:
-                            last_err = e
-                            data = None
-                            if "用户取消" in str(e):
+                            left_ms = int((deadline - time.monotonic()) * 1000)
+                            if left_ms < 2000:
+                                last_err = RuntimeError(
+                                    f"单张超过 {_IMAGE_DEADLINE_SEC} 秒，先跳过"
+                                )
+                                break
+                            if self._interruptible_sleep(
+                                min(2000, 500 * attempt, left_ms - 1000)
+                            ):
                                 self.err.emit("已取消")
                                 self.finished_clean.emit()
                                 return
-
-                    if data is not None:
-                        # 按内容修正 zip 内扩展名
-                        if self._is_webp(data):
-                            if not zip_name.lower().endswith(".webp"):
-                                zip_name = os.path.splitext(zip_name)[0] + ".webp"
-                        zf.writestr(zip_name, data)
-                        ok_n += 1
-                        try:
-                            self.item_done.emit(name)
-                        except Exception:
-                            pass
-                        if (i + 1) % 5 == 0 or i + 1 == total:
-                            self.log.emit(
-                                f"  ✓ {i + 1}/{total}  {zip_name}  ({len(data)} B)",
-                                "ok",
-                            )
-                    else:
-                        fail_n += 1
-                        failed.append(item)
-                        self.log.emit(f"  ✗ {name}：{last_err}", "warn")
-
-                    # 官网 throttle 约 1s；沿用页内间隔
-                    if self.delay_ms and i + 1 < total:
-                        if self._interruptible_sleep(self.delay_ms):
+                        if not url:
+                            raise RuntimeError("无图片地址")
+                        data = self._fetch_webp(session, url, referer, deadline=deadline)
+                        last_err = None
+                        break
+                    except Exception as e:
+                        last_err = e
+                        data = None
+                        if "用户取消" in str(e):
                             self.err.emit("已取消")
                             self.finished_clean.emit()
                             return
 
+                if data is not None:
+                    if self._is_webp(data) and not zip_name.lower().endswith(".webp"):
+                        zip_name = os.path.splitext(zip_name)[0] + ".webp"
+                    try:
+                        with open(part_path, "wb") as pf:
+                            pf.write(data)
+                    except Exception as we:
+                        last_err = we
+                        data = None
+                if data is not None:
+                    manifest[name] = zip_name
+                    _save_manifest()
+                    ok_n += 1
+                    try:
+                        self.item_done.emit(name)
+                    except Exception:
+                        pass
+                    if (i + 1) % 5 == 0 or i + 1 == total:
+                        self.log.emit(
+                            f"  ✓ {i + 1}/{total}  {zip_name}  ({len(data)} B)",
+                            "ok",
+                        )
+                else:
+                    fail_n += 1
+                    failed.append(item)
+                    self.log.emit(f"  ✗ {name}：{last_err}", "warn")
+
+                if self.delay_ms and i + 1 < total:
+                    if self._interruptible_sleep(self.delay_ms):
+                        self.err.emit("已取消")
+                        self.finished_clean.emit()
+                        return
+
             if ok_n == 0:
-                try:
-                    if os.path.isfile(tmp_zip):
-                        os.remove(tmp_zip)
-                except Exception:
-                    pass
                 self.err.emit("全部下载失败，未生成 zip")
                 self.finished_clean.emit()
                 return
 
-            # 原子替换
+            if fail_n:
+                self.progress.emit(100, "未完成")
+                detail = {
+                    "folder": save_dir,
+                    "zip_path": "",
+                    "ok_n": ok_n,
+                    "skip_n": 0,
+                    "fail_n": fail_n,
+                    "failed": failed,
+                    "mode": self.mode,
+                }
+                self.done_detail.emit(detail)
+                self.log.emit(
+                    f"未下完：成功 {ok_n} · 失败 {fail_n} · 已暂存，下次同一标题接着下",
+                    "warn",
+                )
+                names = ", ".join((it.get("name") or "?") for it in failed[:12])
+                more = f" 等 {len(failed)} 张" if len(failed) > 12 else ""
+                self.log.emit(f"失败序号：{names}{more}", "warn")
+                self.ok.emit(part_dir)
+                return
+
+            if os.path.isfile(tmp_zip):
+                try:
+                    os.remove(tmp_zip)
+                except Exception:
+                    pass
+            with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+                for item in self.images:
+                    name = item.get("name") or ""
+                    zip_name = manifest.get(name) or ""
+                    part_path = os.path.join(part_dir, name + ".img")
+                    if not name or not zip_name or not os.path.isfile(part_path):
+                        continue
+                    zf.write(part_path, zip_name)
             try:
                 if os.path.isfile(zip_path):
                     os.remove(zip_path)
             except Exception:
                 pass
             os.replace(tmp_zip, zip_path)
+            try:
+                for fn in os.listdir(part_dir):
+                    try:
+                        os.remove(os.path.join(part_dir, fn))
+                    except Exception:
+                        pass
+                os.rmdir(part_dir)
+            except Exception:
+                pass
 
             self.progress.emit(100, "完成 ✓")
             detail = {
@@ -3072,19 +3425,12 @@ class HitomiZipDownloadWorker(QThread):
                 "zip_path": zip_path,
                 "ok_n": ok_n,
                 "skip_n": 0,
-                "fail_n": fail_n,
-                "failed": failed,
+                "fail_n": 0,
+                "failed": [],
                 "mode": self.mode,
             }
             self.done_detail.emit(detail)
-            self.log.emit(
-                f"打包完成：成功 {ok_n} · 失败 {fail_n} · {zip_path}",
-                "ok" if fail_n == 0 else "warn",
-            )
-            if fail_n and failed:
-                names = ", ".join((it.get("name") or "?") for it in failed[:12])
-                more = f" 等 {len(failed)} 张" if len(failed) > 12 else ""
-                self.log.emit(f"失败序号：{names}{more}", "warn")
+            self.log.emit(f"打包完成：成功 {ok_n} · 失败 0 · {zip_path}", "ok")
             self.ok.emit(zip_path)
         except Exception as e:
             try:
@@ -3126,6 +3472,8 @@ class GalleryDownloadWorker(QThread):
         gallery_url: str = "",
         mode: str = "download",  # download | fill
         folder_override: str = "",
+        feed=None,
+        expected_total: int = 0,
     ):
         super().__init__()
         self.images = list(images or [])
@@ -3141,6 +3489,12 @@ class GalleryDownloadWorker(QThread):
         self.mode = mode or "download"
         # 序列补全：强制写入用户指定的已有作品目录（不经 title 再拼一层）
         self.folder_override = (folder_override or "").strip()
+        # feed：解析线程边抽出边塞进来，None 表示解析结束。空则按下发列表下。
+        self._feed = feed
+        try:
+            self.expected_total = max(0, int(expected_total or 0))
+        except (TypeError, ValueError):
+            self.expected_total = 0
 
     def _interruptible_sleep(self, ms: int) -> bool:
         """返回 True 表示被取消。"""
@@ -3155,12 +3509,39 @@ class GalleryDownloadWorker(QThread):
             waited += step
         return bool(self._cancel[0])
 
+    def _iter_download_jobs(self):
+        """按列表，或从 feed 里取出一张再下一张。产出 (序号, 条目, 总数)。"""
+        feed = self._feed
+        if feed is None:
+            total = len(self.images)
+            for i, item in enumerate(self.images):
+                yield i, item, total
+            return
+        hint = int(self.expected_total or 0)
+        index = 0
+        while True:
+            if self._cancel[0]:
+                raise Exception("用户取消")
+            try:
+                item = feed.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if self._cancel[0]:
+                raise Exception("用户取消")
+            if item is None:
+                return
+            if not isinstance(item, dict):
+                continue
+            index += 1
+            total = hint if hint >= index else index
+            yield index - 1, item, total
+
     def run(self):
         if not HAS_REQUESTS:
             self.err.emit("未安装 requests")
             self.finished_clean.emit()
             return
-        if not self.images:
+        if self._feed is None and not self.images:
             self.err.emit("没有可下载的图片")
             self.finished_clean.emit()
             return
@@ -3198,16 +3579,21 @@ class GalleryDownloadWorker(QThread):
             return
 
         tag = "补全" if self.mode == "fill" else "下载"
-        self.log.emit(f"{tag}保存到：{folder} · 共 {len(self.images)} 项 · 每张最多重试 {self.retries} 次", "info")
+        planned = int(self.expected_total or 0) or len(self.images)
+        plan_txt = str(planned) if planned else "若干"
+        self.log.emit(
+            f"{tag}保存到：{folder} · 共 {plan_txt} 项 · 每张最多 {_IMAGE_DEADLINE_SEC} 秒",
+            "info",
+        )
         session = _make_session("")
-        total = len(self.images)
         ok_n = 0
         skip_n = 0
         fail_n = 0
         failed = []
+        stems = folder_image_stems(folder)
 
         try:
-            for i, item in enumerate(self.images):
+            for i, item, total in self._iter_download_jobs():
                 if self._cancel[0]:
                     self.err.emit("已取消")
                     self.finished_clean.emit()
@@ -3222,7 +3608,7 @@ class GalleryDownloadWorker(QThread):
                 pct = int(i * 100 / max(1, total))
                 self.progress.emit(pct, f"{tag} {i + 1}/{total}")
 
-                if self.skip_existing and image_file_exists(folder, name):
+                if self.skip_existing and _stem_hit(stems, name):
                     skip_n += 1
                     ok_n += 1
                     try:
@@ -3233,7 +3619,7 @@ class GalleryDownloadWorker(QThread):
 
                 dest_base = os.path.join(folder, name)
                 # 强制重下：先清掉同序号旧文件，避免 .webp/.jpg 残留多份
-                if not self.skip_existing and image_file_exists(folder, name):
+                if not self.skip_existing and _stem_hit(stems, name):
                     for e in ("webp", "jpg", "jpeg", "png", "gif", "avif", "bmp"):
                         p = dest_base + "." + e
                         try:
@@ -3241,20 +3627,31 @@ class GalleryDownloadWorker(QThread):
                                 os.remove(p)
                         except Exception:
                             pass
+                    _forget_stem(stems, name)
                 last_err = None
                 saved = ""
-                # 补全模式多给几次机会（hath SSL 断连很常见）
+                # 补全模式多给几次机会（hath SSL 断连很常见），但整张仍受截止时间限制
                 max_try = max(int(self.retries or 3), 5 if self.mode == "fill" else 3)
+                deadline = time.monotonic() + _IMAGE_DEADLINE_SEC
+                rotate_on_failure = (
+                    self.mode == "fill" and self.refresh_url and bool(referer)
+                    and (urlparse(url).hostname or "").endswith(".hath.network")
+                )
 
                 for attempt in range(1, max_try + 1):
                     if self._cancel[0]:
                         self.err.emit("已取消")
                         self.finished_clean.emit()
                         return
+                    if time.monotonic() >= deadline:
+                        last_err = RuntimeError(
+                            f"单张超过 {_IMAGE_DEADLINE_SEC} 秒，先跳过"
+                        )
+                        break
                     try:
                         # 第 2 次起：刷新直链；第 3 次起走 nl 换 H@H 节点
                         if attempt > 1 and self.refresh_url and referer:
-                            use_nl = attempt >= 3 or (
+                            use_nl = rotate_on_failure or attempt >= 3 or (
                                 last_err is not None
                                 and any(
                                     k in str(last_err).lower()
@@ -3263,7 +3660,7 @@ class GalleryDownloadWorker(QThread):
                             )
                             self.log.emit(
                                 f"  ↻ {name} 第 {attempt}/{max_try} 次："
-                                + ("换 H@H 节点并" if use_nl else "")
+                                + ("尝试换 H@H 节点并" if use_nl else "")
                                 + "重新拉取阅读页直链…",
                                 "info",
                             )
@@ -3273,8 +3670,11 @@ class GalleryDownloadWorker(QThread):
                                     item,
                                     self.gallery_url,
                                     rotate_nl=use_nl,
+                                    deadline=deadline if rotate_on_failure else None,
                                 )
                                 if fresh:
+                                    if use_nl and urlparse(fresh).netloc != urlparse(url).netloc:
+                                        self.log.emit(f"  {name} 已切换图片节点", "info")
                                     url = fresh
                                     item["url"] = fresh
                             except Exception as re_e:
@@ -3282,9 +3682,16 @@ class GalleryDownloadWorker(QThread):
                                     f"  刷新直链失败（仍用旧链）：{re_e}",
                                     "warn",
                                 )
-                            # SSL 后多等一会再打下一节点
+                            # SSL 后多等一会再打下一节点；不超过这张的截止时间
                             wait_ms = 1200 if use_nl else 800
                             wait_ms = min(4000, wait_ms + 400 * (attempt - 1))
+                            left_ms = int((deadline - time.monotonic()) * 1000)
+                            if left_ms < 2000:
+                                last_err = RuntimeError(
+                                    f"单张超过 {_IMAGE_DEADLINE_SEC} 秒，先跳过"
+                                )
+                                break
+                            wait_ms = min(wait_ms, left_ms - 1000)
                             if self._interruptible_sleep(wait_ms):
                                 self.err.emit("已取消")
                                 self.finished_clean.emit()
@@ -3294,7 +3701,13 @@ class GalleryDownloadWorker(QThread):
                                 f"  ↻ {name} 第 {attempt}/{max_try} 次重试…",
                                 "info",
                             )
-                            if self._interruptible_sleep(min(2500, 600 * attempt)):
+                            left_ms = int((deadline - time.monotonic()) * 1000)
+                            if left_ms < 2000:
+                                last_err = RuntimeError(
+                                    f"单张超过 {_IMAGE_DEADLINE_SEC} 秒，先跳过"
+                                )
+                                break
+                            if self._interruptible_sleep(min(2500, 600 * attempt, left_ms - 1000)):
                                 self.err.emit("已取消")
                                 self.finished_clean.emit()
                                 return
@@ -3315,6 +3728,11 @@ class GalleryDownloadWorker(QThread):
                                 uniq_c.append(c)
                         candidates = uniq_c
 
+                        quick_node_attempt = rotate_on_failure and (
+                            attempt == 1 or (attempt == 2 and bool(item.get("reload_url")))
+                        )
+                        if quick_node_attempt:
+                            candidates = [url]
                         last_try_err = None
                         saved = ""
                         for cand in candidates:
@@ -3323,7 +3741,9 @@ class GalleryDownloadWorker(QThread):
                                     session, cand, dest_base,
                                     referer=referer,
                                     cancel_flag=self._cancel,
-                                    timeout=(25, 150),
+                                    timeout=(15, 35),
+                                    deadline=deadline,
+                                    quick_node_attempt=quick_node_attempt,
                                 )
                                 if cand != url:
                                     item["url"] = cand
@@ -3367,6 +3787,7 @@ class GalleryDownloadWorker(QThread):
 
                 if last_err is None and saved:
                     ok_n += 1
+                    _remember_stem(stems, name)
                     try:
                         self.item_done.emit(name)
                     except Exception:
@@ -4203,6 +4624,14 @@ class _GalleryEHentaiPage(QWidget):
         self._dl_worker = None
         self._cancel = [False]
         self._auto_dl = False
+        self._stream_suppress = False
+        self._stream_hold = True
+        self._stream_active = False
+        self._stream_settled = False
+        self._stream_q = None
+        self._stream_expected = 0
+        self._stream_title = ""
+        self._stream_source = ""
         self._last_failed = []            # 最近一次下载失败的条目
         self._last_download_ok = False   # 供自动下载引擎判断本次下载是否成功
         self._name_cards = []             # [GalleryNameCard, ...]
@@ -4238,6 +4667,7 @@ class _GalleryEHentaiPage(QWidget):
         self._batch_stop_requested = False  # F6：当前条完成后中止
         self._batch_platform_label = self._BATCH_LABEL
         self._record_key = "gallery_eh"
+        self._confirmed_titles = OrderedDict()
         self._batch_timer = QTimer(self)
         self._batch_timer.setSingleShot(True)
         self._batch_timer.timeout.connect(self._batch_next)
@@ -4551,6 +4981,7 @@ class _GalleryEHentaiPage(QWidget):
         显示：busy=解析灰线 / progress=下载彩色。
         隐藏：必须 active=False（完成/失败/取消/已下载过/无任务）。
         """
+        self._batch_emit_gen = batch_signal_gen(self)
         self._nav_busy = bool(active)
         if not active:
             try:
@@ -4669,6 +5100,15 @@ class _GalleryEHentaiPage(QWidget):
             return
         pv, mw = self._find_page_video_engine()
         if pv is None:
+            host = self.window()
+            if host is not None and hasattr(host, "_ensure_page"):
+                try:
+                    host._ensure_page("video")
+                except Exception:
+                    log.exception("批处理创建视频页失败")
+                pv = getattr(host, "page_douyin", None)
+                mw = host
+        if pv is None:
             self._log("未找到自动下载引擎，无法启动批处理", "err")
             self._set_status("自动下载引擎不可用", tk("err"))
             return
@@ -4770,6 +5210,7 @@ class _GalleryEHentaiPage(QWidget):
                 bool(ok),
                 note=note,
                 source=getattr(self, "_BATCH_ENGINE_KEY", "") or "",
+                gen=batch_signal_gen(self),
             )
             return True
         except Exception:
@@ -4881,6 +5322,14 @@ class _GalleryEHentaiPage(QWidget):
 
     def _parse(self, url_text: str):
         if self._parse_worker and self._parse_worker.isRunning():
+            if self._dl_worker and self._dl_worker.isRunning():
+                self._log("正在下载中，请先等待或取消", "warn")
+                return
+            if self._release_hold_if_files_gone():
+                self._log("目录里的文件已经不在，开始下载", "ok")
+                log.info("图集文件已删除，取消按住并开始下载")
+                self._flush_stream_buffer()
+                return
             self._log("正在解析中…", "warn")
             return
         if self._dl_worker and self._dl_worker.isRunning():
@@ -4917,18 +5366,234 @@ class _GalleryEHentaiPage(QWidget):
             else:
                 only_indices = None
 
+        self._reset_stream_state()
+        stream = bool(self._auto_dl) and not fill_names
+        save_dir = self._save_root()
+
+        def _disk_complete(meta, _save=save_dir):
+            # 工作线程调用。覆盖/改名后的第二次解析必须真正去拿原图地址。
+            if getattr(self, "_refetch_complete", False):
+                return False
+            if getattr(self, "_fill_only_names", None):
+                return False
+            if not isinstance(meta, dict):
+                return False
+            try:
+                filecount = int(meta.get("filecount") or 0)
+            except (TypeError, ValueError):
+                return False
+            if filecount <= 0:
+                return False
+            title = (meta.get("title") or "").strip() or "gallery"
+            folder = gallery_folder_path(_save, title)
+            stems = folder_image_stems(folder)
+            for n in range(1, filecount + 1):
+                if not _stem_hit(stems, f"{n:04d}"):
+                    return False
+            return True
+
         self._parse_worker = GalleryParseWorker(
             url_text,
             "",
             self._cancel,
             only_indices=only_indices,
+            stream_images=stream,
+            local_complete_fn=_disk_complete if stream else None,
+            record_key=self._record_key if (
+                not fill_names and not self._bypass_record
+                and not getattr(self, "_refetch_complete", False) and _record_skip_enabled(self)
+            ) else "",
+            known_titles=self._confirmed_titles,
         )
+        tag_batch_worker(self, self._parse_worker)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
         self._parse_worker.finished.connect(self._on_parse_finished)
-        self._parse_worker.title_ready.connect(self._on_title_ready)
+        if stream:
+            self._parse_worker.meta_ready.connect(self._on_stream_meta)
+            self._parse_worker.image_ready.connect(self._on_stream_image)
         self._parse_worker.start()
+
+    def _reset_stream_state(self):
+        """新的一次解析。默认先按住，等页数出来再决定要不要边解析边下。"""
+        self._stream_suppress = False
+        self._stream_hold = True
+        self._stream_active = False
+        self._stream_settled = False
+        self._stream_q = None
+        self._stream_expected = 0
+        self._stream_title = ""
+        self._stream_source = ""
+        self._stream_buffer = []
+
+    def _disk_has_all_pages(self, title: str, filecount: int) -> bool:
+        """作品目录里 0001..filecount 是否都还有文件。删掉之后必须返回 False。"""
+        try:
+            filecount = int(filecount or 0)
+        except (TypeError, ValueError):
+            return False
+        if filecount <= 0:
+            return False
+        folder = gallery_folder_path(self._save_root(), (title or "").strip() or "gallery")
+        stems = folder_image_stems(folder)
+        for n in range(1, filecount + 1):
+            if not _stem_hit(stems, f"{n:04d}"):
+                return False
+        return True
+
+    def _release_hold_if_files_gone(self) -> bool:
+        """解析中途用户把文件删了：不要再按住，后面的页马上可以下。"""
+        if not getattr(self, "_stream_hold", False):
+            return False
+        title = getattr(self, "_stream_title", "") or ""
+        filecount = getattr(self, "_stream_expected", 0) or 0
+        if self._disk_has_all_pages(title, filecount):
+            return False
+        self._stream_hold = False
+        self._stream_suppress = False
+        return True
+
+    def _flush_stream_buffer(self) -> None:
+        items = list(getattr(self, "_stream_buffer", None) or [])
+        self._stream_buffer = []
+        if not items:
+            return
+        if not getattr(self, "_stream_active", False):
+            if not self._open_stream_worker():
+                self._stream_hold = True
+                self._stream_buffer = items
+                return
+        q = getattr(self, "_stream_q", None)
+        if q is None:
+            self._stream_buffer = items
+            return
+        for it in items:
+            try:
+                q.put_nowait(dict(it))
+            except Exception:
+                pass
+
+    def _close_stream_feed(self):
+        q = getattr(self, "_stream_q", None)
+        if q is None:
+            return
+        try:
+            q.put_nowait(None)
+        except Exception:
+            pass
+
+    def _on_stream_meta(self, meta: dict):
+        if not isinstance(meta, dict):
+            self._stream_hold = True
+            return
+        if getattr(self, "_fill_only_names", None) or not getattr(self, "_auto_dl", False):
+            self._stream_hold = True
+            return
+        if getattr(self, "_stream_suppress", False) or self._cancel[0]:
+            self._stream_hold = True
+            return
+        if getattr(self, "_refetch_complete", False):
+            # 覆盖/改名要等原图地址齐了再按选择下，避免又写回旧目录。
+            self._stream_hold = True
+            return
+        title = (meta.get("title") or "").strip()
+        self._stream_title = title
+        self._stream_source = (meta.get("source_url") or "").strip()
+        try:
+            filecount = int(meta.get("filecount") or 0)
+        except (TypeError, ValueError):
+            filecount = 0
+        self._stream_expected = filecount
+        if filecount <= 0:
+            self._stream_hold = True
+            return
+        folder = gallery_folder_path(self._save_root(), title or "gallery")
+        stems = folder_image_stems(folder)
+        have = sum(1 for n in range(1, filecount + 1) if _stem_hit(stems, f"{n:04d}"))
+        if have >= filecount:
+            self._stream_hold = True
+            self._log(
+                f"目录里已有 {have}/{filecount} 张，解析完再决定要不要覆盖",
+                "info",
+            )
+            return
+        self._stream_hold = False
+        if have:
+            self._log(f"目录已有 {have}/{filecount} 张，解析到的缺页会先下", "ok")
+        else:
+            self._log("解析到一页就开始下，不等整本解析完", "ok")
+
+    def _on_stream_image(self, item: dict):
+        if getattr(self, "_stream_suppress", False) or self._cancel[0]:
+            return
+        if not getattr(self, "_auto_dl", False):
+            return
+        if getattr(self, "_fill_only_names", None):
+            return
+        if not isinstance(item, dict):
+            return
+        if getattr(self, "_stream_hold", False):
+            buf = getattr(self, "_stream_buffer", None)
+            if buf is None:
+                self._stream_buffer = []
+                buf = self._stream_buffer
+            buf.append(dict(item))
+            if self._release_hold_if_files_gone():
+                self._log("目录里的文件已经不在，开始下载", "ok")
+                log.info("图集文件已删除，解析中途改为下载 title=%s", self._stream_title)
+                self._flush_stream_buffer()
+            return
+        if not getattr(self, "_stream_active", False):
+            if not self._open_stream_worker():
+                self._stream_hold = True
+                return
+        q = getattr(self, "_stream_q", None)
+        if q is None:
+            return
+        try:
+            q.put_nowait(dict(item))
+        except Exception:
+            pass
+
+    def _open_stream_worker(self) -> bool:
+        if self._dl_worker and self._dl_worker.isRunning():
+            return bool(getattr(self, "_stream_active", False))
+        save_dir = self._save_root()
+        if not (self.save_edit.text() or "").strip():
+            self.save_edit.setText(save_dir.replace("\\", "/"))
+        title = self._stream_title or "gallery"
+        self._stream_q = queue.Queue()
+        self._dl_summary_set = False
+        self.btn_sel_dl.setEnabled(False)
+        self.btn_cancel.setEnabled(True)
+        self._emit_nav_progress(True, 0, mode="progress")
+        self._dl_worker = GalleryDownloadWorker(
+            images=[],
+            save_dir=save_dir,
+            title=title,
+            cookie_path="",
+            delay_ms=self._delay_ms(),
+            skip_existing=True,
+            cancel_flag=self._cancel,
+            retries=3,
+            refresh_url=True,
+            gallery_url=self._stream_source,
+            mode="download",
+            feed=self._stream_q,
+            expected_total=int(self._stream_expected or 0),
+        )
+        tag_batch_worker(self, self._dl_worker)
+        self._dl_worker.progress.connect(self._on_dl_progress)
+        self._dl_worker.ok.connect(self._on_dl_ok)
+        self._dl_worker.err.connect(self._on_dl_err)
+        self._dl_worker.log.connect(self._log)
+        self._dl_worker.done_detail.connect(self._on_dl_detail)
+        self._dl_worker.item_done.connect(self._on_item_done)
+        self._dl_worker.finished_clean.connect(self._on_dl_finished)
+        self._stream_active = True
+        self._dl_worker.start()
+        return True
 
     def _batch_toast_already(self) -> bool:
         """批处理中：把「已下载过」写到常驻气泡第一行末尾。返回是否处于批处理。"""
@@ -4980,19 +5645,33 @@ class _GalleryEHentaiPage(QWidget):
             # 自动下载：显式上报，引擎校验成功后删记录行
             self._report_unified_batch_result(True, note="已下载过")
 
-    def _on_title_ready(self, title: str):
-        folder_title = _safe_folder_name(title, "gallery")
-        if _should_skip_by_record(self, folder_title, note_continue=False):
-            self._cancel[0] = True
-            self._skip_parse_err = True
-            self._mark_already_downloaded(folder_title)
-
     def _on_parse_finished(self):
+        worker = self.sender()
+        if worker is not self._parse_worker:
+            return
         if not (self._dl_worker and self._dl_worker.isRunning()):
             self.btn_cancel.setEnabled(False)
             self._update_action_buttons()
-        # 侧栏线不在这里关：成功由 _on_parse_ok（非自动下才关）/ 失败由 _on_parse_err；
-        # 自动下载会 singleShot 启动，中间需保持灰线，避免闪灭
+
+        title = worker.duplicate_title
+        if not title:
+            return
+        if self._cancel[0]:
+            self._on_parse_err("已取消")
+            return
+        name = _safe_folder_name(title, "gallery")
+        # 在主线程确认仍允许跳过，避免解析期间改开关或移除记录导致误跳过。
+        if not _should_skip_by_record(self, name, note_continue=False):
+            self._parse(worker.url_text)
+            return
+        # 接口和网页都没有标题时解析器会生成 eh_<gid>，下次仍应尝试取真实标题。
+        if worker.gallery_key is not None and title != f"eh_{worker.gallery_key[0]}":
+            self._confirmed_titles[worker.gallery_key] = title
+            self._confirmed_titles.move_to_end(worker.gallery_key)
+            if len(self._confirmed_titles) > 512:
+                self._confirmed_titles.popitem(last=False)
+        # 线程已退出，再发空闲通知，预下载可当场结束这条记录。
+        self._mark_already_downloaded(name)
 
     def _work_title(self, fallback: str = "gallery") -> str:
         """当前作品目录用的标题（含「改名」后的覆盖名）。"""
@@ -5147,8 +5826,9 @@ class _GalleryEHentaiPage(QWidget):
             try:
                 w = self
                 while w is not None:
-                    if getattr(w, "page_fast", None) is not None and hasattr(
-                        w, "_switch"
+                    if hasattr(w, "_switch") and (
+                        getattr(w, "page_text_editor", None) is not None
+                        or getattr(w, "page_fast", None) is not None
                     ):
                         mw = w
                         break
@@ -5535,9 +6215,10 @@ class _GalleryEHentaiPage(QWidget):
 
         # 按「内容卡」统计磁盘上已有几张
         done_n = 0
+        stems = folder_image_stems(folder)
         for it in images:
             name = str(it.get("name") or f"{int(it.get('index') or 0):04d}")
-            if image_file_exists(folder, name):
+            if _stem_hit(stems, name):
                 done_n += 1
 
         if done_n <= 0:
@@ -5691,17 +6372,132 @@ class _GalleryEHentaiPage(QWidget):
         n_sel = len(self._selected_images()) if has else 0
         self.btn_sel_dl.setEnabled(has and not busy and n_sel > 0)
 
+    def _mark_disk_complete_success(self, n: int) -> None:
+        """目录里序号已经齐：不算失败，也不再逐页打开阅读页。"""
+        self._auto_dl = False
+        self._last_download_ok = True
+        self._last_batch_note = "目录已齐"
+        self._set_status(f"目录已齐 · {n} 张", tk("ok"))
+        self._log(f"目录已齐 {n} 张，未重复下载", "ok")
+        log.info("图集目录已齐，跳过阅读页 n=%s", n)
+        try:
+            show_cursor_toast("下载", "目录已齐", accent="ok")
+        except Exception:
+            pass
+        self._emit_nav_progress(False)
+        if self._batch_mode:
+            self._batch_skip += 1
+            self._batch_ok += 1
+            self._batch_remove_current_record_line()
+            self._batch_schedule_next(1000)
+            return
+        self._report_unified_batch_result(True, note="目录已齐")
+
+    def _finish_local_complete(self, info: dict) -> None:
+        """解析发现目录已齐。后台预下载直接成功；人在这一页时仍可选择覆盖或改名。"""
+        imgs = list(info.get("images") or [])
+        n = len(imgs) or int(info.get("filecount") or 0)
+        self._log(f"目录已有 {n} 张，跳过逐页解析", "ok")
+        visible = False
+        try:
+            visible = bool(self.isVisible())
+        except Exception:
+            visible = False
+        title = (info.get("title") or "").strip()
+        if not visible:
+            if self._disk_has_all_pages(title, n):
+                self._mark_disk_complete_success(n)
+                return
+            self._log("目录里的文件已经不在，改为下载", "ok")
+            log.info("图集目录已空，改为下载 title=%s", title)
+            self._parse_when_idle(False)
+            return
+        resolved = self._resolve_same_name(
+            imgs,
+            dialog_title="图集下载 · 发现同名文件",
+            fallback_leaf="gallery",
+        )
+        if resolved is None or resolved.get("skip_existing") is None:
+            # 中止，或盘面其实没齐到需要弹窗：已齐按成功收口，没齐则再去拿原图。
+            if resolved is None:
+                self._mark_disk_complete_success(n)
+                return
+        else:
+            self._conflict_decision = dict(resolved)
+            self._log("按选择重新解析原图地址…", "info")
+            self._emit_nav_progress(True, mode="busy")
+            self._parse_when_idle()
+            return
+        self._conflict_decision = None
+        self._log("目录未齐，改为正常解析", "info")
+        self._emit_nav_progress(True, mode="busy")
+        self._parse_when_idle(False)
+
+    def _parse_when_idle(self, refetch: bool = True) -> None:
+        """等上一轮解析线程退出后再解析。弹窗的事件循环可能还没让线程结束。"""
+        worker = getattr(self, "_parse_worker", None)
+        try:
+            running = bool(worker is not None and worker.isRunning())
+        except Exception:
+            running = False
+        if running:
+            QTimer.singleShot(50, lambda r=refetch: self._parse_when_idle(r))
+            return
+        self._refetch_complete = bool(refetch)
+        self._auto_dl = True
+        url = ""
+        try:
+            url = (self.url_edit.text() or "").strip()
+        except Exception:
+            url = ""
+        if url:
+            self._parse(url)
+
     def _on_parse_ok(self, info: dict):
         self._info = info
         self._last_failed = []
-        # 序列补全保留目录覆盖；普通流程清掉改名覆盖
-        if not getattr(self, "_fill_only_names", None):
+        # 序列补全保留目录覆盖；普通流程清掉改名覆盖。
+        # 覆盖/改名触发的第二次解析要留着新目录名。
+        if (
+            not getattr(self, "_fill_only_names", None)
+            and not getattr(self, "_refetch_complete", False)
+        ):
             self._folder_title_override = None
 
-        # 拿到文件夹名立即比对下载记录（title_ready 未拦住时的二次保险）
+        if getattr(self, "_refetch_complete", False):
+            self._refetch_complete = False
+            imgs = info.get("images") or []
+            self._fill_name_cards(imgs)
+            self._update_action_buttons()
+            decision = getattr(self, "_conflict_decision", None) or {}
+            if decision.get("skip_existing") is False:
+                self._mark_all_cards_for_redownload()
+            self._auto_dl = False
+            self._log("自动开始下载亮起的图源…", "ok")
+            QTimer.singleShot(0, self._download_selected)
+            return
+
+        # 标题早查未命中时再确认一次，兼容解析期间新增记录或打开防重。
         folder_title = _safe_folder_name(self._work_title("gallery"), "gallery")
         if _should_skip_by_record(self, folder_title):
+            if getattr(self, "_stream_active", False):
+                self._cancel[0] = True
+                self._close_stream_feed()
+                self._stream_active = False
             self._mark_already_downloaded(folder_title)
+            return
+
+        if info.get("local_complete") and not getattr(self, "_fill_only_names", None):
+            self._finish_local_complete(info)
+            return
+
+        if getattr(self, "_stream_active", False) and not getattr(self, "_fill_only_names", None):
+            imgs = info.get("images") or []
+            self._fill_name_cards(imgs)
+            self._update_action_buttons()
+            self._auto_dl = False
+            self._close_stream_feed()
+            self._log("解析完成，缺页继续下", "ok")
             return
 
         imgs = info.get("images") or []
@@ -5793,6 +6589,13 @@ class _GalleryEHentaiPage(QWidget):
         for line in (msg or "").split("\n"):
             if line.strip():
                 self._log(f"  {line.strip()}", "err")
+        streaming = bool(getattr(self, "_stream_active", False))
+        if streaming:
+            self._cancel[0] = True
+            self._close_stream_feed()
+            self._log("解析中断，已下的页会留下，下载停在当前张", "warn")
+            self._log("━" * 36, "err")
+            return
         self._emit_nav_progress(False)
         if getattr(self, "_fill_only_names", None) is not None or getattr(
             self, "_fill_active_once", False
@@ -5866,16 +6669,24 @@ class _GalleryEHentaiPage(QWidget):
                 self._emit_nav_progress(False)
                 return
             if resolved.get("skip_existing") is None:
-                self._log("没有亮起的内容卡 — 全部已下载，跳过", "ok")
-                self._last_download_ok = True
-                self._last_batch_note = "成功"
-                self._emit_nav_progress(False)
-                if self._batch_mode:
-                    self._batch_ok += 1
-                    self._batch_remove_current_record_line()
-                    self._batch_schedule_next(2000)
-                else:
-                    self._report_unified_batch_result(True, note="成功")
+                # None 表示磁盘上没有这些序号。文件已删除时卡片仍可能全灰，必须重下。
+                self._log("磁盘上没有这些图片，重新下载", "ok")
+                log.info("图集磁盘无文件，取消「已下载」跳过并重新下载")
+                self._mark_all_cards_for_redownload()
+                jobs = self._selected_images() or all_imgs
+                if not jobs:
+                    self._log("没有可下载的项目", "warn")
+                    self._last_download_ok = False
+                    self._emit_nav_progress(False)
+                    if not self._batch_mode:
+                        self._report_unified_batch_result(False, note="失败")
+                    return
+                self._start_download(
+                    images=jobs,
+                    skip_existing=True,
+                    mode="download",
+                    retries=3,
+                )
                 return
             if resolved.get("skip_existing") is True:
                 self._fill_name_cards(all_imgs)
@@ -6039,6 +6850,7 @@ class _GalleryEHentaiPage(QWidget):
             mode=mode,
             folder_override=folder_override,
         )
+        tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
         self._dl_worker.ok.connect(self._on_dl_ok)
         self._dl_worker.err.connect(self._on_dl_err)
@@ -6097,12 +6909,13 @@ class _GalleryEHentaiPage(QWidget):
     def _fill_name_cards(self, images: list):
         self._clear_name_cards()
         folder = self._gallery_dir()
+        stems = folder_image_stems(folder)
         done_n = 0
         sel_n = 0
         for it in images or []:
             card = GalleryNameCard(it)
             name = card._name
-            if image_file_exists(folder, name):
+            if _stem_hit(stems, name):
                 # 已在磁盘：灰色、不选中；需重下时用户再点亮
                 card.set_downloaded(True, keep_selected=False)
                 done_n += 1
@@ -6132,11 +6945,12 @@ class _GalleryEHentaiPage(QWidget):
         """
         failed_names = set(failed_names or [])
         folder = self._gallery_dir()
+        stems = folder_image_stems(folder)
         done_n = 0
         sel_n = 0
         for name, card in (self._card_by_name or {}).items():
             was_sel = card.is_selected()
-            if image_file_exists(folder, name):
+            if _stem_hit(stems, name):
                 # 已下载：若用户仍保持选中则继续亮（准备重下），否则变灰
                 card.set_downloaded(True, keep_selected=was_sel)
                 done_n += 1
@@ -6419,6 +7233,9 @@ class _GalleryEHentaiPage(QWidget):
                 ),
             )
         # QTimer.singleShot(1000, self._clear_url_after_gallery_tail)  # 尾巴暂闭
+        if getattr(self, "_stream_active", False):
+            self._stream_settled = True
+            self._stream_active = False
         # 下载线程结束再兜一次：ok 信号漏了或只写下了部分，也把防重名写上
         note = (getattr(self, "_last_batch_note", None) or "").strip()
         if getattr(self, "_last_download_ok", False) or note in ("成功", "已下载过"):
@@ -6916,6 +7733,7 @@ class _GalleryPixivPage(QWidget):
         显示：busy=解析灰线 / progress=下载彩色。
         隐藏：必须 active=False（完成/失败/取消/已下载过/无任务）。
         """
+        self._batch_emit_gen = batch_signal_gen(self)
         self._nav_busy = bool(active)
         line = getattr(self, "_dl_progress_line", None)
         if not active:
@@ -6993,6 +7811,15 @@ class _GalleryPixivPage(QWidget):
         if not path:
             return
         pv, mw = self._find_page_video_engine()
+        if pv is None:
+            host = self.window()
+            if host is not None and hasattr(host, "_ensure_page"):
+                try:
+                    host._ensure_page("video")
+                except Exception:
+                    log.exception("批处理创建视频页失败")
+                pv = getattr(host, "page_douyin", None)
+                mw = host
         if pv is None:
             self._log("未找到自动下载引擎，无法启动批处理", "err")
             self._set_status("自动下载引擎不可用", tk("err"))
@@ -7081,6 +7908,7 @@ class _GalleryPixivPage(QWidget):
                 bool(ok),
                 note=note,
                 source=getattr(self, "_BATCH_ENGINE_KEY", "") or "",
+                gen=batch_signal_gen(self),
             )
             return True
         except Exception:
@@ -7212,6 +8040,7 @@ class _GalleryPixivPage(QWidget):
         self._parse_worker = PixivParseWorker(
             url_text, "", self._cancel
         )
+        tag_batch_worker(self, self._parse_worker)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -7670,16 +8499,23 @@ class _GalleryPixivPage(QWidget):
                 self._emit_nav_progress(False)
                 return
             if resolved.get("skip_existing") is None:
-                self._log("没有亮起的内容卡 — 全部已下载，跳过", "ok")
-                self._last_download_ok = True
-                self._last_batch_note = "成功"
-                self._emit_nav_progress(False)
-                if self._batch_mode:
-                    self._batch_ok += 1
-                    self._batch_remove_current_record_line()
-                    self._batch_schedule_next(2000)
-                else:
-                    self._report_unified_batch_result(True, note="成功")
+                self._log("磁盘上没有这些图片，重新下载", "ok")
+                self._mark_all_cards_for_redownload()
+                jobs = self._selected_images() or all_imgs
+                if not jobs:
+                    self._log("没有可下载的项目", "warn")
+                    self._last_download_ok = False
+                    self._emit_nav_progress(False)
+                    if not self._batch_mode:
+                        self._report_unified_batch_result(False, note="失败")
+                    return
+                self._conflict_decision = None
+                self._start_download(
+                    images=jobs,
+                    skip_existing=True,
+                    mode="download",
+                    retries=3,
+                )
                 return
             if resolved.get("skip_existing") is True:
                 self._fill_name_cards(all_imgs)
@@ -7811,6 +8647,7 @@ class _GalleryPixivPage(QWidget):
             mode=mode,
             folder_override=folder_override,
         )
+        tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
         self._dl_worker.ok.connect(self._on_dl_ok)
         self._dl_worker.err.connect(self._on_dl_err)
@@ -8030,11 +8867,11 @@ class _GalleryPixivPage(QWidget):
         expected = int(getattr(self, "_tail_expected_count", 0) or len(images))
         if expected <= 0 or not images:
             return
-        folder = self._gallery_dir()
+        stems = folder_image_stems(self._gallery_dir())
         done_n = 0
         for it in images:
             name = str(it.get("name") or f"{int(it.get('index') or 0):04d}")
-            if image_file_exists(folder, name):
+            if _stem_hit(stems, name):
                 done_n += 1
         if done_n >= expected and self.url_edit.text().strip() == getattr(self, "_tail_url_text", ""):
             self.url_edit.clear()
@@ -8073,13 +8910,13 @@ class _GalleryPixivPage(QWidget):
 
     def _fill_name_cards(self, images: list):
         self._clear_name_cards()
-        folder = self._gallery_dir()
+        stems = folder_image_stems(self._gallery_dir())
         done_n = 0
         sel_n = 0
         for it in images or []:
             card = GalleryNameCard(it)
             name = card._name
-            if image_file_exists(folder, name):
+            if _stem_hit(stems, name):
                 card.set_downloaded(True, keep_selected=False)
                 done_n += 1
             else:
@@ -8106,11 +8943,11 @@ class _GalleryPixivPage(QWidget):
         · 未在磁盘（含失败）：始终亮起，不可点灭
         """
         failed_names = set(failed_names or [])
-        folder = self._gallery_dir()
+        stems = folder_image_stems(self._gallery_dir())
         done_n = 0
         for name, card in (self._card_by_name or {}).items():
             was_sel = card.is_selected()
-            if image_file_exists(folder, name):
+            if _stem_hit(stems, name):
                 card.set_downloaded(True, keep_selected=was_sel)
                 done_n += 1
             elif name in failed_names:
@@ -8167,6 +9004,7 @@ class _GalleryHitomiPage(_GalleryPixivPage):
         self._batch_platform_label = self._BATCH_LABEL
         # hitomi 使用 zip 名防重复；恢复父类里对 pixiv 隐藏的记录版块
         self._record_key = "gallery_hitomi"
+        self._confirmed_titles = OrderedDict()
         self._set_record_section_visible(True)
         self._refresh_record_count()
         self._debug_worker = None
@@ -8311,12 +9149,15 @@ class _GalleryHitomiPage(_GalleryPixivPage):
         self._info = None
         self._last_failed = []
         self._emit_nav_progress(True, mode="busy")
-        self._parse_worker = HitomiParseWorker(url_text, self._cancel)
+        self._parse_worker = HitomiParseWorker(
+            url_text, self._cancel, known_titles=self._confirmed_titles,
+            check_records=not self._bypass_record and _record_skip_enabled(self),
+        )
+        tag_batch_worker(self, self._parse_worker)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
         self._parse_worker.finished.connect(self._on_parse_finished)
-        self._parse_worker.title_ready.connect(self._on_title_ready)
         self._parse_worker.start()
 
     def _batch_toast_already(self) -> bool:
@@ -8365,12 +9206,27 @@ class _GalleryHitomiPage(_GalleryPixivPage):
             self._emit_nav_progress(False)
             self._report_unified_batch_result(True, note="已下载过")
 
-    def _on_title_ready(self, title: str):
-        zip_name = f"{_safe_folder_name(title, 'hitomi')}.zip"
-        if _should_skip_by_record(self, zip_name, note_continue=False):
-            self._cancel[0] = True
-            self._skip_parse_err = True
-            self._mark_already_downloaded(zip_name)
+    def _on_parse_finished(self):
+        worker = self.sender()
+        if worker is not self._parse_worker:
+            return
+        super()._on_parse_finished()
+        title = worker.duplicate_title
+        if not title:
+            return
+        if self._cancel[0]:
+            self._on_parse_err("已取消")
+            return
+        name = _safe_folder_name(title, "hitomi") + ".zip"
+        if not _should_skip_by_record(self, name, note_continue=False):
+            self._parse(worker.url_text)
+            return
+        if title != f"hitomi_{worker.gallery_id}":
+            self._confirmed_titles[worker.gallery_id] = title
+            self._confirmed_titles.move_to_end(worker.gallery_id)
+            if len(self._confirmed_titles) > 512:
+                self._confirmed_titles.popitem(last=False)
+        self._mark_already_downloaded(name)
 
     def _on_parse_ok(self, info: dict):
         """覆盖 Pixiv 父类：补 hitomi 记录二次校验，再走自动下载流程。"""
@@ -8396,6 +9252,9 @@ class _GalleryHitomiPage(_GalleryPixivPage):
         return []
 
     def _on_dl_ok(self, folder: str):
+        if not getattr(self, "_last_download_ok", False):
+            self._log("打包未完成，单张已暂存，同一标题再下会接着来", "warn")
+            return
         zip_path = folder if str(folder or "").lower().endswith(".zip") else ""
         if not zip_path:
             try:
@@ -8493,9 +9352,17 @@ class _GalleryHitomiPage(_GalleryPixivPage):
         ok_n = int(detail.get("ok_n") or 0)
         fail_n = int(detail.get("fail_n") or 0)
         skip_n = int(detail.get("skip_n") or 0)
-        zip_path = (detail.get("zip_path") or self._hitomi_zip_path() or "").replace("\\", "/")
+        raw_zip = (detail.get("zip_path") or "").strip()
+        zip_path = raw_zip.replace("\\", "/")
+        if not zip_path and fail_n == 0 and ok_n > 0:
+            real = self._hitomi_zip_path()
+            try:
+                if real and os.path.isfile(real) and os.path.getsize(real) > 256:
+                    zip_path = real.replace("\\", "/")
+            except Exception:
+                pass
         self._last_zip_path = zip_path
-        # 校验：有 zip 且至少成功/跳过一项；允许部分张失败仍算「败」保留记录
+        # 校验：有 zip 且至少成功/跳过一项；有失败就留着记录，下次接着下
         pure_skip = (
             fail_n == 0
             and skip_n > 0
@@ -8504,16 +9371,16 @@ class _GalleryHitomiPage(_GalleryPixivPage):
             and bool(zip_path)
         )
         validated = fail_n == 0 and (ok_n + skip_n) > 0 and bool(zip_path)
-        if not validated and fail_n == 0 and ok_n > 0:
-            # zip_path 偶发空：仍以成功张数为准
-            validated = True
         self._last_download_ok = bool(validated)
         if pure_skip:
             self._last_batch_note = "已下载过"
         else:
             self._last_batch_note = "成功" if validated else "失败"
 
-        if fail_n:
+        if fail_n and not zip_path:
+            summary = f"未下完：成功 {ok_n} · 失败 {fail_n} · 已暂存，下次接着下"
+            color = tk("warn")
+        elif fail_n:
             summary = f"打包完成：成功 {ok_n} · 失败 {fail_n}"
             color = tk("warn")
         elif pure_skip:
@@ -8550,22 +9417,27 @@ class _GalleryHitomiPage(_GalleryPixivPage):
             self._mark_already_downloaded(zip_name)
             return
         # 与抖音相同：不弹窗。同名 zip 先加序号打包，下完按大小判定真重复。
+        # 有未完成暂存时不改名，否则接着下会写进另一个目录。
         skip_existing = False
         self._dup_compare_zip = ""
-        try:
-            from utils.download_confirm import next_numbered_file
-            canonical = os.path.join(save_dir, zip_name)
-            if os.path.isfile(canonical):
-                new_zip = next_numbered_file(canonical)
-                title = os.path.splitext(os.path.basename(new_zip))[0]
-                self._dup_compare_zip = canonical
-                self._log(
-                    f"同名 zip 已存在 → 改存为 {os.path.basename(new_zip)}，"
-                    "完成后按大小判定是否真重复",
-                    "blue",
-                )
-        except Exception as e:
-            self._log(f"同名预检异常（已忽略）：{e}", "warn")
+        part_n = _hitomi_part_count(_hitomi_part_dir(save_dir, title))
+        if part_n > 0:
+            self._log(f"上次没下完，已有 {part_n} 张，接着打包", "ok")
+        else:
+            try:
+                from utils.download_confirm import next_numbered_file
+                canonical = os.path.join(save_dir, zip_name)
+                if os.path.isfile(canonical):
+                    new_zip = next_numbered_file(canonical)
+                    title = os.path.splitext(os.path.basename(new_zip))[0]
+                    self._dup_compare_zip = canonical
+                    self._log(
+                        f"同名 zip 已存在 → 改存为 {os.path.basename(new_zip)}，"
+                        "完成后按大小判定是否真重复",
+                        "blue",
+                    )
+            except Exception as e:
+                self._log(f"同名预检异常（已忽略）：{e}", "warn")
         self._cancel[0] = False
         self._dl_summary_set = False
         self.btn_sel_dl.setEnabled(False)
@@ -8586,6 +9458,7 @@ class _GalleryHitomiPage(_GalleryPixivPage):
             retries=retries,
             mode=mode,
         )
+        tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
         self._dl_worker.ok.connect(self._on_dl_ok)
         self._dl_worker.err.connect(self._on_dl_err)
@@ -8763,7 +9636,9 @@ class PageGallery(QWidget):
         except AttributeError:
             num_w = int(fm.width("3.0"))
         self.spin_delay.setFixedWidth(max(16, max(36, num_w + 8) - 20))
-        self.spin_delay.setToolTip("每张下载间隔（秒，0～3.0），0 为无间隔")
+        self.spin_delay.setToolTip(
+            "e-hentai 每张间隔（秒，0～3）。Pixiv 不等待。hitomi 至少 0.2 秒，并沿用这个数。"
+        )
         _style_delay_spin(self.spin_delay)
         self._set_delay_ms(_sec_to_ms(_DELAY_DEFAULT_SEC))
         corner_lay.addWidget(self.spin_delay)
@@ -8774,8 +9649,8 @@ class PageGallery(QWidget):
 
         # 各子页共享下载间隔
         self.page_eh._gallery_delay_fn = self._delay_ms
-        self.page_pixiv._gallery_delay_fn = self._delay_ms
-        self.page_hitomi._gallery_delay_fn = self._delay_ms
+        self.page_pixiv._gallery_delay_fn = lambda: 0
+        self.page_hitomi._gallery_delay_fn = self._hitomi_delay_ms
 
         # 子页解析/下载进度 → 统一侧栏线
         try:
@@ -8959,6 +9834,11 @@ class PageGallery(QWidget):
             return _sec_to_ms(_DELAY_DEFAULT_SEC)
         return _sec_to_ms(spin.value())
 
+    def _hitomi_delay_ms(self) -> int:
+        # 官网大约 1 秒一张。间隔旋钮是给 e-hentai 的，这里只保住 0.2 秒底限。
+        ms = self._delay_ms()
+        return 200 if ms < 200 else ms
+
     def _set_delay_ms(self, ms: int):
         spin = getattr(self, "spin_delay", None)
         if spin is None:
@@ -9006,6 +9886,14 @@ class PageGallery(QWidget):
 
     def export_settings(self) -> dict:
         d = self.page_eh.export_settings()
+        # 保存位置只认公共根下的 e-hentai.org，避免页内旧路径写回配置。
+        try:
+            from utils.app_paths import gallery_eh_public_save_path
+            fixed = gallery_eh_public_save_path()
+            if fixed:
+                d["save_path"] = fixed
+        except Exception:
+            log.exception("导出 e-hentai 公共保存目录失败")
         d["delay_ms"] = self._delay_ms()
         # 各子页保存路径：以 EH 为主；hitomi/pixiv 可独立
         try:
@@ -9019,6 +9907,15 @@ class PageGallery(QWidget):
         return d
 
     def apply_settings(self, d: dict):
+        if not isinstance(d, dict):
+            d = {}
+        try:
+            from utils.app_paths import gallery_eh_public_save_path
+            fixed = gallery_eh_public_save_path()
+            if fixed:
+                d["save_path"] = fixed
+        except Exception:
+            log.exception("解析 e-hentai 公共保存目录失败")
         self.page_eh.apply_settings(d)
         if "delay_ms" in d:
             try:

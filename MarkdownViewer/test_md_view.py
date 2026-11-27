@@ -586,67 +586,21 @@ class AutoScrollTest(unittest.TestCase):
         self.assertEqual(''.join(pieces), '第一句已经写完。第二句也写完了。后面还有一句。')
         self.assertEqual(cosy_speak.speak_pieces('   '), [])
 
-    def test_resolve_voice_uses_saved_prompt_or_demo(self):
-        import json
-        import os
+    def test_resolve_qwen_voices(self):
         import tempfile
-        import wave
+        from pathlib import Path
         import cosy_speak
-        root = tempfile.mkdtemp()
-        try:
-            missing = cosy_speak.resolve_voice(root)
-            self.assertFalse(missing['ok'])
-            model = os.path.join(root, 'model', 'Fun-CosyVoice3-0.5B')
-            os.makedirs(model)
-            with open(os.path.join(model, 'cosyvoice3.yaml'), 'w', encoding='utf-8') as f:
-                f.write('x: 1\n')
-            home = os.path.join(root, 'model', 'CosyVoice', 'cosyvoice', 'cli')
-            os.makedirs(home)
-            with open(os.path.join(home, 'cosyvoice.py'), 'w', encoding='utf-8') as f:
-                f.write('# marker\n')
-            asset = os.path.join(root, 'model', 'CosyVoice', 'asset')
-            os.makedirs(asset)
-            demo = os.path.join(asset, 'cross_lingual_prompt.wav')
-            _write_silence(demo, 0.2)
-            user_dir = os.path.join(root, 'userdata')
-            os.makedirs(user_dir)
-            with open(os.path.join(user_dir, 'user.txt'), 'w', encoding='utf-8') as f:
-                json.dump({'voice_clone': {'model_dir': model, 'speed': 1.2}}, f)
-            builtin = cosy_speak.resolve_voice(root)
-            self.assertTrue(builtin['ok'])
-            self.assertTrue(builtin['builtin_voice'])
-            self.assertEqual(builtin['prompt_wav'], demo)
-            self.assertEqual(builtin['prompt_text'], '')
-            own = os.path.join(root, 'mine.wav')
-            _write_silence(own, 0.2)
-            with open(os.path.join(user_dir, 'user.txt'), 'w', encoding='utf-8') as f:
-                json.dump({
-                    'voice_clone': {
-                        'model_dir': model,
-                        'prompt_wav': own,
-                        'prompt_text': '参考稿',
-                        'speed': 1.0,
-                    },
-                }, f)
-            saved = cosy_speak.resolve_voice(root)
-            self.assertFalse(saved['builtin_voice'])
-            self.assertEqual(saved['prompt_wav'], own)
-            self.assertEqual(saved['prompt_text'], '参考稿')
-            female = os.path.join(asset, 'zero_shot_prompt.wav')
-            _write_silence(female, 0.2)
-            male = cosy_speak.resolve_voice(root, '男')
-            self.assertTrue(male['builtin_voice'])
-            self.assertEqual(male['prompt_wav'], demo)
-            self.assertEqual(male['prompt_text'], '')
-            self.assertEqual(male['instruct'], '')
-            girl = cosy_speak.resolve_voice(root, '女')
-            self.assertTrue(girl['builtin_voice'])
-            self.assertEqual(girl['prompt_wav'], female)
-            self.assertEqual(girl['prompt_text'], '')
-            self.assertEqual(girl['instruct'], '')
-        finally:
-            import shutil
-            shutil.rmtree(root, ignore_errors=True)
+
+        with tempfile.TemporaryDirectory() as root:
+            self.assertFalse(cosy_speak.resolve_voice(root)["ok"])
+            model = Path(root) / "model" / cosy_speak.MODEL
+            for name in cosy_speak.MODEL_FILES:
+                (model / name).parent.mkdir(parents=True, exist_ok=True)
+                (model / name).touch()
+            self.assertTrue(cosy_speak.resolve_voice(root)["ok"])
+            self.assertEqual(cosy_speak.resolve_voice(root, "男")["voice"], "Dylan")
+            self.assertEqual(cosy_speak.resolve_voice(root, "女")["voice"], "Serena")
+            self.assertEqual(cosy_speak.tts_model_label(root), "Qwen3-TTS-12Hz-1.7B-CustomVoice")
 
     def test_voice_pick_is_exclusive(self):
         reader = _reader()
@@ -684,40 +638,29 @@ class AutoScrollTest(unittest.TestCase):
         reader.Reader._pick_voice(app, '女')
         self.assertFalse(app.restarted)
 
-    def test_wav_play_can_pause(self):
+    def test_pcm_play_can_pause(self):
         from unittest.mock import patch
+        import numpy as np
+        import sounddevice
         import cosy_speak
 
-        commands = []
-        state = 'stopped'
-
-        def send(command):
-            nonlocal state
-            action = command.split()[0]
-            commands.append(action)
-            if action in ('play', 'resume'):
-                state = 'playing'
-            elif action == 'pause':
-                state = 'paused'
-            elif action == 'close':
-                state = 'stopped'
-            return 0, state if action == 'status' else ''
-
-        with patch.object(cosy_speak, '_mci', side_effect=send):
-            play = cosy_speak._WavPlay()
-            play.start('sample.wav')
-            play.sync(True)
-            self.assertTrue(play.held)
-            self.assertEqual(state, 'paused')
-            self.assertFalse(play.finished())
-            play.sync(False)
-            self.assertFalse(play.held)
-            self.assertEqual(state, 'playing')
-            play.close()
-            self.assertFalse(play.open)
-        self.assertEqual(commands[:2], ['open', 'play'])
-        self.assertIn('pause', commands)
-        self.assertIn('resume', commands)
+        player = cosy_speak._AudioPlay()
+        with patch.object(sounddevice, "OutputStream") as output:
+            player.start(np.array([100, 200], dtype="<i2").tobytes(), 24000)
+            fill = output.call_args.kwargs["callback"]
+            block = np.zeros((1, 1), dtype=np.int16)
+            player.sync(True)
+            fill(block, 1, None, None)
+            self.assertEqual(player.progress(), 0)
+            self.assertEqual(block[0, 0], 0)
+            player.sync(False)
+            fill(block, 1, None, None)
+            self.assertEqual(block[0, 0], 100)
+            with self.assertRaises(sounddevice.CallbackStop):
+                fill(block, 1, None, None)
+            self.assertEqual(block[0, 0], 200)
+            player.close()
+            self.assertTrue(player.finished())
 
     def test_speakable_text_skips_empty(self):
         import tkinter as tk

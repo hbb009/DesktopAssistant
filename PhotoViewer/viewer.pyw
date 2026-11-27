@@ -190,6 +190,28 @@ def has_transparency(im):
     lo, hi = im.getchannel('A').getextrema()
     return lo < 255
 
+def fmt_file_size(n):
+    """底栏用的文件大小。跟速存预览同一套：B / KB / MB / GB。"""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return ""
+    if n < 0:
+        return ""
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.0f} KB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.2f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+def file_size_text(path):
+    try:
+        return fmt_file_size(os.path.getsize(path))
+    except OSError:
+        return ""
+
 def _hwnd(widget):
     widget.update_idletasks()
     wid = int(widget.winfo_id())
@@ -1183,10 +1205,15 @@ class Viewer:
         self.cv.delete('all')
         self._img_id = self.cv.create_image(w / 2 + self._ox, h / 2 + self._oy, image=self.tkimg)
         # 按实际模式显示：滚轮手动缩放后不再标「适应」。
-        self._set_status(
-            f'{self.idx+1}/{len(self.files)}  {im.width}×{im.height}  {int(round(s*100))}%',
-            fit=self.scale_mode == 'fit',
-        )
+        parts = [
+            f'{self.idx+1}/{len(self.files)}',
+            f'{im.width}×{im.height}',
+        ]
+        size_text = file_size_text(p)
+        if size_text:
+            parts.append(size_text)
+        parts.append(f'{int(round(s*100))}%')
+        self._set_status('  '.join(parts), fit=self.scale_mode == 'fit')
 
     def _has_transparency(self, path, im):
         flag = self._alpha.get(path)

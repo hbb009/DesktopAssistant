@@ -619,7 +619,7 @@ class PageOllamaChat(QWidget):
         self._build_work_page()
         from Agent.agent_chat_panel import AgentChatPanel
         self.agent_panel = AgentChatPanel(self)
-        self.tabs.addTab(self.agent_panel, "Agent")
+        self.tabs.insertTab(0, self.agent_panel, "Agent")
         self.tabs.setCurrentWidget(self.agent_panel)
         self._sync_tab_chrome()
 

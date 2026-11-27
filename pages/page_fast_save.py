@@ -622,6 +622,7 @@ class PageFastSave(QWidget):
     background_enabled_changed = pyqtSignal(bool)
     browser_image_triggered = pyqtSignal(str, str)
     browser_image_link = pyqtSignal(str, str, str)
+    browser_save_dialog = pyqtSignal(str, object, object)
     browser_image_hover = pyqtSignal(bool)
     # 速存操作（存图/存文本/建文件夹）成功时发射，请求主窗口切到「速存图文」页
     request_show = pyqtSignal()
@@ -1012,6 +1013,7 @@ class PageFastSave(QWidget):
         # ══════════ 信号与槽 ══════════
         self.browser_image_triggered.connect(self._on_hover_image_triggered)
         self.browser_image_link.connect(self._on_hover_image_link)
+        self.browser_save_dialog.connect(self._on_browser_save_dialog)
         self.browser_image_hover.connect(self._on_hover_image_status)
         self._hover_has_image = False
         self._background_captures = set()
@@ -1021,6 +1023,7 @@ class PageFastSave(QWidget):
         self._browser_image_save = BrowserImageSave(
             log, self.browser_image_link.emit, self.browser_image_hover.emit,
             on_trigger=self.browser_image_triggered.emit,
+            on_save_dialog=self.browser_save_dialog.emit,
         )
         self._background_download = BackgroundImageDownload(self, _SAVE_UA)
         self._background_download.saved.connect(self._on_browser_image_saved)
@@ -1930,6 +1933,7 @@ class PageFastSave(QWidget):
     def _on_browser_image_saved(self, path: str):
         if not self._closing:
             self._push_record(f"✅ 已保存图片：{os.path.basename(path)}", select=True, filepath=path)
+            show_cursor_toast("保存成功", accent="ok", stay=1800)
             if self.chk_background_image.isChecked():
                 self._update_browser_image_status()
 
@@ -1942,6 +1946,19 @@ class PageFastSave(QWidget):
         else:
             self._background_log.step(operation_id, "source", False, "后台下载模式已关闭。")
         self._refresh_background_operations(follow_latest=True)
+
+    def _on_browser_save_dialog(self, operation_id, browser, dialog):
+        if self._closing or operation_id not in self._background_captures:
+            return
+        self._background_captures.discard(operation_id)
+        self._record_background_step(operation_id, "source", True, "剪贴板无法完整备份，使用浏览器的图片另存为")
+        folder = self.save_path.text().strip()
+        if not folder:
+            self._on_background_download_failed("未设置速存图片目录。")
+            self._record_background_step(operation_id, "process", False, "未设置速存图片目录。")
+            return
+        self._background_download.submit_browser_save(browser, dialog, folder, operation_id)
+        self._update_browser_image_status()
 
     def _on_hover_image_link(self, operation_id: str, address: str, reason: str):
         if self._closing or operation_id not in self._background_captures:
@@ -1961,6 +1978,7 @@ class PageFastSave(QWidget):
             self._record_background_step(operation_id, "process", False, reason)
             self._log_problem(reason)
             return
+        show_cursor_toast("正在保存图片", accent="info", stay=750)
         self._background_download.submit(url, folder, operation_id)
         self._update_browser_image_status()
 
@@ -3080,6 +3098,11 @@ class PageFastSave(QWidget):
         dlg = QDialog(self)
         dlg.setWindowTitle("记录文件")
         dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        # 不能用 exec_()：复制链接会在这层嵌套事件循环里拉起预下载。
+        # 循环还在时关掉弹窗，下载能继续，但结束后主界面会失去响应。
+        # open() 只挡住背后的窗口，定时器和下载回调仍走主循环。
+        # 这个弹窗不是主窗口，关掉它不能把整个程序一起退出。
+        dlg.setAttribute(Qt.WA_QuitOnClose, False)
         dlg.resize(640, 360)
         dlg.setMinimumSize(480, 280)
         dlg.setStyleSheet(self.styleSheet())
@@ -3136,10 +3159,12 @@ class PageFastSave(QWidget):
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp, path)
+                return True
             except Exception as e:
                 log.exception("运行记录保存失败 path=%s", path)
                 from PyQt5.QtWidgets import QMessageBox
                 message_box_warn(dlg, "保存失败", str(e))
+                return False
 
         # 删除按钮：弹确认框
         btn_delete = _make_btn("删除", bg="#7f1d1d", fg="#fca5a5", bd="#991b1b", hover_bg="#991b1b")
@@ -3245,14 +3270,25 @@ class PageFastSave(QWidget):
                 f"继续记录_{name_no_ext}",
                 bg="#a16207", fg="#fef9c3", bd="#ca8a04", hover_bg="#ca8a04",
             )
-            btn_append.clicked.connect(lambda: (self._start_recording_to(filepath), dlg.accept()))
+            def _do_append():
+                self._start_recording_to(filepath)
+                dlg.accept()
+
+            dlg._do_append = _do_append
+            btn_append.clicked.connect(_do_append)
             btn_row.addWidget(btn_append)
 
         btn_batch = _make_btn(
             f"批处理_{name_no_ext}",
             bg="#1d4ed8", fg="#dbeafe", bd="#2563eb", hover_bg="#2563eb",
         )
-        btn_batch.clicked.connect(lambda: self._batch_from_record(filepath, dlg))
+        def _do_batch():
+            # 编辑区里改过的链接要先落盘，否则批处理仍读旧文件
+            if _do_save(filepath, preview.toPlainText()) is False:
+                return
+            self._batch_from_record(filepath, dlg)
+
+        btn_batch.clicked.connect(_do_batch)
         btn_row.addWidget(btn_batch)
 
         btn_save = _make_btn(
@@ -3277,25 +3313,24 @@ class PageFastSave(QWidget):
         except Exception:
             pass
 
-        # 事件过滤器：对话框隐藏时记下尺寸
+        # 只改内存里的宽高，再走主窗口原来的保存。
+        # 以前这里重新读盘并换成一份新字典，会把还没落盘的设置整份盖掉。
         class _SizeSaver(QObject):
             def eventFilter(self, obj, event):
-                if event.type() == QEvent.Hide:
+                if event.type() == QEvent.Hide and obj is dlg:
                     try:
-                        from utils.user_prefs import load_user_prefs, save_user_prefs
-                        prefs, _ = load_user_prefs()
-                        fs = prefs.get("fast_save")
-                        if not isinstance(fs, dict):
-                            fs = {}
-                            prefs["fast_save"] = fs
-                        fs["record_dialog_w"] = obj.width()
-                        fs["record_dialog_h"] = obj.height()
-                        save_user_prefs(prefs)
-                        # 同步到主窗口内存
                         w2 = dlg.parent()
-                        while w2:
-                            if hasattr(w2, "_user_prefs") and isinstance(getattr(w2, "_user_prefs", None), dict):
-                                w2._user_prefs = prefs
+                        while w2 is not None:
+                            prefs = getattr(w2, "_user_prefs", None)
+                            if isinstance(prefs, dict):
+                                fs = prefs.get("fast_save")
+                                if not isinstance(fs, dict):
+                                    fs = {}
+                                    prefs["fast_save"] = fs
+                                fs["record_dialog_w"] = obj.width()
+                                fs["record_dialog_h"] = obj.height()
+                                if hasattr(w2, "_schedule_save_user_prefs"):
+                                    w2._schedule_save_user_prefs()
                                 break
                             w2 = w2.parent()
                     except Exception:
@@ -3303,15 +3338,43 @@ class PageFastSave(QWidget):
                 return False
 
         _saver = _SizeSaver(dlg)
+        dlg._size_saver = _saver
         dlg.installEventFilter(_saver)
+
+        def _after_record_dlg(_code=0, _dlg=dlg):
+            if getattr(self, "_record_file_dlg", None) is _dlg:
+                self._record_file_dlg = None
+            self._refresh_record_cards()
+
+        dlg._after_record_dlg = _after_record_dlg
+        dlg._keep_callbacks = (
+            _do_save, _do_save_and_close, _delete_with_confirm, _do_merge_menu, _do_batch,
+        )
+        dlg.finished.connect(_after_record_dlg)
+
+        prev = getattr(self, "_record_file_dlg", None)
+        if prev is not None and prev is not dlg:
+            try:
+                prev.close()
+            except Exception:
+                pass
+        self._record_file_dlg = dlg
 
         # 应用保存的尺寸（show 之后 resize 才能真正生效）
         if _saved_w > 0:
-            QTimer.singleShot(10, lambda: dlg.resize(_saved_w, _saved_h))
+            def _apply_saved_size(_dlg=dlg, _w=_saved_w, _h=_saved_h):
+                try:
+                    if _dlg.isVisible():
+                        _dlg.resize(_w, _h)
+                except Exception:
+                    pass
 
-        dlg.exec_()
+            dlg._apply_saved_size = _apply_saved_size
+            QTimer.singleShot(10, _apply_saved_size)
 
-        self._refresh_record_cards()
+        dlg.open()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _batch_from_record(self, filepath: str, dlg=None):
         """从记录文件启动自动下载（混链统一走 PageVideo.start_batch_from_file）。"""
@@ -3320,14 +3383,23 @@ class PageFastSave(QWidget):
                 dlg.accept()
             except Exception:
                 pass
-        pv = None
         mw = None
         w = self
-        while w:
-            if hasattr(w, "page_douyin"):
-                pv = getattr(w, "page_douyin", None)
+        while w is not None:
+            if hasattr(w, "_ensure_page"):
                 mw = w
-            w = w.parent()
+                break
+            try:
+                w = w.parent()
+            except Exception:
+                break
+        pv = None
+        if mw is not None:
+            try:
+                mw._ensure_page("video")
+            except Exception:
+                log.exception("批处理创建视频页失败")
+            pv = getattr(mw, "page_douyin", None)
         if pv is None or not hasattr(pv, "start_batch_from_file"):
             from PyQt5.QtWidgets import QMessageBox
             message_box_info(self, "提示", "未找到自动下载引擎，请确认程序已完整启动")

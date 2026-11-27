@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 import threading
 
 from utils.logger import get_logger
@@ -449,16 +450,25 @@ def migrate_legacy_download_records() -> bool:
         return False
 
 
+@lru_cache(maxsize=2)
+def _read_record_blocks(path, signature):
+    return parse_blocks(_read_text(path))
+
+
 def read_sections_text(names) -> str:
     """读出这些段，拼回带 # 标题的文本。"""
     migrate_legacy_download_records()
     wanted = set(names or [])
     try:
-        text = _read_text(downloaded_path(), missing_ok=True)
+        path = downloaded_path()
+        st = os.stat(path)
+        all_blocks = _read_record_blocks(path, (st.st_ino, st.st_mtime_ns, st.st_size))
+    except FileNotFoundError:
+        return ""
     except (OSError, ValueError):
         log.exception("读取已下记录失败")
         return ""
-    blocks = [(name, body) for name, body in parse_blocks(text) if name in wanted]
+    blocks = [(name, body) for name, body in all_blocks if name in wanted]
     return render_blocks(blocks)
 
 

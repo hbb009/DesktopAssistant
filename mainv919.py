@@ -12,6 +12,10 @@ import ctypes
 # Windows 上 QApplication/Qt DLL 与 ctranslate2 同进程会 access violation。
 # 开发：python -m utils.whisper_job <meta.json>
 # 打包：mainv919.exe --whisper-job <meta.json>
+if "--qwen-voice-job" in sys.argv:
+    from utils.qwen_voice_job import main as _qwen_voice_main
+    raise SystemExit(_qwen_voice_main(sys.argv[sys.argv.index("--qwen-voice-job") + 1]))
+
 if "--whisper-job" in sys.argv:
     _wj_args = [a for a in sys.argv[1:] if a != "--whisper-job"]
     from utils.whisper_job import main as _whisper_job_main

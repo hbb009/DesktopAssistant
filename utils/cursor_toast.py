@@ -652,6 +652,29 @@ _BATCH_PLATFORM_LABELS = {
 }
 
 
+def tag_batch_worker(page, worker):
+    """把当前批处理世代号记在子线程上，结束信号仍报这一条，不会误伤下一条。"""
+    if worker is None:
+        return worker
+    try:
+        worker._batch_gen = getattr(page, "_batch_run_gen", None)
+    except Exception:
+        pass
+    return worker
+
+
+def batch_signal_gen(widget):
+    """结束信号优先用子线程记下的世代号，否则用页面上当前这一条的号。"""
+    sender = None
+    try:
+        sender = widget.sender()
+    except Exception:
+        sender = None
+    if sender is not None and getattr(sender, "_batch_gen", None) is not None:
+        return sender._batch_gen
+    return getattr(widget, "_batch_run_gen", None)
+
+
 def batch_platform_label(platform) -> str:
     """把引擎 key / 域名 / 展示名统一成气泡用的 ZZ。"""
     key = (platform or "").strip()

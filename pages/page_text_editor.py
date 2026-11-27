@@ -2030,7 +2030,7 @@ class PageTextEditor(QWidget):
             f"已加符号前缀「{shown}」（共 {n_apply} 行）",
         )
 
-    # ── 朗读（男 / 女，复用阅读器 CosyReader）────────────────────────
+    # ── 朗读（Windows 康康 / 慧慧）────────────────────────
     def _speak_source(self) -> str:
         """有选区读选区，否则从光标读到文末。"""
         span = self._selection_span()
