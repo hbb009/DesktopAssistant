@@ -1,10 +1,10 @@
 """已下记录总表：userdata/downloaded.txt。
 
 固定段序：
-  # e-hentai / # hitomi / # 即梦 / # LibTV / # XVideos
+  # e-hentai / # hitomi / # nhentai / # 即梦 / # LibTV / # XVideos
   / # Pornhub / # MissAV / # x.com / # 汽水音乐
 
-图集两段各记文件夹名或 zip 名。其它视频占六个平台段，汽水音乐占自己的段。
+图集三段各记文件夹名或 zip 名。其它视频占六个平台段，汽水音乐占自己的段。
 段内一行 ----- 只标记这一段里供人工核对的另存名。
 每一页只改自己的段，保存时锁住整份文件（downloaded.txt.lock）。
 
@@ -27,6 +27,7 @@ FILE_NAME = "downloaded.txt"
 SECTION_ORDER = (
     "e-hentai",
     "hitomi",
+    "nhentai",
     "即梦",
     "LibTV",
     "XVideos",
@@ -40,6 +41,7 @@ _SECTION_SET = set(SECTION_ORDER)
 GALLERY_SECTION = {
     "gallery_eh": "e-hentai",
     "gallery_hitomi": "hitomi",
+    "gallery_nhentai": "nhentai",
 }
 OTHER_SECTIONS = ("即梦", "LibTV", "XVideos", "Pornhub", "MissAV", "x.com")
 QISHUI_SECTION = "汽水音乐"
@@ -171,7 +173,7 @@ def render_blocks(blocks) -> str:
 # 其它视频的 ----- 在最后一个普通段末尾，另存名会再出现一次同名 # 标题；
 # 若把第二次出现的标题提前，那些另存名会被当成正式记录。
 _OWNERS = (
-    ("gallery", ("e-hentai", "hitomi")),
+    ("gallery", ("e-hentai", "hitomi", "nhentai")),
     ("other", OTHER_SECTIONS),
     ("qishui", (QISHUI_SECTION,)),
 )

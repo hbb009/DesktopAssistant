@@ -314,7 +314,6 @@ PUBLIC_SAVE_SUBDIRS = (
     ("screenshot", None, "ScreenshotImageSaver", "截图工具"),
     ("region_record", None, "RegionRecord", "区域录屏"),
     ("image_proc", None, "ImageProc", "图片处理"),
-    ("pixel_board", None, "PixelBoard", "像素画板"),
     ("voice_clone", None, "VoiceClone", "语音克隆"),
     ("video", "douyin", "douyin", "抖音"),
     ("video", "bilibili", "bilibili", "B站"),
@@ -323,6 +322,7 @@ PUBLIC_SAVE_SUBDIRS = (
     ("audio", "qishui", "Audio", "音频下载"),
     ("gallery", None, "e-hentai.org", "e-hentai"),
     ("gallery", "hitomi", "hitomi.la", "hitomi"),
+    ("gallery", "nhentai", "nhentai.net", "nhentai"),
     ("gallery_pixiv", None, "pixiv", "Pixiv"),
 )
 
@@ -1142,7 +1142,7 @@ def _convert_pre_download_json_to_txt(src: str, dst_txt: str) -> bool:
                         by[k] = [str(x) for x in v]
         plats = (
             "douyin", "qishui", "bilibili", "youtube", "jimeng",
-            "liblib", "xvideos", "pornhub", "missav", "xcom", "ehentai", "pixiv", "hitomi",
+            "liblib", "xvideos", "pornhub", "missav", "xcom", "ehentai", "pixiv", "hitomi", "nhentai",
         )
         for plat in plats:
             lines.append(f"# {plat}")

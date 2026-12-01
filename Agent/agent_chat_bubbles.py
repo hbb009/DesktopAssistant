@@ -1,4 +1,5 @@
 """Native selectable message bubbles; copying always uses the original text."""
+from html import escape
 from PyQt5.QtCore import Qt,QTimer,QSize,pyqtSlot
 from PyQt5.QtWidgets import (QApplication,QFrame,QLabel,QPushButton,QHBoxLayout,QVBoxLayout,
     QScrollArea,QWidget,QSizePolicy)
@@ -26,7 +27,8 @@ class MessageBubble(QFrame):
         self.message=dict(message)
         self.setObjectName('AgentMessageBubble')
         layout=QVBoxLayout(self); layout.setContentsMargins(15,11,15,14); layout.setSpacing(9)
-        header=QHBoxLayout(); self.author=QLabel('你' if message['role']=='user' else 'Agent')
+        header=QHBoxLayout(); self.author=QLabel('你' if message['role']=='user' else message.get('author','Agent'))
+        self.author.setTextFormat(Qt.PlainText)
         header.addWidget(self.author); header.addStretch(1)
         self.copy_button=QPushButton(); self.copy_button.setCursor(Qt.PointingHandCursor)
         self.copy_button.setAccessibleName('复制这条消息的全部内容')
@@ -37,6 +39,17 @@ class MessageBubble(QFrame):
         self.body.setWordWrap(True); self.body.setTextInteractionFlags(Qt.TextSelectableByMouse|Qt.TextSelectableByKeyboard)
         self.body.setSizePolicy(QSizePolicy.Preferred,QSizePolicy.Preferred)
         layout.addWidget(self.body)
+        sources=message.get('sources',[])
+        for index,source in enumerate(sources,1):
+            url=source.get('url','')
+            if not url.startswith(('http://','https://')): continue
+            link=QLabel()
+            link.setTextFormat(Qt.RichText)
+            link.setTextInteractionFlags(Qt.TextBrowserInteraction)
+            link.setOpenExternalLinks(True)
+            link.setWordWrap(True)
+            link.setText(f'<a href="{escape(url,quote=True)}">[{index}] {escape(source["title"])}</a>')
+            layout.addWidget(link)
         self.copy_buttons=[self.copy_button]
         if len(message['text'])>800:
             footer=QHBoxLayout(); footer.addStretch(1)
@@ -114,6 +127,15 @@ class BubbleTranscript(QScrollArea):
         self._pending_restore=rebuilt and not self._stick
         self.resize_bubbles(); self._fit_content(); self._apply_follow()
         self.scroll_timer.start(0)
+
+    def update_last_text(self,text):
+        bubble=self.bubbles[-1]
+        self.messages[-1]['text']=text
+        bubble.message['text']=text
+        bubble.body.setText(text)
+        self.resize_bubbles()
+        self._fit_content()
+        self._apply_follow()
 
     def _fit_content(self):
         """Size the transcript to wrapped bubble height before the scroll range settles."""

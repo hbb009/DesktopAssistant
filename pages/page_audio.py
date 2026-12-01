@@ -1,20 +1,20 @@
 # pages/page_audio.py
-# 音频下载：版式对齐视频下载的抖音页，目前只有「汽水音乐」一页。
-# 预下载角标、链接下简易进度线、音频媒体卡都走抖音页同一套控件。
+# 音频下载：汽水音乐直接铺在这一页，不再套「汽水音乐」子页签。
+# 有下载任务时，外层「音频下载」页签改成任务名；没有任务时保持原名。
+# 链接下简易进度线、音频媒体卡仍走汽水页。
 
 from __future__ import annotations
 
 import os
 
-from PyQt5.QtCore import Qt, QTimer, QSize, QRectF, pyqtSignal
-from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor, QPen, QBrush, QPainterPath
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QTabBar, QLabel,
-    QDialog, QFileDialog, QPushButton, QSizePolicy, QTextEdit,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QFileDialog, QPushButton, QSizePolicy,
 )
 
 from styles.style_all import (
-    theme, fmt, tk, TAB_QSS, VIDEO_TAB_QSS, apply_transparent_surface,
+    theme, tk, apply_transparent_surface,
     apply_mini_button, message_box_info, message_box_warn,
     CARD_LEFT_GAP, CARD_RIGHT_GAP, MEDIUM_BUTTON_H,
 )
@@ -47,13 +47,13 @@ from utils.qishui_records import (
     scan_dir,
 )
 from utils.gallery_records import records_path as _gallery_records_path
-from utils.records_dialog_ui import RecordsTotalBar
+from pages.record_list_dialog import RecordListDialog, classify_downloaded
 
 log = get_logger(__name__)
 
 
 def open_qishui_page(widget, text: str, auto_start: bool = True) -> bool:
-    """从其它页把汽水链接交到「音频下载」。会切到该侧栏页。"""
+    """从其它页把汽水链接交到下载助手的「音频下载」分页。"""
     win = widget.window() if widget is not None else None
     if win is None:
         return False
@@ -66,11 +66,9 @@ def open_qishui_page(widget, text: str, auto_start: bool = True) -> bool:
             page = None
     if page is None or not hasattr(page, "handoff"):
         return False
-    btn = getattr(win, "btn_audio", None)
     try:
-        idx = win.stack.indexOf(page)
-        if idx >= 0 and btn is not None and hasattr(win, "_switch"):
-            win._switch(idx, btn)
+        from pages.page_download import open_download_section
+        open_download_section(widget, "audio", auto=False)
     except Exception:
         log.exception("切换到音频下载失败")
     page.handoff(text, auto_start=auto_start)
@@ -85,56 +83,11 @@ def _apply_tab_page_bg(widget, object_name: str):
     widget.setStyleSheet(f"#{object_name}{{background:{bg};border:none;}}")
 
 
-def _paint_qishui_icon(size: int = 22, selected: bool = True, dark: bool = True) -> QIcon:
-    """汽水页签：青绿圆角底 + 单音符。未选中时降饱和。"""
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    s = float(size)
-    m = s * 0.06
-    if selected:
-        base = QColor("#0f766e") if dark else QColor("#14b8a6")
-        rim = QColor("#5eead4")
-        rim.setAlpha(220)
-        fg = QColor("#ecfdf5")
-    else:
-        base = QColor("#3a3f4a") if dark else QColor("#c5ccd6")
-        base.setAlpha(120 if dark else 140)
-        rim = QColor("#6b7280")
-        rim.setAlpha(90)
-        fg = QColor("#9ca3af")
-        fg.setAlpha(180)
-    p.setPen(QPen(rim, max(1.0, s * 0.06)))
-    p.setBrush(QBrush(base))
-    p.drawRoundedRect(QRectF(m, m, s - 2 * m, s - 2 * m), s * 0.22, s * 0.22)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QBrush(fg))
-    p.drawEllipse(QRectF(s * 0.28, s * 0.56, s * 0.22, s * 0.16))
-    p.drawRoundedRect(QRectF(s * 0.46, s * 0.28, s * 0.07, s * 0.36), 1.0, 1.0)
-    flag = QPainterPath()
-    flag.moveTo(s * 0.53, s * 0.30)
-    flag.cubicTo(s * 0.74, s * 0.32, s * 0.72, s * 0.50, s * 0.53, s * 0.46)
-    flag.closeSubpath()
-    p.drawPath(flag)
-    p.end()
-    return QIcon(pm)
-
-
 _RECORD_SKIP_YELLOW = "#eab308"
 _RECORD_SKIP_TIP = (
     "开：按视频、音频查已下记录，命中的那一项跳过\n"
     "关：不查记录，照常下载；磁盘上的同名文件仍会自动改名"
 )
-_RECORD_PLACEHOLDER = (
-    "# 汽水音乐\n"
-    "[视频]\n"
-    "[桌面助手][作者]标题_视频（汽水）.mp4\n"
-    "[音频]\n"
-    "[桌面助手][作者]标题_音频（汽水）.mp3\n"
-)
-
-
 class PageQishui(PageDouyin):
     """汽水音乐：界面与抖音页相同，只接受汽水链接。
 
@@ -576,37 +529,18 @@ class PageQishui(PageDouyin):
 
 def _open_qishui_records_dialog(page):
     """已下记录弹窗。正文是 # 汽水音乐，下面按视频 / 音频分开。"""
-    dlg = QDialog(page)
-    dlg.setWindowTitle("已下记录")
-    try:
-        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-    except Exception:
-        pass
-    dlg.resize(780, 440)
-    dlg.setMinimumSize(620, 320)
-    try:
-        if page is not None and page.styleSheet():
-            dlg.setStyleSheet(page.styleSheet())
-    except Exception:
-        pass
-
-    v = QVBoxLayout(dlg)
-    v.setContentsMargins(12, 12, 12, 12)
-    v.setSpacing(10)
-
-    preview = QTextEdit()
-    preview.setAcceptRichText(False)
-    preview.setPlaceholderText(_RECORD_PLACEHOLDER)
-    preview.setStyleSheet(
-        f"QTextEdit{{background:{tk('input_bg')};color:{tk('text')};"
-        f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
+    dlg = RecordListDialog(
+        page,
+        "记录文件 · 汽水音乐",
+        _gallery_records_path("qishui"),
+        default_size=(820, 740),
+        minimum_size=(660, 420),
+        size_key="qishui",
+        classify=classify_downloaded,
     )
+    preview = dlg
+    lbl_total = dlg
     preview.setPlainText(format_entries(load_entries()))
-    v.addWidget(preview, 1)
-
-    _rec_file = _gallery_records_path("qishui")
-    lbl_total = RecordsTotalBar(_rec_file, dlg)
-    v.addWidget(lbl_total)
 
     def _editor_entries():
         return parse_entries(preview.toPlainText())
@@ -641,26 +575,8 @@ def _open_qishui_records_dialog(page):
             preview.blockSignals(False)
         _set_total_text()
 
-    def _make_btn(text, bg=None, fg=None, bd=None, hover_bg=None):
-        b = QPushButton(text)
-        b.setFixedHeight(34)
-        b.setCursor(Qt.PointingHandCursor)
-        if bg:
-            qss = (
-                f"QPushButton{{background:{bg};color:{fg or '#ffffff'};"
-                f"border:1px solid {bd or bg};border-radius:6px;font-size:13px;}}"
-            )
-            if hover_bg:
-                qss += f"QPushButton:hover{{background:{hover_bg};}}"
-        else:
-            qss = (
-                f"QPushButton{{background:{tk('input_bg')};color:{tk('text')};"
-                f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
-            )
-            if hover_bg:
-                qss += f"QPushButton:hover{{background:{hover_bg};}}"
-        b.setStyleSheet(qss)
-        return b
+    def _make_btn(text, role="plain"):
+        return dlg.make_button(text, role)
 
     def _write_editor():
         rows = _editor_entries()
@@ -737,14 +653,7 @@ def _open_qishui_records_dialog(page):
             _tell(f"导入出错：{e}", warn=True)
 
     def _scroll_to_sep():
-        text = preview.toPlainText()
-        idx = text.find("-----")
-        if idx < 0:
-            return
-        cur = preview.textCursor()
-        cur.setPosition(idx)
-        preview.setTextCursor(cur)
-        preview.ensureCursorVisible()
+        preview.reveal("-----")
 
     def _do_organize():
         rows = _editor_entries()
@@ -767,97 +676,58 @@ def _open_qishui_records_dialog(page):
         if _write_editor():
             dlg.accept()
 
-    btn_row = QHBoxLayout()
-    btn_row.setSpacing(8)
-    btn_add = _make_btn(
-        "添加已经下目录",
-        bg="#1d4ed8", fg="#dbeafe", bd="#2563eb", hover_bg="#2563eb",
-    )
+    btn_add = _make_btn("添加已经下目录", "action")
     btn_add.setToolTip(
         "扫描文件夹里的视频和音频。带「_视频（汽水） / _音频（汽水）」的按这个标记归类"
     )
     btn_add.clicked.connect(_do_add_dir)
-    btn_row.addWidget(btn_add)
+    dlg.add_left(btn_add)
 
-    btn_add_file = _make_btn(
-        "添加记录文件",
-        bg="#1d4ed8", fg="#dbeafe", bd="#2563eb", hover_bg="#2563eb",
-    )
+    btn_add_file = _make_btn("添加记录文件", "action")
     btn_add_file.setToolTip("从其它 .txt 合并记录。可按 # 汽水音乐 分段，也可以一行一个文件名")
     btn_add_file.clicked.connect(_do_add_file)
-    btn_row.addWidget(btn_add_file)
+    dlg.add_left(btn_add_file)
 
-    btn_org = _make_btn(
-        "整理记录",
-        bg="#a16207", fg="#fef9c3", bd="#ca8a04", hover_bg="#ca8a04",
-    )
+    btn_org = _make_btn("整理记录", "warn")
     btn_org.setToolTip("按视频 / 音频重新分组，并把 _2、(2) 另存名挪到分隔线下面（不删除）")
     btn_org.clicked.connect(_do_organize)
-    btn_row.addWidget(btn_org)
+    dlg.add_left(btn_org)
 
-    btn_row.addStretch(1)
-
-    btn_save = _make_btn(
-        "保存并关闭",
-        bg="#14532d", fg="#bbf7d0", bd="#166534", hover_bg="#166534",
-    )
+    btn_save = _make_btn("保存并关闭", "primary")
     btn_save.clicked.connect(_do_save_close)
-    btn_row.addWidget(btn_save)
+    dlg.add_right(btn_save)
 
     btn_close = _make_btn("关闭")
     btn_close.clicked.connect(dlg.reject)
-    btn_row.addWidget(btn_close)
-    v.addLayout(btn_row)
+    dlg.add_right(btn_close)
 
     dlg.exec_()
 
 
 class PageAudio(QWidget):
-    """音频下载：单页签「汽水音乐」。"""
+    """音频下载：直接放汽水音乐，不再套一层页签。"""
 
     nav_progress = pyqtSignal(bool, int, str)
 
     def __init__(self):
         super().__init__()
         apply_transparent_surface(self, "PageAudio")
-        self.setStyleSheet(
-            fmt(TAB_QSS + VIDEO_TAB_QSS)
-            + "\n#PageAudio{background:transparent;border:none;}"
-        )
+        self.setStyleSheet("#PageAudio{background:transparent;border:none;}")
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
-
-        self.tabs = QTabWidget()
-        self.tabs.setObjectName("VideoTabWidget")
-        self.tabs.setIconSize(QSize(20, 20))
-        try:
-            from ui_main import install_tight_pre_dl_tab_bar
-            install_tight_pre_dl_tab_bar(self.tabs)
-        except Exception:
-            log.exception("音频页签条安装失败")
-        root.addWidget(self.tabs, 1)
+        root.setSpacing(0)
 
         self.page_qishui = PageQishui()
         _apply_tab_page_bg(self.page_qishui, "TabQishui")
-        self._pre_dl_tab_specs = (("qishui", "汽水音乐"),)
+        root.addWidget(self.page_qishui, 1)
         self._pre_dl_counts = {"qishui": 0}
-        self.tabs.addTab(self.page_qishui, "汽水音乐")
-        self._pre_dl_badge_host = self._install_pre_dl_tab_badges()
-        self._refresh_tab()
-        self.tabs.currentChanged.connect(lambda _i: self._refresh_tab())
-        self._install_record_skip_slot()
+        self._batch_counts = {"qishui": 0}
+        self._shown_task_title = None
         try:
             self.page_qishui.nav_progress.connect(self._on_child_nav_progress)
         except Exception:
             log.exception("连接汽水进度线失败")
         theme.changed.connect(self.refresh_theme)
-
-    def _install_pre_dl_tab_badges(self):
-        from ui_main import TabPreDlBadgeHost
-        return TabPreDlBadgeHost(
-            self.tabs, getattr(self, "_pre_dl_tab_specs", ()), parent=self
-        )
 
     def set_pre_dl_counts(self, counts: dict):
         counts = counts or {}
@@ -866,9 +736,6 @@ class PageAudio(QWidget):
         except (TypeError, ValueError):
             n = 0
         self._pre_dl_counts["qishui"] = n
-        host = getattr(self, "_pre_dl_badge_host", None)
-        if host is not None:
-            host.set_counts(self._pre_dl_counts)
 
     def set_batch_counts(self, counts: dict):
         counts = counts or {}
@@ -876,84 +743,68 @@ class PageAudio(QWidget):
             n = max(0, int(counts.get("qishui", 0) or 0))
         except (TypeError, ValueError):
             n = 0
-        host = getattr(self, "_pre_dl_badge_host", None)
-        if host is not None and hasattr(host, "set_batch_counts"):
-            host.set_batch_counts({"qishui": n})
+        self._batch_counts["qishui"] = n
+
+    def _download_host(self):
+        w = self.parent()
+        seen = set()
+        while w is not None and id(w) not in seen:
+            seen.add(id(w))
+            if callable(getattr(w, "set_section_title", None)) and hasattr(w, "page_audio"):
+                return w
+            w = w.parent()
+        win = self.window()
+        host = getattr(win, "page_download", None) if win is not None else None
+        if host is not None and callable(getattr(host, "set_section_title", None)):
+            return host
+        return None
+
+    def _current_task_name(self) -> str:
+        page = getattr(self, "page_qishui", None)
+        fn = getattr(page, "_project_dir_name", None)
+        if not callable(fn):
+            return ""
+        try:
+            return (fn() or "").strip()
+        except Exception:
+            log.exception("读取汽水任务名失败")
+            return ""
+
+    def _sync_section_title(self, active: bool, pct: int):
+        """下载进行中且已有作品名时，外层页签改成任务名；解析中或空闲保持「音频下载」。"""
+        title = ""
+        if active and int(pct) >= 0:
+            title = self._current_task_name()
+        if title == self._shown_task_title:
+            return
+        host = self._download_host()
+        if host is None:
+            return
+        try:
+            host.set_section_title("audio", title)
+        except Exception:
+            log.exception("更新音频分页标题失败")
+            return
+        self._shown_task_title = title
 
     def _on_child_nav_progress(self, active: bool, pct: int, color: str):
         try:
-            self.nav_progress.emit(bool(active), int(pct if pct is not None else 0), color or "")
+            shown = int(pct if pct is not None else 0)
+        except (TypeError, ValueError):
+            shown = 0
+        try:
+            self.nav_progress.emit(bool(active), shown, color or "")
         except Exception:
             log.exception("音频侧栏进度信号发送失败")
-
-    def _refresh_tab(self):
-        dark = bool(theme.is_dark)
-        idx = self.tabs.currentIndex()
-        self.tabs.setTabIcon(0, _paint_qishui_icon(22, selected=(idx == 0), dark=dark))
-        self.tabs.setProperty("firstSelected", "true")
-        st = self.tabs.style()
-        if st is not None:
-            st.unpolish(self.tabs)
-            st.polish(self.tabs)
-        self.tabs.update()
-        host = getattr(self, "_pre_dl_badge_host", None)
-        if host is not None:
-            host.reposition()
-        bar = self.tabs.tabBar()
-        if bar is not None:
-            place = getattr(bar, "_place_left_buttons", None)
-            if callable(place):
-                place()
-
-    def _install_record_skip_slot(self):
-        """汽水音乐页签左侧放正方形「防」，和页底防重开关是同一个状态。"""
-        from ui_main import SidePreDlSlot
-
-        page = getattr(self, "page_qishui", None)
-        bar = self.tabs.tabBar() if self.tabs is not None else None
-        if page is None or bar is None:
-            return
-        index = self.tabs.indexOf(page)
-        if index < 0:
-            return
-        try:
-            sw = SidePreDlSlot(parent=bar, glyph="防", on_color=_RECORD_SKIP_YELLOW)
-            on = True
-            if hasattr(page, "_record_skip_enabled"):
-                on = bool(page._record_skip_enabled())
-            sw.setChecked(on)
-            sw.setToolTip(_RECORD_SKIP_TIP)
-            sw.clicked.connect(lambda _=False, src=sw: page._on_record_skip_toggled(src))
-            page.sw_record_skip = sw
-            bar.setTabButton(index, QTabBar.LeftSide, sw)
-            sw.bind_owner_tab(bar, index)
-        except Exception:
-            log.exception("安装汽水页签防重开关失败")
-            page.sw_record_skip = None
-            return
-        refresh = getattr(bar, "_refresh_tab_layout", None)
-        if callable(refresh):
-            QTimer.singleShot(0, refresh)
-        else:
-            place = getattr(bar, "_place_left_buttons", None)
-            if callable(place):
-                QTimer.singleShot(0, place)
+        self._sync_section_title(bool(active), shown)
 
     def refresh_theme(self, *_):
-        self.setStyleSheet(
-            fmt(TAB_QSS + VIDEO_TAB_QSS)
-            + "\n#PageAudio{background:transparent;border:none;}"
-        )
+        self.setStyleSheet("#PageAudio{background:transparent;border:none;}")
         if hasattr(self.page_qishui, "refresh_theme"):
             self.page_qishui.refresh_theme()
         _apply_tab_page_bg(self.page_qishui, "TabQishui")
-        self._refresh_tab()
-        host = getattr(self, "_pre_dl_badge_host", None)
-        if host is not None:
-            host.refresh_theme()
 
     def handoff(self, link_text: str, auto_start: bool = True):
-        self.tabs.setCurrentWidget(self.page_qishui)
         text = (link_text or "").strip()
         if text:
             self.page_qishui.url_edit.setText(text)

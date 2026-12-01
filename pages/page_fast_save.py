@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from PyQt5.QtCore import (
     Qt, QStandardPaths, QTimer, pyqtSignal, QRectF,
     QAbstractNativeEventFilter, QCoreApplication, QSize,
-    QObject, QEvent, QSignalBlocker, QUrl,
+    QSignalBlocker, QUrl,
 )
 from PyQt5.QtGui import (
     QKeySequence, QIcon, QPixmap, QPainter, QColor, QPen, QBrush, QPainterPath, QFont, QDesktopServices,
@@ -47,6 +47,7 @@ from styles.style_all import (
 )
 from utils.flow_layout import FlowLayout
 from utils.logger import get_logger
+from pages.record_list_dialog import RecordListDialog, classify_fast_card
 from utils.cursor_toast import (
     show_cursor_toast, start_record_bubble, stop_record_bubble,
     update_record_bubble_count,
@@ -469,7 +470,7 @@ def _safe_filename_part(text: str) -> str:
 
 
 _FAST_TXT_APP = "桌面助手"
-_FAST_TXT_VER = "v9.19"
+_FAST_TXT_VER = "v9.20"
 
 
 def _hanzi_count(text: str) -> int:
@@ -589,7 +590,7 @@ def _read_fast_clip_text() -> str:
 
 
 def _fast_txt_stem(content: str) -> str:
-    """未选中文件时的名字：桌面助手 v9.19 前10个汉字。"""
+    """未选中文件时的名字：桌面助手 v9.20 前10个汉字。"""
     parts = (
         _FAST_TXT_APP,
         _FAST_TXT_VER,
@@ -796,7 +797,7 @@ class PageFastSave(QWidget):
         txt_box.addWidget(self.chk_manual, 0, Qt.AlignLeft)
 
         # ── 原速存文本 ──
-        lbl_hint = QLabel("选中文件则创建同名文本；未选中时文件名为「桌面助手 v9.19 内容前10个汉字」")
+        lbl_hint = QLabel("选中文件则创建同名文本；未选中时文件名为「桌面助手 v9.20 内容前10个汉字」")
         lbl_hint.setWordWrap(True)
         lbl_hint.setStyleSheet("background: transparent;")
         self._typo(lbl_hint, "muted")
@@ -2908,7 +2909,7 @@ class PageFastSave(QWidget):
             # 图集：本地批处理 或 序列补全
             pg = getattr(mw, "page_gallery", None)
             if pg is not None:
-                for attr in ("page_eh", "page_pixiv", "page_hitomi"):
+                for attr in ("page_eh", "page_pixiv", "page_hitomi", "page_nhentai"):
                     sub = getattr(pg, attr, None)
                     if sub is None:
                         continue
@@ -3086,7 +3087,7 @@ class PageFastSave(QWidget):
 
         return len(move_lines)
 
-    def _record_card_clicked(self, filepath: str):
+    def _record_card_clicked(self, filepath: str, title: str = ""):
         """点击记录卡片弹出弹窗：预览内容 + 继续记录 / 批处理 / 删除。"""
         if getattr(self, "_record_cards_frozen", False):
             return
@@ -3094,58 +3095,39 @@ class PageFastSave(QWidget):
             return
         fname = os.path.basename(filepath)
         name_no_ext = re.sub(r'\.txt$', '', fname)
-        from PyQt5.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QTextEdit, QMenu, QMessageBox
-        dlg = QDialog(self)
-        dlg.setWindowTitle("记录文件")
-        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        from PyQt5.QtWidgets import QMenu, QMessageBox
         # 不能用 exec_()：复制链接会在这层嵌套事件循环里拉起预下载。
-        # 循环还在时关掉弹窗，下载能继续，但结束后主界面会失去响应。
-        # open() 只挡住背后的窗口，定时器和下载回调仍走主循环。
-        # 这个弹窗不是主窗口，关掉它不能把整个程序一起退出。
-        dlg.setAttribute(Qt.WA_QuitOnClose, False)
-        dlg.resize(640, 360)
-        dlg.setMinimumSize(480, 280)
-        dlg.setStyleSheet(self.styleSheet())
-        v = QVBoxLayout(dlg)
-        v.setContentsMargins(12, 12, 12, 12)
-        v.setSpacing(10)
-
-        preview = QTextEdit()
-        preview.setStyleSheet(
-            f"QTextEdit{{background:{tk('input_bg')};color:{tk('text')};"
-            f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
+        # open() 不套事件循环，定时器和下载回调仍走主循环。
+        dlg = RecordListDialog(
+            self,
+            (title or "").strip() or "记录文件",
+            filepath,
+            default_size=(680, 660),
+            minimum_size=(520, 420),
+            size_key="fast_card",
+            classify=classify_fast_card,
         )
+        preview = dlg
+        read_ok = True
         try:
             with open(filepath, "r", encoding="utf-8") as f:
                 content = f.read()
-            preview.setPlainText(content)
         except Exception:
-            preview.setPlainText("（无法读取文件内容）")
-        v.addWidget(preview, 1)
+            read_ok = False
+            content = ""
+        preview.setPlainText(content)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
+        def _sync_count(*_args):
+            dlg.set_count_text(f"共 {dlg.count_records()} 条")
 
-        def _make_btn(text, bg=None, fg=None, bd=None, hover_bg=None):
-            b = QPushButton(text)
-            b.setFixedHeight(34)
-            b.setCursor(Qt.PointingHandCursor)
-            if bg:
-                qss = (
-                    f"QPushButton{{background:{bg};color:{fg or '#ffffff'};"
-                    f"border:1px solid {bd or bg};border-radius:6px;font-size:13px;}}"
-                )
-                if hover_bg:
-                    qss += f"QPushButton:hover{{background:{hover_bg};}}"
-            else:
-                qss = (
-                    f"QPushButton{{background:{tk('input_bg')};color:{tk('text')};"
-                    f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
-                )
-                if hover_bg:
-                    qss += f"QPushButton:hover{{background:{hover_bg};}}"
-            b.setStyleSheet(qss)
-            return b
+        dlg.textChanged.connect(_sync_count)
+        if read_ok:
+            _sync_count()
+        else:
+            dlg.set_count_text("无法读取这个文件")
+
+        def _make_btn(text, role="plain"):
+            return dlg.make_button(text, role)
 
         def _do_save_and_close():
             _do_save(filepath, preview.toPlainText())
@@ -3167,7 +3149,7 @@ class PageFastSave(QWidget):
                 return False
 
         # 删除按钮：弹确认框
-        btn_delete = _make_btn("删除", bg="#7f1d1d", fg="#fca5a5", bd="#991b1b", hover_bg="#991b1b")
+        btn_delete = _make_btn("删除", "danger")
 
         def _delete_with_confirm():
             from PyQt5.QtWidgets import QMessageBox
@@ -3179,7 +3161,7 @@ class PageFastSave(QWidget):
                 self._delete_record_file(filepath, dlg)
 
         btn_delete.clicked.connect(_delete_with_confirm)
-        btn_row.addWidget(btn_delete)
+        dlg.add_left(btn_delete)
 
         btn_merge = _make_btn("并入")
         btn_merge.setToolTip("把其它记录文件中的记录移动到本文件末尾")
@@ -3260,28 +3242,20 @@ class PageFastSave(QWidget):
             self.list_widget.scrollToBottom()
 
         btn_merge.clicked.connect(_do_merge_menu)
-        btn_row.addWidget(btn_merge)
-
-        btn_row.addStretch(1)
+        dlg.add_left(btn_merge)
 
         # 右下三键配色顺序：黄 → 蓝 → 绿
         if not self._recording:
-            btn_append = _make_btn(
-                f"继续记录_{name_no_ext}",
-                bg="#a16207", fg="#fef9c3", bd="#ca8a04", hover_bg="#ca8a04",
-            )
+            btn_append = _make_btn(f"继续记录_{name_no_ext}", "warn")
             def _do_append():
                 self._start_recording_to(filepath)
                 dlg.accept()
 
             dlg._do_append = _do_append
             btn_append.clicked.connect(_do_append)
-            btn_row.addWidget(btn_append)
+            dlg.add_right(btn_append)
 
-        btn_batch = _make_btn(
-            f"批处理_{name_no_ext}",
-            bg="#1d4ed8", fg="#dbeafe", bd="#2563eb", hover_bg="#2563eb",
-        )
+        btn_batch = _make_btn(f"批处理_{name_no_ext}", "action")
         def _do_batch():
             # 编辑区里改过的链接要先落盘，否则批处理仍读旧文件
             if _do_save(filepath, preview.toPlainText()) is False:
@@ -3289,57 +3263,15 @@ class PageFastSave(QWidget):
             self._batch_from_record(filepath, dlg)
 
         btn_batch.clicked.connect(_do_batch)
-        btn_row.addWidget(btn_batch)
+        dlg.add_right(btn_batch)
+        if not read_ok:
+            btn_batch.setEnabled(False)
 
-        btn_save = _make_btn(
-            "保存并关闭",
-            bg="#14532d", fg="#bbf7d0", bd="#166534", hover_bg="#166534",
-        )
+        btn_save = _make_btn("保存并关闭", "primary")
         btn_save.clicked.connect(_do_save_and_close)
-        btn_row.addWidget(btn_save)
-
-        v.addLayout(btn_row)
-
-        # 恢复上次关闭时的窗口尺寸
-        _saved_w, _saved_h = 0, 0
-        try:
-            from utils.user_prefs import load_user_prefs
-            prefs, _ = load_user_prefs()
-            fs = (prefs.get("fast_save") or {})
-            dw = fs.get("record_dialog_w")
-            dh = fs.get("record_dialog_h")
-            if isinstance(dw, int) and isinstance(dh, int) and dw > 0 and dh > 0:
-                _saved_w, _saved_h = dw, dh
-        except Exception:
-            pass
-
-        # 只改内存里的宽高，再走主窗口原来的保存。
-        # 以前这里重新读盘并换成一份新字典，会把还没落盘的设置整份盖掉。
-        class _SizeSaver(QObject):
-            def eventFilter(self, obj, event):
-                if event.type() == QEvent.Hide and obj is dlg:
-                    try:
-                        w2 = dlg.parent()
-                        while w2 is not None:
-                            prefs = getattr(w2, "_user_prefs", None)
-                            if isinstance(prefs, dict):
-                                fs = prefs.get("fast_save")
-                                if not isinstance(fs, dict):
-                                    fs = {}
-                                    prefs["fast_save"] = fs
-                                fs["record_dialog_w"] = obj.width()
-                                fs["record_dialog_h"] = obj.height()
-                                if hasattr(w2, "_schedule_save_user_prefs"):
-                                    w2._schedule_save_user_prefs()
-                                break
-                            w2 = w2.parent()
-                    except Exception:
-                        pass
-                return False
-
-        _saver = _SizeSaver(dlg)
-        dlg._size_saver = _saver
-        dlg.installEventFilter(_saver)
+        dlg.add_right(btn_save)
+        if not read_ok:
+            btn_save.setEnabled(False)
 
         def _after_record_dlg(_code=0, _dlg=dlg):
             if getattr(self, "_record_file_dlg", None) is _dlg:
@@ -3359,18 +3291,6 @@ class PageFastSave(QWidget):
             except Exception:
                 pass
         self._record_file_dlg = dlg
-
-        # 应用保存的尺寸（show 之后 resize 才能真正生效）
-        if _saved_w > 0:
-            def _apply_saved_size(_dlg=dlg, _w=_saved_w, _h=_saved_h):
-                try:
-                    if _dlg.isVisible():
-                        _dlg.resize(_w, _h)
-                except Exception:
-                    pass
-
-            dlg._apply_saved_size = _apply_saved_size
-            QTimer.singleShot(10, _apply_saved_size)
 
         dlg.open()
         dlg.raise_()
@@ -3404,17 +3324,12 @@ class PageFastSave(QWidget):
             from PyQt5.QtWidgets import QMessageBox
             message_box_info(self, "提示", "未找到自动下载引擎，请确认程序已完整启动")
             return
-        # 先切到视频页，便于日志可见；混链后续会再切到图集等
-        if mw and hasattr(mw, "stack") and hasattr(mw, "btn_douyin"):
-            try:
-                idx = mw.stack.indexOf(pv)
-                if idx >= 0:
-                    if hasattr(mw, "_auto_switch"):
-                        mw._auto_switch(idx, mw.btn_douyin)
-                    else:
-                        mw._switch(idx, mw.btn_douyin)
-            except Exception:
-                pass
+        # 先切到下载助手的视频分页，便于日志可见；混链后续会再切到图集等
+        try:
+            from pages.page_download import open_download_section
+            open_download_section(self, "video", auto=True)
+        except Exception:
+            log.exception("批处理切换到视频下载失败")
         if not pv.start_batch_from_file(filepath):
             try:
                 self.list_widget.addItem("⚠ 自动下载未能启动（文件空/不存在/已有任务在跑）")
@@ -3472,22 +3387,16 @@ class PageFastSave(QWidget):
         self.request_show.emit()
 
     def _delete_record_file(self, filepath: str, dlg=None):
-        """确认并删除记录文件。"""
+        """删除记录文件。确认只在删除按钮里问一次。"""
         fname = os.path.basename(filepath)
-        from PyQt5.QtWidgets import QMessageBox
-        reply = QMessageBox.question(
-            self, "确认删除", f"确定要删除 {fname} 吗？",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
-        )
-        if reply == QMessageBox.Yes:
-            try:
-                os.remove(filepath)
-                self._refresh_record_cards()
-                self.list_widget.addItem(f"已删除 {fname}")
-                self.list_widget.scrollToBottom()
-            except Exception as e:
-                self.list_widget.addItem(f"删除失败：{e}")
-                self.list_widget.scrollToBottom()
+        try:
+            os.remove(filepath)
+            self._refresh_record_cards()
+            self.list_widget.addItem(f"已删除 {fname}")
+            self.list_widget.scrollToBottom()
+        except Exception as e:
+            self.list_widget.addItem(f"删除失败：{e}")
+            self.list_widget.scrollToBottom()
         if dlg:
             dlg.accept()
 
@@ -3582,7 +3491,9 @@ class PageFastSave(QWidget):
                 card.setToolTip(tip)
             else:
                 card.setToolTip("")
-                card.clicked.connect(lambda checked, p=fpath: self._record_card_clicked(p))
+                card.clicked.connect(
+                    lambda checked, p=fpath, t=display: self._record_card_clicked(p, t)
+                )
             layout.addWidget(card)
 
     def _start_recording(self):

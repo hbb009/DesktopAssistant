@@ -7,7 +7,8 @@ page_paste.py  —  粘贴助手（提示词仓库）
 
 功能：
   · 录入：主题 + 内容 + 七色选色 + 保存/更新
-  · 剪贴板记录：单行显示，点击复制原文；录入状态与主题同行显示
+  · 剪贴板记录：单行显示，新的在最下面，最多 100 条；点击复制原文；录入状态单独一行，在主题上方
+  · 单击仓库卡片会复制到系统剪贴板，但不写入本页第一行的复制记录
   · 白名单命中：右侧提示实时反馈（命中抖音 / B站 等）
   · Ctrl+Alt+1 把选中文本加入复制；Ctrl+Alt+2 从复制减去选中；Ctrl+Alt+3 互换
     用法直接写在三个按钮上。这三个操作发生在其它窗口，不靠悬停说明
@@ -40,7 +41,6 @@ if _HERE not in sys.path:
 from styles.style_all import (
     theme, tk, apply_btn_download, make_card,
     sp,
-    CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
 )
 from utils.logger import get_logger
 
@@ -57,7 +57,7 @@ from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QAbstractButton,
     QListView, QLineEdit, QTextEdit, QScrollArea, QFrame, QMessageBox,
     QSizePolicy, QApplication, QLayout, QButtonGroup, QAbstractScrollArea,
-    QGraphicsOpacityEffect,
+    QGraphicsOpacityEffect, QStyledItemDelegate,
 )
 
 log = get_logger(__name__)
@@ -90,8 +90,13 @@ CARD_COLORS = [
 ]
 DEFAULT_COLOR = CARD_COLORS[0][0]
 
-# 「已复制」标题里的操作说明
+# 「已复制」提示里的操作说明（单独一行，在主题上方）
 _PASTE_SAVE_HINT = "1、保存为新卡，填写主题后点保存；2、替换旧卡，不填主题，点「替换内容」后再点下面已有的卡片。"
+# 没有新状态时也占着这一行，避免提示出现时把下面的内容顶下去。
+_PASTE_IDLE_HINT = "复制文字会出现在这里。点下面的卡片可载入，写上主题后点保存可存成新卡。"
+_HINT_FONT_PX = 14
+# 与 ui_main._HISTORY_COPY_MIME 相同。带上后，第一行复制记录不记这一次。
+_HISTORY_COPY_MIME = "application/x-desktop-assistant-history-copy"
 
 # 卡片尺寸：一排稳放 4 个汉字，可排两行（固定，不随悬停变化）
 # 边距须与 ThemeCard 内 layout margins 一致，否则会少算可用字宽
@@ -179,6 +184,7 @@ except Exception:
         "ehentai": "e-hentai",
         "pixiv": "Pixiv",
         "hitomi": "hitomi.la",
+        "nhentai": "nhentai.net",
     }
 
 try:
@@ -1670,6 +1676,64 @@ class _AssistWatchButton(QAbstractButton):
 
 
 # ── 主页面 ───────────────────────────────────────────────────────────────────
+class _StatusLine(QLabel):
+    """主题上方的一行提示。高度固定，文字再长也只在这一行里省略。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        font = QFont("微软雅黑")
+        font.setPixelSize(_HINT_FONT_PX)
+        font.setWeight(QFont.DemiBold)
+        self.setFont(font)
+        self.setFixedHeight(max(_HINT_FONT_PX + 4, QFontMetrics(font).height()))
+        self.setWordWrap(False)
+        self.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(0)
+
+    def set_full_text(self, text: str):
+        self._full = text or ""
+        self.setToolTip(self._full)
+        self._refit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refit()
+
+    def _refit(self):
+        shown = QFontMetrics(self.font()).elidedText(
+            self._full, Qt.ElideRight, max(0, self.width() - 2)
+        )
+        if self.text() != shown:
+            self.setText(shown)
+
+
+class _PasteHistoryFrameDelegate(QStyledItemDelegate):
+    """最新一条复制记录画淡蓝外框。其它行仍用原来的列表样式。"""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        model = index.model()
+        if model is None or index.row() != model.rowCount() - 1:
+            return
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setClipRect(option.rect)
+            color = QColor("#7dd3fc" if theme.is_dark else "#60a5fa")
+            pen = QPen(color)
+            pen.setWidthF(2.0)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            # 对齐列表样式：上下留 3px，圆角 4px。2px 线盖住原来的 1px 边。
+            rect = QRectF(option.rect).adjusted(1.0, 4.0, -1.0, -4.0)
+            if rect.width() > 4 and rect.height() > 4:
+                painter.drawRoundedRect(rect, 4.0, 4.0)
+        finally:
+            painter.restore()
+
+
 class PagePaste(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1766,6 +1830,8 @@ class PagePaste(QWidget):
 
         self.clipboard_history = QListView()
         self.clipboard_history.setObjectName("PasteClipboardHistory")
+        self._history_delegate = _PasteHistoryFrameDelegate(self.clipboard_history)
+        self.clipboard_history.setItemDelegate(self._history_delegate)
         self.clipboard_history.setAccessibleName("复制记录")
         self.clipboard_history.setMouseTracking(True)
         viewport = self.clipboard_history.viewport()
@@ -1795,7 +1861,8 @@ class PagePaste(QWidget):
     def _build_entry_panel(self) -> QWidget:
         """
         录入区布局：
-          左 75%：主题、同行状态提示和内容
+          最上单独一行：状态提示（已复制。……），在主题上方
+          左 75%：主题和内容
           右 25%：颜色 → 保存 → 辅助粘贴，整列顶对齐
         """
         box = make_card("CardPasteEntry", borderless=True)
@@ -1805,6 +1872,12 @@ class PagePaste(QWidget):
         form = QVBoxLayout(box)
         form.setContentsMargins(0, 0, 0, 0)  # 无卡内边距，外框感一并去掉
         form.setSpacing(8)
+
+        # 状态提示单独一行，高度固定。没有新内容时也显示一句说明，避免忽隐忽现把画面顶下去。
+        self.entry_status = _StatusLine()
+        self.entry_status.setObjectName("PasteFormHint")
+        self.entry_status.setTextFormat(Qt.PlainText)
+        form.addWidget(self.entry_status)
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -1827,14 +1900,7 @@ class PagePaste(QWidget):
         self.inp_theme.setFixedHeight(32)
         self.inp_theme.setTextMargins(0, 0, 0, 0)
         self.inp_theme.textChanged.connect(self._on_theme_edited)
-        theme_row = QHBoxLayout()
-        theme_row.addWidget(self.inp_theme, 1)
-        self.entry_status = QLabel()
-        self.entry_status.setTextFormat(Qt.PlainText)
-        self.entry_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.entry_status.hide()
-        theme_row.addWidget(self.entry_status, 1)
-        left_l.addLayout(theme_row)
+        left_l.addWidget(self.inp_theme)
 
         self.inp_content = QTextEdit()
         self.inp_content.setObjectName("PasteContentEdit")
@@ -1921,6 +1987,7 @@ class PagePaste(QWidget):
         body.addWidget(left, 75)
         body.addWidget(right, 25)
         form.addLayout(body, 1)
+        self._apply_entry_title_style()
         return box
 
     def _build_assist_paste_panel(self) -> QWidget:
@@ -2182,11 +2249,12 @@ class PagePaste(QWidget):
             watch.update()
 
     def _build_warehouse_panel(self) -> QWidget:
-        box = make_card("CardPasteWarehouse")
+        box = make_card("CardPasteWarehouse", borderless=True)
         box.setAccessibleName("仓库")
 
         outer = QVBoxLayout(box)
-        outer.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+        # 外框去掉后不再留功能卡内边距，和上面的剪贴板、录入区对齐。
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
 
         # 工具条：左 50% 七色筛选 | 右 50% 搜索 + 取消 + 计数
@@ -2252,7 +2320,7 @@ class PagePaste(QWidget):
         )
 
         self.cards_host = CardsDropHost(self)
-        self.cards_layout = FlowLayout(self.cards_host, margin=4, h_spacing=4, v_spacing=4)
+        self.cards_layout = FlowLayout(self.cards_host, margin=0, h_spacing=4, v_spacing=4)
         scroll.setWidget(self.cards_host)
         self._warehouse_scroll = scroll
         outer.addWidget(scroll, 1)
@@ -2399,7 +2467,7 @@ class PagePaste(QWidget):
 
     # ── 业务 ─────────────────────────────────────────────────────────────────
     def _show_hint(self, text: str):
-        """在主题旁显示操作结果。"""
+        """在主题上方显示操作结果。"""
         t = (text or "").strip()
         if not t:
             return
@@ -2472,21 +2540,29 @@ class PagePaste(QWidget):
         lbl = self.entry_status
         watching = self._assist_watch
         tone = self._entry_title_tone
-        if tone == "idle" and not watching:
-            lbl.hide()
-            return
-        text = "系统剪贴板" if watching else self._entry_title_text
         if watching:
+            text = "系统剪贴板"
             color = tk("text_mut")
+        elif tone == "idle":
+            text = _PASTE_IDLE_HINT
+            try:
+                color = tk("text_mut") or "#94a3b8"
+            except Exception:
+                color = "#94a3b8"
         elif tone in ("copied", "ok"):
+            text = self._entry_title_text
             color = _COPIED_TITLE_COLOR
         elif tone == "err":
+            text = self._entry_title_text
             color = _ERR_TITLE_COLOR
         else:
+            text = self._entry_title_text
             color = _WARN_TITLE_COLOR
-        lbl.setText(text)
-        lbl.setToolTip(text)
-        lbl.setStyleSheet(f"background: transparent; color: {color};")
+        lbl.setStyleSheet(
+            "background: transparent; color: "
+            f"{color}; font-size: {_HINT_FONT_PX}px; font-weight: 600;"
+        )
+        lbl.set_full_text(text)
         lbl.show()
 
     def _set_entry_copied(self, copied: bool, plat: str = ""):
@@ -2601,6 +2677,11 @@ class PagePaste(QWidget):
                     b.update()
             except Exception:
                 pass
+        view = getattr(self, "clipboard_history", None)
+        if view is not None:
+            vp = view.viewport()
+            if vp is not None:
+                vp.update()
 
     def _bind_clipboard_watch(self):
         if self._clip_watch_connected:
@@ -3198,6 +3279,20 @@ class PagePaste(QWidget):
         _save_records(records)
         self._all_records = records
 
+    def _copy_text_without_history(self, text: str):
+        """写入系统剪贴板，但不记入本页第一行的复制记录。"""
+        data = QMimeData()
+        data.setText(text or "")
+        data.setData(_HISTORY_COPY_MIME, b"1")
+        self._ignore_clip += 1
+        try:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setMimeData(data)
+        except Exception:
+            log.exception("粘贴卡复制失败")
+        QTimer.singleShot(80, self._release_ignore_clip)
+
     def _click_card(self, record):
         """单击卡片：复制内容 + 选中 + 进入主题/内容编辑。
 
@@ -3209,12 +3304,7 @@ class PagePaste(QWidget):
             self._commit_replace(record)
             return
         content = record.get("content") or ""
-        self._ignore_clip += 1
-        try:
-            QApplication.clipboard().setText(content)
-        except Exception:
-            pass
-        QTimer.singleShot(80, self._release_ignore_clip)
+        self._copy_text_without_history(content)
         self._bump_use_count(record.get("id"))
 
         rid = record.get("id")

@@ -35,7 +35,7 @@ from utils.flow_layout import FlowLayout, FlowLayoutHost
 from utils.logger import get_logger
 
 log = get_logger(__name__)
-_KEEP_VER_FALLBACK = "v9.19"
+_KEEP_VER_FALLBACK = "v9.20"
 
 
 # ── 前缀符号历史卡片：参照「提示词」分类卡 —— 彩色圆角卡 + 影子拖拽排序 ──
@@ -1601,7 +1601,7 @@ class PageTextEditor(QWidget):
         return public_save_base(prefs if isinstance(prefs, dict) else None)
 
     def _quick_keep(self):
-        """把编辑区原文存到公共目录根：桌面助手v9.19_20261022_14.35_01.txt。"""
+        """把编辑区原文存到公共目录根：桌面助手v9.20_20261022_14.35_01.txt。"""
         raw = self.editor.toPlainText()
         if not (raw or "").strip():
             self._log("编辑区为空，未保存")

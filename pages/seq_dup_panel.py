@@ -464,11 +464,8 @@ class SeqDupPanel(QFrame):
             message_box_warn(self, "补全失败", "未找到图集下载页")
             return
         try:
-            if hasattr(mw, "btn_gallery"):
-                if hasattr(mw, "_auto_switch"):
-                    mw._auto_switch(mw.stack.indexOf(pg), mw.btn_gallery)
-                elif hasattr(mw, "_switch"):
-                    mw._switch(mw.stack.indexOf(pg), mw.btn_gallery)
+            from pages.page_download import open_download_section
+            open_download_section(self, "gallery", auto=True)
         except Exception:
             pass
 

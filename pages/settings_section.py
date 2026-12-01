@@ -412,13 +412,14 @@ class SettingsSection(QWidget):
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(8)
         left_col.setAlignment(Qt.AlignTop)
-        # 右栏设置卡：看图器 → 文件阅读器 → 界面缩放 → 预下载 → 数据管理
-        # 「公共保存」总览 take 后改挂到左列热键下方
+        # 右栏设置卡：看图器 → 文件阅读器 → 预下载 → 数据管理
+        # 「界面缩放」总览 take 后改挂到右列列首；「公共保存」改挂到左列热键下方
         self._public_save_card = self._build_public_save_card()
+        self._scale_card = self._build_scale_card()
         self._settings_cards = [
             self._build_photo_viewer_card(),
             self._build_md_reader_card(),
-            self._build_scale_card(),
+            self._scale_card,
             self._public_save_card,
             self._build_pre_dl_card(),
             self._build_data_card(),
@@ -456,6 +457,24 @@ class SettingsSection(QWidget):
         if card is None:
             return None
         self._public_save_card = None
+        cards = getattr(self, "_settings_cards", None)
+        if isinstance(cards, list) and card in cards:
+            try:
+                cards.remove(card)
+            except ValueError:
+                pass
+        lay = self.left_panel.layout() if getattr(self, "left_panel", None) is not None else None
+        if lay is not None:
+            lay.removeWidget(card)
+        card.setParent(None)
+        return card
+
+    def take_scale_card(self):
+        """取出「界面缩放」，供总览挂到右列列首（只取一次）。"""
+        card = getattr(self, "_scale_card", None)
+        if card is None:
+            return None
+        self._scale_card = None
         cards = getattr(self, "_settings_cards", None)
         if isinstance(cards, list) and card in cards:
             try:
@@ -619,6 +638,7 @@ class SettingsSection(QWidget):
                 mw,
                 on_changed=_after,
                 detect_platform=getattr(mw, "_detect_pre_download_platform", None),
+                title=(self.btn_pre_dl_file.text() or "").strip(),
             )
         except Exception:
             log.exception("打开预处理文件失败")
@@ -2009,6 +2029,9 @@ class SettingsSection(QWidget):
                 gal = new_prefs.get("gallery") or {}
                 if hitomi and hasattr(hitomi, "apply_settings") and isinstance(gal, dict):
                     hitomi.apply_settings(gal.get("hitomi") or {})
+                nhentai = getattr(self._mw.page_gallery, "page_nhentai", None)
+                if nhentai and hasattr(nhentai, "apply_settings") and isinstance(gal, dict):
+                    nhentai.apply_settings(gal.get("nhentai") or {})
             except Exception:
                 pass
             try:

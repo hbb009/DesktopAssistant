@@ -1,15 +1,19 @@
 """Conversation-first UI over the persistent workflow engine."""
 import html,json,re,uuid
 from pathlib import Path
-from PyQt5.QtCore import Qt,QTimer
+from PyQt5.QtCore import Qt,QTimer,pyqtSignal
 from PyQt5.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QPlainTextEdit,
     QTextBrowser,QDialog,QFileDialog,QComboBox)
 from Agent.agent_core.conversation import inventory,interpret,interpret_feedback
+from Agent.agent_core.dialogue import DIALOGUE, TASK, CONTINUE_TASK, SEARCH, generate, answer_search
+from Agent.agent_core.search import ASK_CLUES, search_intent, allows_search, with_subject
+from Agent.agent_core.image_prompts import DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, LANGUAGES, generate_prompts
 from Agent.agent_core.models import ModelConfig
 from Agent.agent_core.store import atomic_json,TaskStore,fingerprint
 from Agent.agent_core.workflows.planner import create_task,WORKFLOWS,DOC_MODES
 from Agent.agent_core.file_approval import move_plan,confirm_move
-from styles.style_all import apply_btn_download
+from styles.style_all import apply_btn_download,theme,tk
+from styles.file_drop import file_drop_style
 from .agent_task_panel import AgentTaskPanel
 from .agent_chat_bubbles import BubbleTranscript
 from utils.logger import get_logger
@@ -17,6 +21,48 @@ from utils.logger import get_logger
 log=get_logger('agent.chat')
 
 _PAUSE_COMMANDS = ('暂停', '停止', '停一下', '先停一下', '暂停任务', '停止任务', '先暂停', '暂停一下')
+
+class AttachmentDropButton(QPushButton):
+    files_dropped=pyqtSignal(list)
+
+    def __init__(self):
+        super().__init__('添加文件 · 点击选择，或将图片和文档拖到这里')
+        self.setAcceptDrops(True)
+        self.setMinimumHeight(64)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip('支持一次拖入多张图片。GIF 和多页 TIFF 读取首帧。')
+        self.highlight=False
+        theme.changed.connect(self.restyle)
+        self.restyle()
+
+    def restyle(self,*_):
+        normal=file_drop_style('ollama',active=self.highlight)
+        active=file_drop_style('ollama',active=True)
+        self.setStyleSheet(f"QPushButton{{{normal}color:{tk('text')};}} QPushButton:hover,QPushButton:focus{{{active}}}")
+
+    def dragEnterEvent(self,event):
+        self.highlight=any(url.isLocalFile() for url in event.mimeData().urls())
+        self.restyle()
+        if self.highlight:
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else: event.ignore()
+
+    def dragLeaveEvent(self,event):
+        self.highlight=False
+        self.restyle()
+        event.accept()
+
+    def dropEvent(self,event):
+        paths=[url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+        self.highlight=False
+        self.restyle()
+        if paths and self.isEnabled():
+            self.files_dropped.emit(paths)
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else: event.ignore()
+
 
 class Composer(QPlainTextEdit):
     def keyPressEvent(self,event):
@@ -28,6 +74,7 @@ class AgentChatPanel(AgentTaskPanel):
     def __init__(self,host,task_root=None,client_factory=None):
         self.messages=[]; self.display_from=0; self.pending=''; self.session_id=uuid.uuid4().hex
         self.announced=set(); self.pending_move=None; self.routing=False
+        self.image_status=''
         self._associating=False
         kwargs={'task_root':task_root}
         if client_factory is not None: kwargs['client_factory']=client_factory
@@ -55,8 +102,16 @@ class AgentChatPanel(AgentTaskPanel):
         self.chat=BubbleTranscript(self)
         layout.addWidget(self.chat,1)
         self.chat_status=QLabel(''); self.chat_status.setWordWrap(True); layout.addWidget(self.chat_status)
+        self.attach_button=AttachmentDropButton()
+        self.attach_button.clicked.connect(self.add_files)
+        self.attach_button.files_dropped.connect(self.append_files)
+        layout.addWidget(self.attach_button)
         row=QHBoxLayout()
-        self.attach_button=self.button(row,'添加文件',self.add_files)
+        self.prompt_language=QComboBox()
+        self.prompt_language.addItems(LANGUAGES)
+        self.prompt_language.setAccessibleName('提示词语言')
+        self.prompt_language.setToolTip('图片反推的提示词语言')
+        row.addWidget(self.prompt_language)
         self.clear_button=self.button(row,'清除附件',self.clear_attachments)
         self.attachment_label=QLabel(); row.addWidget(self.attachment_label,1)
         self.stop_button=self.button(row,'暂停',self.pause)
@@ -65,7 +120,6 @@ class AgentChatPanel(AgentTaskPanel):
         self.send_button.setCursor(Qt.PointingHandCursor)
         layout.addLayout(row)
         self.composer=Composer(self); self.composer.setMaximumHeight(110); self.composer.setMinimumHeight(75)
-        self.composer.setPlaceholderText('直接告诉我想做什么，例如：把工作目录里的小说提炼成文风 Skill。\nEnter 发送 · Shift+Enter 换行')
         layout.addWidget(self.composer)
         self.directory.textChanged.connect(self.update_location)
         self.reload_from_disk()
@@ -143,12 +197,35 @@ class AgentChatPanel(AgentTaskPanel):
     def update_attachments(self):
         if not hasattr(self,'attachment_label'): return
         count=self.files.count()
-        self.attachment_label.setText(f'已添加 {count} 个文件' if count else '未添加附件时，使用工作目录中的材料')
-        self.attachment_label.setToolTip('\n'.join(self.files.item(i).text() for i in range(count)))
+        paths=[self.files.item(i).text() for i in range(count)]
+        images=sum(Path(p).suffix.lower() in IMAGE_EXTENSIONS for p in paths)
+        self.prompt_language.setVisible(bool(images))
+        if images:
+            self.composer.setPlaceholderText('点发送即可逐张生成提示词，也可以补充要求，例如“突出光线和构图”。')
+            detail=f'{images} 张图片待反推'
+            if count>images: detail+=f' · 另有 {count-images} 份文档待处理'
+        else:
+            self.composer.setPlaceholderText('直接告诉我想做什么，例如：把工作目录里的小说提炼成文风 Skill。\nEnter 发送 · Shift+Enter 换行')
+            detail=f'已添加 {count} 个文件' if count else '未添加附件时，使用工作目录中的材料'
+        self.attachment_label.setText(detail)
+        self.attachment_label.setToolTip('\n'.join(paths))
         self.clear_button.setVisible(bool(count))
 
+    def add_files(self):
+        extensions=' '.join('*'+ext for ext in sorted(IMAGE_EXTENSIONS|DOCUMENT_EXTENSIONS))
+        paths,_=QFileDialog.getOpenFileNames(self,'添加图片或文档',self.directory.text(),f'图片和文档 ({extensions})')
+        self.append_files(paths)
+
     def append_files(self,paths):
-        super().append_files(paths); self.update_attachments()
+        accepted=[]; skipped=[]
+        for item in paths:
+            path=Path(item)
+            if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS|DOCUMENT_EXTENSIONS:
+                accepted.append(str(path.resolve()))
+            else:
+                skipped.append(path.name)
+        super().append_files(accepted); self.update_attachments()
+        if skipped: self.chat_status.setText('无法添加：'+'、'.join(skipped))
     def clear_attachments(self):
         self.files.clear(); self.update_attachments()
     def choose_directory(self):
@@ -165,8 +242,10 @@ class AgentChatPanel(AgentTaskPanel):
             'display_from':self.display_from,'pending':self.pending,'announced':list(self.announced),'task':str(self.store.root) if self.store else None})
         atomic_json(self.chat_root/'settings.json',{'directory':self.directory.text(),'session':self.session_id})
 
-    def add_message(self,role,text):
-        self.messages.append({'role':role,'text':str(text)})
+    def add_message(self,role,text,sources=None):
+        message={'role':role,'text':str(text)}
+        if sources: message['sources']=sources
+        self.messages.append(message)
         if hasattr(self,'chat'): self.render_chat(); self.persist_chat()
 
     def render_chat(self):
@@ -260,6 +339,10 @@ class AgentChatPanel(AgentTaskPanel):
 
     def send_message(self):
         text=self.composer.toPlainText().strip()
+        images=[self.files.item(i).text() for i in range(self.files.count())
+                if Path(self.files.item(i).text()).suffix.lower() in IMAGE_EXTENSIONS]
+        if images and not text:
+            text='请逐张反推图片提示词，输出语言为'+self.prompt_language.currentText()+'。'
         if not text or self._closing:
             return
         command=re.sub(r'[\s，,。.!！?？]+','',text).lower()
@@ -267,8 +350,6 @@ class AgentChatPanel(AgentTaskPanel):
             return
         self.composer.clear(); self.add_message('user',text)
         if command=='清屏': self.clear_screen(); return
-        if command in ('你好','您好','能做什么','你能做什么','你可以做什么','功能介绍','怎么用'):
-            self.add_message('assistant','我可以保存网站正文、处理工作目录里的文档、提炼作者文风 Skill、编写或修改小说大纲，以及加载 Skill 写小说。直接描述要求即可；任务会逐步保存，小说每章先交给你确认。'); return
         if command in _PAUSE_COMMANDS:
             if self.busy: self.pause(); self.add_message('assistant','正在暂停，已经完成的步骤会保留。')
             else: self.add_message('assistant','当前没有正在运行的任务。')
@@ -291,19 +372,23 @@ class AgentChatPanel(AgentTaskPanel):
                 self.add_message('assistant','已确认本章，继续保存正式章节和后续任务。'); self.approve()
             elif command in ('继续','继续任务','恢复','下一章'):
                 self.add_message('assistant','本章还没确认。满意请说“确认本章”；需要修改，直接告诉我修改意见。')
+            elif images:
+                self.start_image_prompts(images,text)
             else:
                 self.resolve_feedback(text)
             return
+        retry_task=False
         if command in ('继续','继续任务','恢复','恢复任务','接着做','继续之前的任务'):
             if self.pending:
-                text=self.pending; self.pending=''
+                text=self.pending; retry_task=True
             elif self.store:
                 state=self.store.read_json('state.json')
-                if state['status']=='completed': self.add_message('assistant','上一项任务已经完成。请描述接下来要做的事。')
-                else: self.add_message('assistant','继续上次任务，已完成的步骤会复用。'); self.resume()
-                return
-            else:
-                self.add_message('assistant','没有待恢复的任务，可以从“历史任务”选择，或者告诉我新任务。'); return
+                if state['status']!='completed':
+                    self.add_message('assistant','继续上次任务，已完成的步骤会复用。'); self.resume()
+                    return
+        if images:
+            self.start_image_prompts(images,text)
+            return
         # A directory can be supplied naturally; require a literal existing path.
         match=re.search(r'(?:工作目录(?:设为|是|改为)?|目录(?:设为|是|改为))\s*[:：]?\s*["“`]?([A-Za-z]:[\\/][^\r\n"”`]+)',text)
         if match:
@@ -312,16 +397,19 @@ class AgentChatPanel(AgentTaskPanel):
                 self.directory.setText(candidate); self.clear_attachments()
                 self.add_message('assistant','工作目录已设置。'+('我接着处理刚才的要求。' if self.pending else '告诉我要处理什么。'))
                 if not self.pending: return
-                text=self.pending; self.pending=''
+                text=self.pending; retry_task=True
         root=self.directory.text().strip()
-        if not root or not Path(root).is_dir():
-            self.pending=(self.pending+'\n'+text).strip(); self.persist_chat()
-            self.add_message('assistant','先告诉我工作目录，例如“工作目录：D:\\小说”，或点击上方“选择目录”。材料会在本地读取，成果也保存到这个目录。'); return
+        history=self.messages[:-1]
+        direct=search_intent(text,history)
+        if direct and direct['action']=='search_clues':
+            self.pending=''
+            self.add_message('assistant',ASK_CLUES)
+            return
         try:
             if self.host._using_api(): raise ValueError('请先在配置页选择本地 Ollama；这里会沿用该模型和服务地址。')
             if self.host._chat_worker is not None and self.host._chat_worker.isRunning(): raise ValueError('普通对话正在使用模型，请先停止那边的生成。')
-            combined=(self.pending+'\n补充：'+text) if self.pending else text
-            config=ModelConfig(self.host._model_name(),base_url=self.host._base(),num_ctx=8192,num_predict=1024,read_timeout=300)
+            pending=self.pending
+            config=ModelConfig(self.host._model_name(),base_url=self.host._base(),num_ctx=8192,num_predict=2048,read_timeout=300)
             attachments=[self.files.item(i).text() for i in range(self.files.count())]
             recent_outputs=[]; recent_context=''
             recent=self.recent_task()
@@ -333,10 +421,68 @@ class AgentChatPanel(AgentTaskPanel):
                     if relative.startswith('outputs/'):
                         recent_outputs.append(recent.path(relative))
             attempt=self.chat_root/self.session_id/'routing'/uuid.uuid4().hex
-            self.routing=True; self.pending=combined; self.persist_chat()
+            self.routing=True
             self.chat_status.setText('正在理解你的要求…')
-            self.launch(lambda token,event:interpret(combined,inventory(root,attachments,recent_outputs),config,self.client_factory(config),token,attempt,recent_context),self.routed)
+            def route(token,event):
+                from utils.ollama_chat import web_search
+                client=self.client_factory(config)
+                if direct:
+                    return answer_search(text,direct['query'],history,config,client,token,attempt,web_search)
+                instruction=text
+                if not retry_task:
+                    context=f'\n当前有 {len(attachments)} 个附件。'+('有待补充的任务。' if pending else '没有待补充的任务。')
+                    if history and history[-1]['text']==ASK_CLUES:
+                        context+=' 当前一句若补充了要搜索的线索就使用联网查询；换话题则按新问题回答。'
+                    answer=generate(DIALOGUE+context,text,history,config,client,token,attempt/'dialogue')
+                    if answer==SEARCH:
+                        if allows_search(text):
+                            return answer_search(text,with_subject(text,history),history,config,client,token,attempt,web_search)
+                        answer=generate('请根据对话直接回答，如需材料才可作答，请说明需要什么。',text,history,config,client,token,attempt/'reply')
+                    if answer not in (TASK,CONTINUE_TASK):
+                        return {'action':'reply','message':answer}
+                    if answer==CONTINUE_TASK and pending and text!=pending:
+                        instruction=pending+'\n补充：'+text
+                items=(inventory(root,attachments,recent_outputs) if root and Path(root).is_dir()
+                       else {'root':'','files':{},'skills':{},'attachments':False,'default_files':[]})
+                intent=interpret(instruction,items,config,client,token,attempt,recent_context)
+                if intent['action']=='search':
+                    return answer_search(text,text,history,config,client,token,attempt,web_search)
+                if intent['action']=='clarify': intent['pending']=instruction
+                return intent
+            self.launch(route,self.routed)
         except Exception as exc: self.alert(exc)
+
+    def start_image_prompts(self,paths,text):
+        try:
+            if self.host._using_api():
+                raise ValueError('请在配置中选择 Ollama 视觉模型后再发送图片。')
+            if self.host._chat_worker is not None and self.host._chat_worker.isRunning():
+                raise ValueError('模型正在生成，请等当前任务结束后再发送图片。')
+            config=ModelConfig(self.host._model_name(),base_url=self.host._base(),read_timeout=300)
+            client=self.client_factory(config)
+        except ValueError as exc:
+            self.alert(exc)
+            return
+        language=self.prompt_language.currentText()
+        self.pending=''
+        self.persist_chat()
+        self.image_status='正在检查模型的图片输入能力…'
+        self.chat_status.setText(self.image_status)
+        def receive(update):
+            kind,path,message=update
+            if kind=='progress':
+                self.image_status=message
+                self.chat_status.setText(message)
+                return
+            self.add_message('assistant',message)
+            if kind=='done':
+                for row in range(self.files.count()):
+                    if self.files.item(row).text()==path:
+                        self.files.takeItem(row)
+                        break
+                self.update_attachments()
+        self.launch(lambda token,event:generate_prompts(paths,text,language,config,client,token,event),
+                    on_event=receive)
 
     def resolve_feedback(self,text):
         values=dict(self.store.task()['config']); values['num_predict']=512
@@ -360,8 +506,8 @@ class AgentChatPanel(AgentTaskPanel):
     def routed(self,intent):
         self.routing=False
         if intent['action']!='task':
-            if intent['action']=='reply': self.pending=''
-            self.add_message('assistant',intent['message']); return
+            self.pending=intent.get('pending','')
+            self.add_message('assistant',intent['message'],intent.get('sources')); return
         self.pending=''; self.persist_chat()
         label=WORKFLOWS[intent['workflow']]
         count=len(intent['paths'])
@@ -397,13 +543,15 @@ class AgentChatPanel(AgentTaskPanel):
             return
         super().resume()
 
-    def launch(self, action, callback=None):
-        super().launch(action, callback)
+    def launch(self, action, callback=None, on_event=None):
+        super().launch(action, callback, on_event)
         self._sync_run_buttons()
 
     def _sync_run_buttons(self):
         self.send_button.setEnabled(not self.busy and not self._closing)
         self.stop_button.setEnabled(self.busy and not self._closing)
+        for control in (self.attach_button,self.clear_button,self.prompt_language):
+            control.setEnabled(not self.busy and not self._closing)
 
     def refresh_state(self):
         super().refresh_state()
@@ -411,7 +559,10 @@ class AgentChatPanel(AgentTaskPanel):
         self.new_chat_button.setEnabled(not self.busy)
         self._sync_run_buttons()
         self.directory_button.setEnabled(not self.busy)
-        self.attach_button.setEnabled(not self.busy); self.clear_button.setEnabled(not self.busy)
+        if self.busy and self.image_status:
+            self.chat_status.setText(self.image_status)
+            return
+        if not self.busy: self.image_status=''
         if self.routing: self.chat_status.setText('正在理解你的要求…'); return
         self.chat_status.setText(self.status.text() if self.store else '本地 Ollama · 输入自然语言即可开始')
         if not self.store: return

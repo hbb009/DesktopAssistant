@@ -472,7 +472,7 @@ class PageOverview(QWidget):
 
         # 整页通栏左右两列（顶对齐）：
         # 左：功能与说明 → 热键占用 → 公共保存 → 白名单 → 环境信息
-        # 右：屏幕取色 → 看图器 → 文件阅读器 → 缩放/预下载/数据管理 → 模型 → 组件 → 资源监控
+        # 右：界面缩放 → 屏幕取色 → 看图器 → 文件阅读器 → 预下载/数据管理 → 模型 → 组件 → 资源监控
         left_wrap = QWidget()
         left_wrap.setObjectName("OverviewLeftCol")
         left_wrap.setMinimumWidth(0)
@@ -648,7 +648,7 @@ class PageOverview(QWidget):
         # 检测显卡名称（监控占位/日志用）
         self._gpu_name = _detect_gpu_name()
 
-        # 右列最上面：屏幕取色（点按钮后再点屏幕，HEX 进剪贴板，卡片保留 RGB）
+        # 屏幕取色在界面缩放下面（点按钮后再点屏幕，HEX 进剪贴板，卡片保留 RGB）
         self._color_overlay = None
         self._picked_rgb = None
         card_pick = make_card("CardColorPick")
@@ -663,6 +663,14 @@ class PageOverview(QWidget):
         pick_title = install_card_title(card_pick, pick_title_row, "屏幕取色", gap=0)
         self._theme_titles.append(pick_title)
         pick_title_row.addStretch(1)
+        from ui_main import SideToggleSwitch
+        self.sw_color_hotkey = SideToggleSwitch(on_color="#38bdf8", parent=card_pick)
+        self.sw_color_hotkey.setChecked(True)
+        self.sw_color_hotkey.setToolTip(
+            "开：可以用 Ctrl+2 取色\n关：只能点「取色」按钮"
+        )
+        self.sw_color_hotkey.clicked.connect(self._on_color_hotkey_switch)
+        pick_title_row.addWidget(self.sw_color_hotkey, 0, Qt.AlignVCenter)
         self._color_hk_hint = QLabel(_COLOR_HOTKEY_LABEL)
         self._color_hk_hint.setMinimumWidth(0)
         pick_title_row.addWidget(self._color_hk_hint, 0, Qt.AlignVCenter)
@@ -721,6 +729,13 @@ class PageOverview(QWidget):
 
         # 设置 + 白名单/组件/热键 都进整页两列；环境/资源挂各列底部
         self.settings_section = SettingsSection(self)
+        try:
+            scale_card = self.settings_section.take_scale_card()
+        except Exception:
+            log.exception("取出界面缩放卡失败")
+            scale_card = None
+        if scale_card is not None:
+            right_col.insertWidget(0, scale_card, 0, Qt.AlignTop)
         from pages.page_about import PageAbout
         self.about_section = PageAbout(embedded=True)
         # 公共保存：从设置右栏挪到左栏热键占用下方
@@ -807,8 +822,10 @@ class PageOverview(QWidget):
             item.setStyleSheet(qss)
         hint = getattr(self, "_color_hk_hint", None)
         if hint is not None:
+            hot = self._color_hotkey_enabled()
+            hint_color = tk("text_mut") if hot else tk("text_faint")
             hint.setStyleSheet(
-                f"background:transparent; color:{tk('text_mut')}; "
+                f"background:transparent; color:{hint_color}; "
                 f"font-size:12px;"
             )
 
@@ -863,9 +880,73 @@ class PageOverview(QWidget):
         except Exception:
             pass
 
+    def _color_hotkey_enabled(self) -> bool:
+        sw = getattr(self, "sw_color_hotkey", None)
+        if sw is None:
+            return True
+        try:
+            return bool(sw.isChecked())
+        except Exception:
+            return True
+
+    def _on_color_hotkey_switch(self):
+        on = self._color_hotkey_enabled()
+        self._remember_color_hotkey(on)
+        if on:
+            self._bind_color_hotkey()
+        else:
+            self._unbind_color_hotkey()
+        self._style_color_pick_value()
+        about = getattr(self, "about_section", None)
+        refresh = getattr(about, "_refresh_hotkey_card", None) if about is not None else None
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                log.exception("刷新取色热键清单失败")
+
+    def _remember_color_hotkey(self, on: bool):
+        """写入当前内存里的 user.txt，不另读一份盖掉还没落盘的设置。"""
+        mw = None
+        sec = getattr(self, "settings_section", None)
+        if sec is not None:
+            mw = getattr(sec, "_mw", None)
+        if mw is None:
+            try:
+                mw = self.window()
+            except Exception:
+                mw = None
+        prefs = getattr(mw, "_user_prefs", None) if mw is not None else None
+        if not isinstance(prefs, dict):
+            return
+        ui = prefs.get("ui")
+        if not isinstance(ui, dict):
+            ui = {}
+            prefs["ui"] = ui
+        ui["color_pick_hotkey"] = bool(on)
+        save = getattr(mw, "_schedule_save_user_prefs", None)
+        if callable(save):
+            save()
+
+    def _load_color_hotkey(self, prefs):
+        ui = prefs.get("ui") if isinstance(prefs, dict) else None
+        on = True
+        if isinstance(ui, dict) and "color_pick_hotkey" in ui:
+            on = bool(ui.get("color_pick_hotkey"))
+        sw = getattr(self, "sw_color_hotkey", None)
+        if sw is not None:
+            sw.setChecked(on)
+        if on:
+            self._bind_color_hotkey()
+        else:
+            self._unbind_color_hotkey()
+        self._style_color_pick_value()
+
     def _bind_color_hotkey(self):
-        """Ctrl+2 全局取色，其它窗口前台也能用。"""
+        """开关开着时注册 Ctrl+2。关着只解开，取色按钮仍可用。"""
         self._unbind_color_hotkey()
+        if not self._color_hotkey_enabled():
+            return
         if not sys.platform.startswith("win"):
             return
         try:
@@ -896,7 +977,12 @@ class PageOverview(QWidget):
         self._color_hotkey_ok = False
 
     def hotkey_inventory(self):
-        st = "ok" if getattr(self, "_color_hotkey_ok", False) else "busy"
+        if not self._color_hotkey_enabled():
+            st = "off"
+        elif getattr(self, "_color_hotkey_ok", False):
+            st = "ok"
+        else:
+            st = "busy"
         return [{
             "group": "系统总览",
             "name": "屏幕取色",
@@ -1037,11 +1123,19 @@ class PageOverview(QWidget):
                 pass
         if getattr(self, "settings_section", None) is None:
             return
-        prefs = getattr(self.settings_section._mw, "_user_prefs", None) or {}
+        mw = getattr(self.settings_section, "_mw", None)
+        prefs = getattr(mw, "_user_prefs", None) if mw is not None else None
+        loaded = isinstance(prefs, dict)
         try:
-            self.settings_section.reload_from_prefs(prefs)
+            self.settings_section.reload_from_prefs(prefs if loaded else {})
         except Exception:
             pass
+        if not loaded:
+            return
+        try:
+            self._load_color_hotkey(prefs)
+        except Exception:
+            log.exception("恢复屏幕取色快捷键开关失败")
 
     def _query_nvidia(self):
         """

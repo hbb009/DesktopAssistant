@@ -38,7 +38,7 @@ BG = '#111111'
 FG = '#e6e6e6'
 TITLE_BG = '#000000'
 TITLE_FG = '#ffffff'
-TITLE = '桌面助手 v9.19·阅读器'
+TITLE = '桌面助手 v9.20·阅读器'
 TITLE_H = 32
 MIN_W, MIN_H = 640, 400
 # 与主程序滚动条同色。形状是两端半圆的胶囊，不是方条。

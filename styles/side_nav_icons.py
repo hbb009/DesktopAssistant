@@ -79,13 +79,12 @@ _NAV_COLORS = {
     "video":     ("#F43F5E", "#E11D48"),   # 玫红 · 视频
     "audio":     ("#14B8A6", "#0F766E"),   # 青绿 · 音频
     "gallery":   ("#A855F7", "#9333EA"),   # 紫 · 图集
+    "download":  ("#6366F1", "#4F46E5"),   # 靛 · 下载助手
     "boot":      ("#FF8A5B", "#E85D4C"),   # 珊瑚 · 开机员
     "paste":     ("#EAB308", "#CA8A04"),   # 黄 · 粘贴（避开速存绿 / 音频下载青绿）
     "voice":     ("#8B5CF6", "#6D28D9"),   # 紫 · 语音录入（已拆出语音克隆 → 用扬声器声波图标）
     "auk":       ("#F97316", "#C2410C"),   # 橙 · 音频处理（AUK / CosVoice3）
     "text_edit": ("#A3E635", "#84CC16"),   # 黄绿 · 文本编辑
-    "gameassist":("#0EA5E9", "#0284C7"),  # 天蓝 · 游戏助手
-    "gamebrain": ("#EF4444", "#DC2626"),  # 红 · 游戏大脑
     "gamemeet":  ("#2DD4BF", "#0F766E"),  # teal - game meeting
     "digital_human":("#E879F9", "#C026D3"),  # 品红 · 数字人
     "prompt":    ("#38BDF8", "#0284C7"),   # 天蓝 · 提示词
@@ -98,10 +97,10 @@ _NAV_COLORS = {
     "dup_clean": ("#14B8A6", "#0D9488"),   # 青 · 同名清理
     "tz_fx":     ("#10B981", "#059669"),
     "ollama":    ("#8B5CF6", "#7C3AED"),   # 紫 · 本地对话（Ollama）   # 翠绿 · 时区汇率（实用工具子页图标）
+    "yun":       ("#F5C400", "#D4A017"),   # 黄 · 文件传输站
     "region_rec":("#EF4444", "#DC2626"),   # 录制红 · 区域录屏
     "img_proc":  ("#EC4899", "#DB2777"),   # 品红 · 图片处理
     "video_proc": ("#0284C7", "#0369A1"),  # 蓝 · 视频处理
-    "pixel_board": ("#818CF8", "#4338CA"),  # 靛 · 像素画板
     "about":     ("#64748B", "#475569"),   # 石板灰 · 关于
 }
 
@@ -207,6 +206,19 @@ def _draw_gallery(p, s):
             )
 
 
+def _draw_download(p, s):
+    """托盘 + 向下箭头：下载助手。"""
+    _w(p)
+    p.drawRoundedRect(QRectF(s * 0.46, s * 0.18, s * 0.08, s * 0.28), 1.2, 1.2)
+    tri = QPainterPath()
+    tri.moveTo(s * 0.32, s * 0.42)
+    tri.lineTo(s * 0.68, s * 0.42)
+    tri.lineTo(s * 0.50, s * 0.60)
+    tri.closeSubpath()
+    p.drawPath(tri)
+    p.drawRoundedRect(QRectF(s * 0.26, s * 0.68, s * 0.48, s * 0.10), 1.5, 1.5)
+
+
 def _draw_paste(p, s):
     """剪贴板"""
     _w(p)
@@ -277,29 +289,6 @@ def _draw_voice_clone(p, s):
     p.setBrush(Qt.NoBrush)
     p.drawArc(QRectF(s * 0.48, s * 0.30, s * 0.28, s * 0.40), -70 * 16, 140 * 16)
     p.drawArc(QRectF(s * 0.54, s * 0.38, s * 0.22, s * 0.24), -55 * 16, 110 * 16)
-
-
-def _draw_gameassist(p, s):
-    """手柄：游戏助手"""
-    p.setBrush(Qt.NoBrush)
-    pen = QPen(QColor("#FFFFFF"), max(1.6, s * 0.07))
-    pen.setJoinStyle(Qt.RoundJoin)
-    p.setPen(pen)
-    p.drawRoundedRect(QRectF(s * 0.20, s * 0.34, s * 0.60, s * 0.32), s * 0.16, s * 0.16)
-    _w(p)
-    p.drawRoundedRect(QRectF(s * 0.30, s * 0.44, s * 0.16, s * 0.05), 1.0, 1.0)
-    p.drawRoundedRect(QRectF(s * 0.355, s * 0.39, s * 0.05, s * 0.16), 1.0, 1.0)
-    p.drawEllipse(QRectF(s * 0.56, s * 0.40, s * 0.08, s * 0.08))
-    p.drawEllipse(QRectF(s * 0.66, s * 0.48, s * 0.08, s * 0.08))
-
-
-def _draw_gamebrain(p, s):
-    """左右脑叶：游戏大脑"""
-    _w(p)
-    p.drawEllipse(QRectF(s * 0.22, s * 0.26, s * 0.32, s * 0.40))
-    p.drawEllipse(QRectF(s * 0.46, s * 0.26, s * 0.32, s * 0.40))
-    p.drawRoundedRect(QRectF(s * 0.44, s * 0.60, s * 0.12, s * 0.16), 2.0, 2.0)
-
 
 
 def _draw_gamemeet(p, s):
@@ -462,6 +451,20 @@ def _draw_ollama(p, s):
         p.drawEllipse(QPointF(s * cx, s * 0.45), s * 0.04, s * 0.04)
 
 
+def _draw_yun(p, s):
+    """箱子 + 斜箭头：文件传输站"""
+    _w(p)
+    p.drawRoundedRect(QRectF(s * 0.18, s * 0.48, s * 0.36, s * 0.28), 2.0, 2.0)
+    pen = QPen(QColor("#FFFFFF"), max(1.6, s * 0.075))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawLine(QPointF(s * 0.46, s * 0.58), QPointF(s * 0.78, s * 0.26))
+    p.drawLine(QPointF(s * 0.62, s * 0.26), QPointF(s * 0.78, s * 0.26))
+    p.drawLine(QPointF(s * 0.78, s * 0.26), QPointF(s * 0.78, s * 0.42))
+
+
 def _draw_region_rec(p, s):
     """区域框 + 录制圆点"""
     _w(p)
@@ -510,27 +513,6 @@ def _draw_img_proc(p, s):
     p.setBrush(Qt.NoBrush)
     p.drawLine(QPointF(s * 0.62, s * 0.70), QPointF(s * 0.78, s * 0.70))
     p.drawLine(QPointF(s * 0.78, s * 0.70), QPointF(s * 0.78, s * 0.54))
-
-
-def _draw_pixel_board(p, s):
-    """四格小表：像素画板"""
-    _w(p)
-    cell = s * 0.20
-    gap = s * 0.06
-    x0 = (s - (cell * 2 + gap)) / 2
-    y0 = (s - (cell * 2 + gap)) / 2
-    for row in range(2):
-        for col in range(2):
-            p.drawRoundedRect(
-                QRectF(
-                    x0 + col * (cell + gap),
-                    y0 + row * (cell + gap),
-                    cell,
-                    cell,
-                ),
-                1.6,
-                1.6,
-            )
 
 
 def _draw_boot(p, s):
@@ -582,13 +564,12 @@ _DRAWERS = {
     "video": _draw_video,
     "audio": _draw_audio,
     "gallery": _draw_gallery,
+    "download": _draw_download,
     "boot": _draw_boot,
     "paste": _draw_paste,
     "voice": _draw_voice_clone,
     "auk": _draw_auk,
     "text_edit": _draw_text_edit,
-    "gameassist": _draw_gameassist,
-    "gamebrain": _draw_gamebrain,
     "gamemeet": _draw_gamemeet,
     "digital_human": _draw_digital_human,
     "prompt": _draw_prompt,
@@ -601,10 +582,10 @@ _DRAWERS = {
     "dup_clean": _draw_dup_clean,
     "tz_fx": _draw_tz_fx,
     "ollama": _draw_ollama,
+    "yun": _draw_yun,
     "region_rec": _draw_region_rec,
     "img_proc": _draw_img_proc,
     "video_proc": _draw_video_proc,
-    "pixel_board": _draw_pixel_board,
     "about": _draw_about,
 }
 

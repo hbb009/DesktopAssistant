@@ -3141,15 +3141,12 @@ class PageDouyin(QWidget):
             try:
                 extract_url(text)
             except Exception:
-                self._log(
-                    "检测到 YouTube 链接，已自动切换到「YouTube」分页并开始解析…",
-                    "ok",
-                )
+                self._log("检测到 YouTube 链接，开始下载…", "ok")
                 pv = self._find_page_video()
                 if pv is not None and hasattr(pv, "handoff_to_youtube"):
                     pv.handoff_to_youtube(text, auto_start=True)
                 else:
-                    self._log("请手动点上方 Tab「YouTube」后再粘贴解析", "warn")
+                    self._log("这一页暂时无法接着下载 YouTube", "warn")
                 return
 
         # B站链接 → 切到 B站分页
@@ -3159,15 +3156,12 @@ class PageDouyin(QWidget):
             try:
                 extract_url(text)
             except Exception:
-                self._log(
-                    "检测到 B站链接，已自动切换到「B站」分页并开始解析…",
-                    "ok",
-                )
+                self._log("检测到 B站 链接，开始下载…", "ok")
                 pv = self._find_page_video()
                 if pv is not None and hasattr(pv, "handoff_to_bilibili"):
                     pv.handoff_to_bilibili(text, auto_start=True)
                 else:
-                    self._log("请手动点上方 Tab「B站」后再粘贴解析", "warn")
+                    self._log("这一页暂时无法接着下载 B站", "warn")
                 return
 
 
@@ -3193,17 +3187,14 @@ class PageDouyin(QWidget):
             or _looks_like_xcom(probe)
         ):
             handoff = text or raw_clip
-            self._log(
-                "检测到其它视频链接，已自动切换到「其它视频」分页并开始解析…",
-                "ok",
-            )
+            self._log("检测到这条链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_other"):
                 pv.handoff_to_other(handoff, auto_start=True)
             elif pv is not None and hasattr(pv, "handoff_to_jimeng"):
                 pv.handoff_to_jimeng(handoff, auto_start=True)
             else:
-                self._log("请手动点上方 Tab「其它视频」后再粘贴解析", "warn")
+                self._log("这一页暂时无法接着下载", "warn")
             return
 
 

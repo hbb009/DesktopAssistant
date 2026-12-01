@@ -1,7 +1,7 @@
 # pages/page_jimeng.py
 # 即梦（Jimeng）视频下载 —— 嵌入「视频下载」页的平台子页
 # 布局对齐抖音：链接回车解析 → 画质卡 → 选中下载 / 自动下载
-# 解析：HTML 内 workDetail JSON；下载：HTTP GET + Referer
+# 解析：作品页 HTML 内的 workDetail；分享短链 /s/ 跳转后走 get_item_info。下载：HTTP GET + Referer
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import json
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
@@ -124,6 +125,155 @@ def _brace_match_object(s: str, start: int) -> Optional[str]:
     return None
 
 
+_ITEM_ID_RE = re.compile(r"^\d{15,22}$")
+_ITEM_ID_KEYS = ("id", "published_item_id", "item_id", "template_id", "story_id")
+
+
+def _browser_headers(referer: str = JIMENG_REFERER, accept: str = "") -> dict:
+    return {
+        "User-Agent": UA_BROWSER,
+        "Accept": accept or "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Referer": referer,
+    }
+
+
+def _http_get_text(url: str, headers: dict, timeout: int = 30) -> Tuple[str, str]:
+    """返回 (正文, 跳转后的最终地址)。"""
+    if HAS_REQUESTS:
+        r = req_lib.get(url, headers=headers, timeout=timeout, allow_redirects=True)
+        r.raise_for_status()
+        r.encoding = r.apparent_encoding or r.encoding or "utf-8"
+        return r.text or "", r.url or url
+    import urllib.request
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+        final = resp.geturl() or url
+    return raw.decode("utf-8", errors="replace"), final
+
+
+def _http_post_json(url: str, payload: dict, headers: dict, timeout: int = 30) -> dict:
+    if HAS_REQUESTS:
+        r = req_lib.post(url, headers=headers, json=payload, timeout=timeout)
+        r.raise_for_status()
+        return r.json()
+    import urllib.request
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    return json.loads(raw.decode("utf-8", errors="replace"))
+
+
+def _item_id_from_url(url: str) -> str:
+    """分享页 query 或路径末段里的作品 ID。短链参数 t=8011 这种短数字不算。"""
+    parsed = urlparse(url or "")
+    query = parse_qs(parsed.query)
+    for key in _ITEM_ID_KEYS:
+        for raw in query.get(key) or []:
+            val = str(raw or "").strip()
+            if _ITEM_ID_RE.fullmatch(val):
+                return val
+    tail = (parsed.path or "").rstrip("/").rsplit("/", 1)[-1]
+    if _ITEM_ID_RE.fullmatch(tail or ""):
+        return tail
+    return ""
+
+
+def _video_node(src: Any) -> dict:
+    if not isinstance(src, dict):
+        return {}
+    return {
+        "videoUrl": (src.get("video_url") or src.get("videoUrl") or "").strip(),
+        "width": src.get("width"),
+        "height": src.get("height"),
+        "size": src.get("size"),
+    }
+
+
+def _api_item_to_value(data: dict) -> dict:
+    """把 get_item_info 的 data 收成 build_media_specs 用的 workDetail.value。"""
+    attr = data.get("common_attr") or data.get("commonAttr") or {}
+    author = data.get("author") or {}
+    video = data.get("video") or {}
+    trans_in = video.get("transcoded_video") or video.get("transcodedVideo") or {}
+    trans = {}
+    if isinstance(trans_in, dict):
+        for key, src in trans_in.items():
+            trans[str(key)] = _video_node(src)
+    title = (attr.get("title") or "").strip()
+    desc = (attr.get("description") or "").strip()
+    cover = (
+        video.get("cover_url") or video.get("coverUrl")
+        or attr.get("cover_url") or attr.get("coverUrl") or ""
+    ).strip()
+    duration = video.get("duration_ms") or video.get("duration") or 0
+    item_id = str(attr.get("id") or attr.get("published_item_id") or "")
+    return {
+        "id": item_id,
+        "commonAttr": {"title": title, "description": desc, "id": item_id},
+        "author": {"name": (author.get("name") or "").strip()},
+        "video": {
+            "coverUrl": cover,
+            "duration": duration,
+            "originVideo": _video_node(video.get("origin_video") or video.get("originVideo") or {}),
+            "transcodedVideo": trans,
+        },
+    }
+
+
+def _fetch_item_info(item_id: str, page_url: str) -> dict:
+    host = (urlparse(page_url).hostname or "").lower()
+    if host.endswith("jimeng.jianying.com") or host.endswith("jimeng.com"):
+        base = f"https://{host}"
+    else:
+        base = "https://jimeng.jianying.com"
+    headers = _browser_headers(
+        referer=base + "/",
+        accept="application/json, text/plain, */*",
+    )
+    headers["Content-Type"] = "application/json"
+    headers["Origin"] = base
+    headers["appid"] = "581595"
+    body = _http_post_json(
+        base + "/mweb/v1/get_item_info",
+        {
+            "published_item_id": item_id,
+            "pack_item_opt": {"need_follow_info": True},
+        },
+        headers,
+    )
+    if str(body.get("ret")) != "0":
+        msg = (body.get("errmsg") or "").strip() or "即梦作品查询失败"
+        raise ValueError(msg)
+    data = body.get("data") or {}
+    if not isinstance(data, dict) or not data:
+        raise ValueError("即梦作品查询没有返回数据")
+    return data
+
+
+def load_jimeng_value(url: str, log_cb: Optional[Callable[..., None]] = None) -> dict:
+    """作品页内嵌的 workDetail；分享短链没有内嵌数据时，用跳转后的作品 ID 查接口。"""
+    def emit(msg: str) -> None:
+        if log_cb:
+            log_cb(msg, "info")
+
+    emit("拉取作品页 HTML…")
+    html, final_url = _http_get_text(url, _browser_headers())
+    emit(f"HTML 长度 {len(html)}，提取 workDetail…")
+    try:
+        return _parse_work_detail(html)
+    except ValueError as exc:
+        if "未找到 workDetail" not in str(exc):
+            raise
+    item_id = _item_id_from_url(final_url) or _item_id_from_url(url)
+    if not item_id:
+        raise ValueError("页面中未找到 workDetail 数据")
+    emit(f"分享页没有内嵌数据，按作品 ID {item_id} 查询…")
+    return _api_item_to_value(_fetch_item_info(item_id, final_url))
+
+
 def _parse_work_detail(html: str) -> dict:
     """从页面 HTML 提取 workDetail.value JSON。"""
     raw = html_mod.unescape(html or "")
@@ -186,7 +336,11 @@ def build_media_specs(value: dict) -> Tuple[dict, List[MediaItem]]:
     common = value.get("commonAttr") or {}
     author = value.get("author") or {}
     video = value.get("video") or {}
-    title = (common.get("title") or "").strip() or "即梦视频"
+    title = (
+        (common.get("title") or "").strip()
+        or (common.get("description") or "").strip()
+        or "即梦视频"
+    )
     author_name = (author.get("name") or "").strip() or "未知作者"
     cover = (video.get("coverUrl") or "").strip()
     duration = video.get("duration")
@@ -283,28 +437,7 @@ class ParseWorker(QThread):
             if not url or not looks_like_jimeng(url):
                 raise ValueError("不是有效的即梦链接")
             self._emit(f"识别链接：{url}")
-            headers = {
-                "User-Agent": UA_BROWSER,
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-                "Referer": JIMENG_REFERER,
-            }
-            self._emit("拉取作品页 HTML…")
-            if HAS_REQUESTS:
-                r = req_lib.get(url, headers=headers, timeout=30)
-                r.raise_for_status()
-                # 尽量按声明编码，否则 utf-8
-                r.encoding = r.apparent_encoding or r.encoding or "utf-8"
-                body = r.text
-            else:
-                import urllib.request
-                req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    raw = resp.read()
-                body = raw.decode("utf-8", errors="replace")
-
-            self._emit(f"HTML 长度 {len(body)}，提取 workDetail…")
-            value = _parse_work_detail(body)
+            value = load_jimeng_value(url, log_cb=self._emit)
             info, items = build_media_specs(value)
             self._emit(
                 f"解析成功：{info.get('author')} · {info.get('title')} · "
@@ -932,7 +1065,7 @@ class PageJimeng(QWidget):
 
         if probe and self._looks_like_douyin(probe) and not _is_jimeng(probe):
             handoff = text or raw_clip
-            self._log("检测到抖音/TikTok 链接，已自动切换到「抖音」分页…", "ok")
+            self._log("检测到抖音链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_douyin"):
                 pv.handoff_to_douyin(handoff, auto_start=True)
@@ -940,7 +1073,7 @@ class PageJimeng(QWidget):
 
         if probe and self._looks_like_bilibili(probe) and not _is_jimeng(probe):
             handoff = text or raw_clip
-            self._log("检测到 B站 链接，已自动切换到「B站」分页…", "ok")
+            self._log("检测到 B站 链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_bilibili"):
                 pv.handoff_to_bilibili(handoff, auto_start=True)
@@ -948,7 +1081,7 @@ class PageJimeng(QWidget):
 
         if probe and self._looks_like_youtube(probe) and not _is_jimeng(probe):
             handoff = text or raw_clip
-            self._log("检测到 YouTube 链接，已自动切换到「YouTube」分页…", "ok")
+            self._log("检测到 YouTube 链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_youtube"):
                 pv.handoff_to_youtube(handoff, auto_start=True)
@@ -956,7 +1089,7 @@ class PageJimeng(QWidget):
 
         if probe and self._looks_like_liblib(probe) and not _is_jimeng(probe):
             handoff = text or raw_clip
-            self._log("检测到 LibTV 链接，已自动切换到「LibTV」分页…", "ok")
+            self._log("检测到 LibTV 链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_liblib"):
                 pv.handoff_to_liblib(handoff, auto_start=True)

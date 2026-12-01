@@ -51,18 +51,13 @@ HOLD_PAGE_SECTIONS = frozenset({"assistant"})  # 助手 · 主手脚
 _PAGE_ATTR = {
     "overview": "page_overview",
     "fast": "page_fast",
-    "video": "page_douyin",
-    "audio": "page_audio",
-    "gallery": "page_gallery",
+    "download": "page_download",
     "boot": "page_boot",
     "paste": "page_paste",
     "img_proc": "page_img_proc",
-    "pixel_board": "page_pixel_board",
     "voice": "page_voice",
     "auk": "page_auk",
     "text_edit": "page_text_editor",
-    "gameassist": "page_gameassist",
-    "gamebrain": "page_gamebrain",
     "gamemeet": "page_gamemeet",
     "prompt": "page_prompt",
     "points": "page_points",
@@ -70,10 +65,10 @@ _PAGE_ATTR = {
     "shot": "page_shot",
     "region_rec": "page_region_rec",
     "ratio": "page_ratio",
-    "dir_link": "page_dir_link",
     "disk_analysis": "page_disk_analysis",
     "tz_fx": "page_tz_fx",
     "ollama": "page_ollama",
+    "yun": "page_yun",
 }
 
 
@@ -278,12 +273,6 @@ class ClockIdleController:
         # 语音克隆已拆到「音频处理」页的 CosVoice3 页签
         clone = getattr(getattr(host, "page_auk", None), "page_cosvoice3", None)
         if clone is not None and getattr(clone, "_state", "") == "synth":
-            return True
-        game = getattr(host, "page_gameassist", None)
-        if game is not None and getattr(game, "_state", "") == "busy":
-            return True
-        brain = getattr(host, "page_gamebrain", None)
-        if brain is not None and getattr(brain, "_state", "") == "busy":
             return True
         fast = getattr(host, "page_fast", None)
         if fast is not None and getattr(fast, "_recording", False):

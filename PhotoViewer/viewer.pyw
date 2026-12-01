@@ -2,11 +2,13 @@
 """极简看图 - 左右方向键/A D 切换, F11/双击 全屏, Esc 退出全屏或关闭, 滚轮缩放
 数字区 * 按图片比例调整窗口，画面铺满，不留黑边
 数字区 / ：按一下 100%，再按一下适当比例（大图缩小，小图不放大）。0 直接适当比例
-Del：确认后把当前图片放进回收站"""
+Del：确认后把当前图片放进回收站
+回车：新开资源管理器窗口并选中当前图片"""
 import ctypes
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -18,7 +20,7 @@ EXTS = {'.jpg','.jpeg','.png','.gif','.bmp','.webp','.tif','.tiff','.ico','.jfif
 BG = '#111111'
 TITLE_BG = '#000000'
 TITLE_FG = '#ffffff'
-TITLE = '桌面助手 v9.19·看图器'
+TITLE = '桌面助手 v9.20·看图器'
 TITLE_H = 32
 MIN_W, MIN_H = 200, 160
 try:
@@ -79,6 +81,14 @@ def recycle_file(path):
     rc = int(ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or 0)
     if rc != 0 or op.fAnyOperationsAborted or os.path.isfile(path):
         raise OSError('回收站失败 rc=%s' % rc)
+
+def reveal_file(path):
+    """新开一个资源管理器窗口，并选中这个文件。"""
+    path = os.path.abspath(path or '')
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError(path)
+    # /n 强制新窗口。已有同目录窗口时，单用 /select 会跳回旧窗口。
+    subprocess.Popen(['explorer', '/n,/select,', path])
 
 def nkey(s):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r'(\d+)', s)]
@@ -540,6 +550,8 @@ class Viewer:
         root.bind('<End>', self.last)
         root.bind('<Delete>', self.delete_current)
         root.bind('<KP_Delete>', self.delete_current)
+        root.bind('<Return>', self.reveal_current)
+        root.bind('<KP_Enter>', self.reveal_current)
         root.bind('<Escape>', self.esc)
         self.cv.bind('<Double-Button-1>', self.fs)
         root.bind('<MouseWheel>', self.wheel)
@@ -1068,6 +1080,21 @@ class Viewer:
             self.preload()
         finally:
             self._delete_busy = False
+        return 'break'
+
+    def reveal_current(self, e=None):
+        """回车：新开资源管理器窗口，并选中当前图片。"""
+        if not self.files or self.idx < 0 or self.idx >= len(self.files):
+            self._set_status('没有图片')
+            return 'break'
+        path = self.files[self.idx]
+        if not os.path.isfile(path):
+            self._set_status('文件不在了')
+            return 'break'
+        try:
+            reveal_file(path)
+        except Exception:
+            self._set_status('定位失败')
         return 'break'
 
     def _refresh_cfg(self):

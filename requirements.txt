@@ -1,7 +1,7 @@
-# Desktop Assistant v9.19 - core app dependencies
+# Desktop Assistant v9.20 - core app dependencies
 # Python 3.10 / 3.11 only, Windows 10+
 # Install: pip install -r requirements.txt
-# Run:     python mainv919.py
+# Run:     python mainv920.py
 #
 # System tools (not pip packages):
 #   winget install Gyan.FFmpeg

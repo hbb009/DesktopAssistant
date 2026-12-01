@@ -554,12 +554,47 @@ def _calendar_hint(query: str) -> str:
     return (head + " " + snippet).strip()
 
 
+def _search_chinese_web(query: str, limit: int) -> str:
+    from bs4 import BeautifulSoup
+
+    response = requests.get(
+        "https://www.so.com/s", params={"q": query}, timeout=10,
+        headers={"User-Agent": _UA, "Accept-Language": "zh-CN,zh;q=0.9"},
+    )
+    response.raise_for_status()
+    page = BeautifulSoup(response.content, "html.parser")
+    rows = []
+    seen = set()
+    for result in page.select("li.res-list"):
+        link = result.select_one("h3 a[href]")
+        if not link:
+            continue
+        title = link.get_text("", strip=True)
+        url = link.get("href", "").strip()
+        if not title or url in seen or not url.startswith(("http://", "https://")):
+            continue
+        seen.add(url)
+        detail = result.select_one(".res-desc, .res-rich, .res-summary")
+        snippet = detail.get_text(" ", strip=True)[:300] if detail else ""
+        rows.append(f"{len(rows) + 1}. {title[:160]}\n{url}\n{snippet}".strip())
+        if len(rows) >= limit:
+            break
+    return "\n\n".join(rows)
+
+
 def web_search(query: str, limit: int = 5) -> str:
-    """用必应取几条网页结果。失败时返回说明，不往外抛。"""
+    """中文优先使用 360 搜索，无可用结果时继续尝试必应。"""
     query = re.sub(r"\s+", " ", (query or "").strip())[:200]
     if not query:
         return "搜索词为空。"
     hint = _calendar_hint(query)
+    if _CJK_RE.search(query):
+        try:
+            results = _search_chinese_web(query, limit)
+        except requests.RequestException:
+            results = ""
+        if results:
+            return (hint + "\n\n" + results) if hint else results
     try:
         r = requests.get(
             "https://www.bing.com/search",

@@ -8,6 +8,7 @@ from .models import ModelConfig
 from .store import atomic_json,atomic_bytes
 from .workflows.planner import WORKFLOWS,DOC_MODES
 from .lengths import apply_length
+from .search import allows_search
 
 MODES={'web':('page','catalog'),'documents':tuple(DOC_MODES),'style':('build',),
        'outline':('new','modify','continue'),'fiction':('new','continue','revise','rewrite')}
@@ -73,11 +74,15 @@ def requested_save_format(text):
 
 def validate_intent(value,items):
     action=value.get('action')
+    if action=='search':
+        return {'action':'search'}
     if action in ('reply','clarify'):
         message=value.get('message')
         if not isinstance(message,str) or not message.strip(): raise ValueError('缺少回复内容')
         return {'action':action,'message':message[:2000]}
     if action!='task': raise ValueError('未知动作')
+    if not items['root']:
+        return {'action':'clarify','message':'这项任务需要读写文件。请选择工作目录，或告诉我工作目录的路径。'}
     workflow=value.get('workflow'); mode=value.get('mode')
     if workflow not in MODES or mode not in MODES[workflow]: raise ValueError('未知功能或操作')
     selected=value.get('files',[])
@@ -134,7 +139,8 @@ def validate_intent(value,items):
 
 def interpret(text,items,config,client,token,attempt,recent_context=''):
     attempt=Path(attempt); attempt.mkdir(parents=True,exist_ok=True)
-    items=focus_previous(items,text)
+    if items['root']:
+        items=focus_previous(items,text)
     atomic_json(attempt/'inventory.json',items)
     # The complete manifest remains on disk. If it cannot fit, don't silently
     # choose a subset: ask the user to narrow the material scope.
@@ -145,6 +151,7 @@ def interpret(text,items,config,client,token,attempt,recent_context=''):
     skills={key:label(path) for key,path in items['skills'].items()}
     system='''你是本地桌面助手的对话调度器。理解用户自然语言，只输出一个JSON对象，不调用工具，不虚构执行结果。
 一般聊天输出 {"action":"reply","message":"简短回答"}。缺少关键条件输出 {"action":"clarify","message":"一次只问必要问题"}。
+按关键词、描述或剧情在网上找资料、辨认作品，输出 {"action":"search"}。程序将实际搜索并显示来源。搜索无需网址、工作目录或保存格式。web/page 和 web/catalog 用于保存用户指定的网页。用户点名在本地文件中搜索时用 documents/search。
 任务输出 {"action":"task","workflow":"...","mode":"...","files":[],"skill":"","urls":[],"instruction":"完整合并后的用户要求","options":{},"message":"简短说明将做什么"}。
 workflow/mode：web=page(网页正文)/catalog(小说目录)；documents=summary,rewrite,proofread,translate,extract,compare,search,stats,replace,merge,split,convert,rename,classify,duplicates,copy,move；style=build(从小说提炼作者文风Skill)；outline=new,modify,continue；fiction=new,continue,revise,rewrite。
 “制作/提炼文风Skill”属于style；“加载/使用Skill写小说”属于fiction。提到风格但要求写正文仍是fiction。要求新建/修改/续篇大纲属于outline。
@@ -165,6 +172,8 @@ options可含chapters(本次数量默认3，1～80)、start_chapter(起始章号
         atomic_bytes(directory/'response.txt',str(raw).encode('utf-8'))
         try:
             intent=validate_intent(parse_object(raw),items)
+            if intent['action']=='search' and not allows_search(text):
+                raise ValueError('这是指定网址、本地材料或明确禁止联网的请求，请选适当的任务或回答。')
             if intent['action']=='task' and intent['mode']=='move' and not re.search(r'移动|挪|搬|\bmove\b',text,re.I):
                 raise ValueError('用户没有提出移动要求，不得执行移动')
             if intent['action']=='task' and intent['workflow']=='web' and any(u not in text for u in intent['options']['urls'].splitlines()):

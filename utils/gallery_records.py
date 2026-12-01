@@ -7,8 +7,8 @@ from utils.logger import get_logger
 
 log = get_logger(__name__)
 
-# pixiv 不做防重复记录（仅 EH 文件夹名 / hitomi zip 名）
-_KEYS = ("gallery_eh", "gallery_hitomi")
+# pixiv 不做防重复记录（仅 EH 文件夹名 / hitomi、nhentai 的 zip 名）
+_KEYS = ("gallery_eh", "gallery_hitomi", "gallery_nhentai")
 
 
 def _records_path(key: str) -> str:

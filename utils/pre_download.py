@@ -30,6 +30,7 @@ PLATFORMS = (
     "ehentai",
     "pixiv",
     "hitomi",
+    "nhentai",
 )
 
 # 解析失败 / 无法下载：移入此分类，不再自动重试
@@ -50,6 +51,7 @@ PLAT_LABEL = {
     "ehentai": "e-hentai",
     "pixiv": "Pixiv",
     "hitomi": "hitomi.la",
+    "nhentai": "nhentai.net",
     FAILED_PLAT: FAILED_LABEL,
 }
 
@@ -71,6 +73,7 @@ PLAT_WHITELIST_KEY = {
     "ehentai": "gallery_eh",
     "pixiv": "gallery_pixiv",
     "hitomi": "gallery_hitomi",
+    "nhentai": "gallery_nhentai",
 }
 
 # 预下载结束后 / 打开自动处理开关后，再次自动激活的间隔（秒）

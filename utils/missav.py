@@ -3,7 +3,9 @@
 # MissAV 解析（「其它视频」子页用）：只认视频页
 #   https://missav.live/cn/fpre-210
 #   https://missav.live/fpre-210
-# 可选两位语言前缀。番号里要有一段「-数字」，后面可以再接 -uncensored-leak 这类后缀。
+#   https://missav.live/dm58/cn/ipzz-423-uncensored-leak
+# 节点前缀（dm58/）和两位语言前缀都可以有，也可以没有。
+# 番号里要有一段「-数字」，后面可以再接 -uncensored-leak 这类后缀。
 # 栏目页（actresses、genres、uncensored-leak、today-hot 等）不是视频页。
 #
 # 播放地址写在页面里一段压缩脚本中，解压后是：
@@ -30,9 +32,11 @@ MA_UA = (
     "Chrome/122.0.0.0 Safari/537.36"
 )
 
-# 视频页。语言前缀可有可无。番号中含「-数字」，后缀如 -uncensored-leak 仍算同一页。
+# 视频页。节点前缀（dm58/）和语言前缀都可有可无。番号中含「-数字」。
 _MA_URL_RE = re.compile(
-    r"https?://(?:[\w-]+\.)?missav\.live/(?:[a-z]{2}/)?"
+    r"https?://(?:[\w-]+\.)?missav\.live/"
+    r"(?:[a-z]+\d+/)?"
+    r"(?:[a-z]{2}/)?"
     r"[a-z0-9]+(?:-[a-z0-9]+)*-\d+(?:-[a-z0-9]+)*"
     r"(?=[/?#&;\"'<\s\u4e00-\u9fff，。！？、；：]|$)",
     re.I,
@@ -247,7 +251,7 @@ def parse_missav(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[d
     url = extract_missav_url(url_text)
     if not url:
         raise MissAVError(
-            "不是 MissAV 视频页链接（需要 missav.live/…/番号，例如 …/cn/fpre-210 或 …/cn/mism-435-uncensored-leak）"
+            "不是 MissAV 视频页链接（需要 missav.live/…/番号，例如 …/cn/fpre-210、…/cn/mism-435-uncensored-leak 或 …/dm58/cn/ipzz-423-uncensored-leak）"
         )
     if log_cb:
         log_cb(f"识别 MissAV 链接：{url}")

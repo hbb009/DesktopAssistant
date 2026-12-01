@@ -119,7 +119,7 @@ def _restyle_about_title(lbl: QLabel) -> None:
         lbl.setStyleSheet(ss.replace(old, new, 1))
 
 
-# 白名单按下载子页：视频 4 + 音频 1 + 图集 3。汽水音乐单独一条。
+# 白名单按下载子页：视频 4 + 音频 1 + 图集 4。汽水音乐单独一条。
 _WHITELIST_GROUPS = (
     ("douyin", "视频下载", "抖音"),
     ("bilibili", "视频下载", "B站"),
@@ -129,6 +129,7 @@ _WHITELIST_GROUPS = (
     ("gallery_eh", "图集下载", "e-hentai"),
     ("gallery_pixiv", "图集下载", "Pixiv"),
     ("gallery_hitomi", "图集下载", "hitomi.la"),
+    ("gallery_nhentai", "图集下载", "nhentai.net"),
 )
 
 

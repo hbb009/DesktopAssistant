@@ -33,7 +33,7 @@ def main() -> int:
     os.chdir(ROOT)
     print("=" * 60)
     print("2/3 安装模型 写入 model/")
-    print("桌面助手 v9.19")
+    print("桌面助手 v9.20")
     print("=" * 60)
     print()
     print("本步只下载权重；模型相关 pip 包由 B安装.bat 一起安装。")

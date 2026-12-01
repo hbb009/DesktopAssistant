@@ -1,0 +1,502 @@
+# utils/yun_host.py
+# 桌面助手里的「文件传输站」接 D:\Yun，不搬数据、不改 Yun 源码。
+# 8765 上已经有传输站就直接用；没有才在本进程里拉起，关程序时只停自己拉起的那一份。
+
+from __future__ import annotations
+
+import http.client
+import importlib.util
+import json
+import msvcrt
+import os
+import sqlite3
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
+
+from utils.logger import get_logger
+
+log = get_logger(__name__)
+
+YUN_DIR = Path(r"D:\Yun")
+DATA_DIR = YUN_DIR / "数据"
+PORT = 8765
+LOCAL = f"http://127.0.0.1:{PORT}"
+MAX_FILE = 16 * 1024 ** 3
+
+_guard = threading.Lock()
+_boot_lock = threading.Lock()
+_remote_guard = threading.Lock()
+_mod = None
+_state = {
+    "owned": False,
+    "handle": None,
+    "servers": [],
+    "station": None,
+    "thread": None,
+}
+_remote = {"origin": "", "cookie": "", "host": "", "port": 0}
+
+
+class YunError(Exception):
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def _load():
+    global _mod
+    if _mod is not None:
+        return _mod
+    script = YUN_DIR / "yun.py"
+    if not script.is_file():
+        raise YunError("没有找到 D:\\Yun。")
+    sys.path.insert(0, str(YUN_DIR))
+    try:
+        spec = importlib.util.spec_from_file_location("desktop_assistant_yun", script)
+        if spec is None or spec.loader is None:
+            raise YunError("D:\\Yun\\yun.py 无法加载。")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except YunError:
+        raise
+    except Exception as exc:
+        log.exception("加载 Yun 失败")
+        raise YunError(f"加载传输站失败：{exc}") from exc
+    finally:
+        try:
+            sys.path.remove(str(YUN_DIR))
+        except ValueError:
+            pass
+    _mod = mod
+    return mod
+
+
+def _target(override=None):
+    if override is not None:
+        return override
+    with _remote_guard:
+        if _remote["origin"]:
+            return (_remote["host"], int(_remote["port"]), _remote["origin"], _remote["cookie"])
+    return ("127.0.0.1", PORT, LOCAL, "")
+
+
+def remote_active() -> bool:
+    with _remote_guard:
+        return bool(_remote["origin"])
+
+
+def clear_remote() -> None:
+    with _remote_guard:
+        _remote.update(origin="", cookie="", host="", port=0)
+
+
+def owned() -> bool:
+    with _guard:
+        thread = _state.get("thread")
+        return bool(_state.get("owned")) and thread is not None and thread.is_alive()
+
+
+def parse_invite(text: str):
+    """邀请地址 → (origin, ticket, host, port)。不访问网络。"""
+    raw = (text or "").strip()
+    if not raw:
+        raise YunError("请先粘贴对方的邀请地址。")
+    if "://" not in raw:
+        raw = "http://" + raw
+    parts = urlsplit(raw)
+    if parts.scheme != "http":
+        raise YunError("请粘贴 http 的邀请地址。")
+    host = parts.hostname or ""
+    if not host:
+        raise YunError("邀请地址无效。")
+    if host in ("127.0.0.1", "localhost"):
+        raise YunError("这是本机控制台地址。请粘贴发给其它电脑的局域网邀请地址。")
+    port = parts.port or PORT
+    ticket = ""
+    for bag in (parts.fragment, parts.query):
+        if not bag or ticket:
+            continue
+        found = parse_qs(bag, keep_blank_values=False).get("join") or []
+        if found and found[0].strip():
+            ticket = found[0].strip()
+    if not ticket:
+        raise YunError("地址里没有配对码。在对方电脑上复制完整邀请地址。")
+    origin = f"http://{host}:{port}"
+    return origin, ticket, host, port
+
+
+def _device_cookie(headers) -> str:
+    for key, value in headers or ():
+        if str(key).lower() != "set-cookie":
+            continue
+        piece = str(value).split(";", 1)[0].strip()
+        if piece.lower().startswith("yun_device="):
+            return piece.split("=", 1)[1].strip()
+    return ""
+
+
+def _open(method: str, path: str, body=None, headers=None, timeout=20, target=None):
+    host, port, origin, cookie = _target(target)
+    hdrs = dict(headers or {})
+    if method == "POST":
+        hdrs.setdefault("X-Yun", "1")
+        hdrs.setdefault("Origin", origin)
+    if cookie:
+        hdrs["Cookie"] = "yun_device=" + cookie
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, raw, resp.getheaders()
+    except OSError as exc:
+        raise YunError("连接中断，请检查传输站是否在运行。") from exc
+    finally:
+        conn.close()
+
+
+def _exchange(method: str, path: str, body=None, headers=None, timeout=20, target=None):
+    status, raw, _headers = _open(
+        method, path, body=body, headers=headers, timeout=timeout, target=target,
+    )
+    return status, raw
+
+
+def _as_json(status: int, raw: bytes):
+    if not raw:
+        value = {}
+    else:
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError):
+            value = {}
+    if status >= 400:
+        message = value.get("error") if isinstance(value, dict) else None
+        raise YunError(message or "请求失败，请重试。")
+    return value
+
+
+def get_json(path: str, timeout=20):
+    status, raw = _exchange("GET", path, timeout=timeout)
+    return _as_json(status, raw)
+
+
+def join_remote(text: str, name: str, password: str = "") -> dict:
+    """用邀请地址加入对方的传输站。成功后，本模块的请求都发往对方。"""
+    origin, ticket, host, port = parse_invite(text)
+    label = (name or "").strip()[:40]
+    if not label:
+        raise YunError("请填写这台电脑的名称。")
+    body = json.dumps(
+        {"ticket": ticket, "name": label, "password": password or ""},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    status, raw, headers = _exchange_with_headers(
+        "POST",
+        "/api/join",
+        body=body,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": str(len(body)),
+        },
+        target=(host, port, origin, ""),
+    )
+    _as_json(status, raw)
+    cookie = _device_cookie(headers)
+    if not cookie:
+        raise YunError("对方没有收下这台电脑。")
+    with _remote_guard:
+        _remote.update(origin=origin, cookie=cookie, host=host, port=port)
+    try:
+        me = get_json("/api/me")
+    except Exception:
+        clear_remote()
+        raise
+    if not isinstance(me, dict) or me.get("admin") is True:
+        clear_remote()
+        raise YunError("这个地址是主机控制台，请粘贴发给其它电脑的局域网邀请地址。")
+    return me
+
+
+def _exchange_with_headers(method: str, path: str, body=None, headers=None, timeout=20, target=None):
+    return _open(method, path, body=body, headers=headers, timeout=timeout, target=target)
+
+
+def download_file(item_id: int, target_path) -> None:
+    """把对方传输站上的文件保存到本机路径。"""
+    host, port, _origin, cookie = _target()
+    hdrs = {}
+    if cookie:
+        hdrs["Cookie"] = "yun_device=" + cookie
+    conn = http.client.HTTPConnection(host, port, timeout=None)
+    path = Path(target_path)
+    try:
+        conn.request("GET", f"/api/download/{int(item_id)}", headers=hdrs)
+        resp = conn.getresponse()
+        if resp.status >= 400:
+            raw = resp.read(8192)
+            _as_json(resp.status, raw)
+            raise YunError("下载失败。")
+        with path.open("wb") as handle:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                handle.write(chunk)
+    except YunError:
+        if path.is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
+    except OSError as exc:
+        if path.is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise YunError("连接中断，请检查传输站是否在运行。") from exc
+    finally:
+        conn.close()
+
+
+def post_json(path: str, payload=None, timeout=20):
+    body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {}
+    if body is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+        headers["Content-Length"] = str(len(body))
+    status, raw = _exchange("POST", path, body=body, headers=headers, timeout=timeout)
+    return _as_json(status, raw)
+
+
+def _alive(timeout=0.6) -> bool:
+    try:
+        me = get_json("/api/me", timeout=timeout)
+    except YunError:
+        return False
+    return isinstance(me, dict) and me.get("admin") is True
+
+
+def _watch(station, servers, handle, mod):
+    try:
+        while not station.stop.wait(10):
+            try:
+                with station.db() as db:
+                    db.execute(
+                        "DELETE FROM devices WHERE last_seen<=?",
+                        (time.time() - mod.PAIR_TIMEOUT,),
+                    )
+            except Exception:
+                log.exception("清理过期配对失败")
+    finally:
+        for srv in servers:
+            try:
+                srv.shutdown()
+            except Exception:
+                log.exception("停止传输站端口失败")
+        try:
+            handle.close()
+        except Exception:
+            log.exception("释放传输站锁失败")
+        with _guard:
+            if _state.get("thread") is threading.current_thread():
+                _state["owned"] = False
+                _state["handle"] = None
+                _state["servers"] = []
+                _state["station"] = None
+
+
+def _release_failed(handle, servers, started=()):
+    for srv in started:
+        try:
+            srv.shutdown()
+        except Exception:
+            pass
+    for srv in servers:
+        try:
+            srv.server_close()
+        except Exception:
+            pass
+    try:
+        handle.close()
+    except Exception:
+        pass
+
+
+def _start_locked() -> dict:
+    mod = _load()
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    handle = (DATA_DIR / "station.lock").open("a+b")
+    handle.seek(0)
+    try:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        handle.close()
+        if _alive():
+            return {"ok": True, "owned": False, "message": "已连接"}
+        return {"ok": False, "owned": False, "message": "这个数据目录已有传输站，但本机控制台没有响应。"}
+    ips = []
+    try:
+        ips = list(mod.lan_addresses())
+    except Exception:
+        log.exception("读取局域网地址失败")
+    ip = str(ips[0]) if ips else ""
+    url = f"http://{ip}:{PORT}" if ip else LOCAL
+    servers = []
+    started = []
+    try:
+        binds = [("127.0.0.1", True, LOCAL)]
+        if ip:
+            binds.append((ip, False, url))
+        for host, admin, origin in binds:
+            srv = mod.Server((host, PORT), mod.Handler)
+            srv.admin = admin
+            srv.origin = origin
+            srv.authority = urlsplit(origin).netloc
+            servers.append(srv)
+        station = mod.Station(DATA_DIR.resolve(), url)
+        for srv in servers:
+            srv.station = station
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            started.append(srv)
+    except YunError:
+        _release_failed(handle, servers, started)
+        raise
+    except OSError:
+        _release_failed(handle, servers, started)
+        log.exception("启动传输站失败")
+        if _alive():
+            return {"ok": True, "owned": False, "message": "已连接"}
+        return {"ok": False, "owned": False, "message": f"{PORT} 端口打不开。请关掉占用它的程序后再试。"}
+    except Exception as exc:
+        _release_failed(handle, servers, started)
+        log.exception("启动传输站失败")
+        return {"ok": False, "owned": False, "message": f"传输站没有启动：{exc}"}
+    thread = threading.Thread(
+        target=_watch, args=(station, servers, handle, mod), daemon=True, name="yun-station",
+    )
+    _state.update(owned=True, handle=handle, servers=servers, station=station, thread=thread)
+    thread.start()
+    message = "已连接" if ip else "已连接。没有局域网地址，手机暂时扫不了码。"
+    return {"ok": True, "owned": True, "message": message}
+
+
+def ensure() -> dict:
+    """保证本机控制台能用。返回 ok / message / owned。"""
+    with _boot_lock:
+        return _ensure_locked()
+
+
+def _ensure_locked() -> dict:
+    thread = None
+    with _guard:
+        station = _state.get("station")
+        thread = _state.get("thread")
+        stopping = station is not None and station.stop.is_set()
+    if thread is not None and stopping:
+        thread.join(timeout=3)
+    if _alive():
+        owned = False
+        with _guard:
+            owned = bool(_state.get("owned")) and _state.get("thread") is not None and _state["thread"].is_alive()
+        return {"ok": True, "owned": owned, "message": "已连接"}
+    with _guard:
+        if _alive(timeout=0.4):
+            owned = bool(_state.get("owned"))
+            return {"ok": True, "owned": owned, "message": "已连接"}
+        try:
+            return _start_locked()
+        except YunError as exc:
+            return {"ok": False, "owned": False, "message": exc.message}
+
+
+def shutdown() -> None:
+    """只停本程序拉起的传输站。已经在跑的 Yun 不动。"""
+    thread = None
+    with _guard:
+        station = _state.get("station")
+        thread = _state.get("thread")
+        if not _state.get("owned") or station is None:
+            return
+        station.stop.set()
+    if thread is not None:
+        thread.join(timeout=3)
+
+
+def upload(path: Path, on_progress=None) -> dict:
+    file_path = Path(path)
+    size = file_path.stat().st_size
+    if size > MAX_FILE:
+        raise YunError("超过单次传输大小限制。")
+
+    class _Reader:
+        def __init__(self):
+            self._file = file_path.open("rb")
+            self.sent = 0
+            self._last = 0.0
+
+        def read(self, n):
+            chunk = self._file.read(n)
+            self.sent += len(chunk)
+            now = time.monotonic()
+            if on_progress and (self.sent == size or now - self._last >= 0.05):
+                self._last = now
+                on_progress(self.sent, size)
+            return chunk
+
+        def close(self):
+            self._file.close()
+
+    reader = _Reader()
+    try:
+        status, raw = _exchange(
+            "POST",
+            "/api/upload",
+            body=reader,
+            headers={
+                "Content-Length": str(size),
+                "Content-Type": "application/octet-stream",
+                "X-Filename": quote(file_path.name, safe="-_.!~*'()"),
+            },
+            timeout=None,
+        )
+    finally:
+        reader.close()
+    return _as_json(status, raw)
+
+
+def local_file(item_id: int):
+    """收件箱里这份文件的本机路径。不在数据目录里的不返回。"""
+    db_path = DATA_DIR / "收件箱.sqlite3"
+    if not db_path.is_file():
+        return None
+    try:
+        db = sqlite3.connect(str(db_path), timeout=5)
+        db.execute("PRAGMA query_only=ON")
+    except sqlite3.Error:
+        log.exception("读取收件箱失败")
+        return None
+    try:
+        row = db.execute(
+            "SELECT path FROM items WHERE id=? AND kind='file' AND ready=1",
+            (int(item_id),),
+        ).fetchone()
+    except sqlite3.Error:
+        log.exception("读取收件箱条目失败")
+        return None
+    finally:
+        db.close()
+    if not row or not row[0]:
+        return None
+    files = (DATA_DIR / "文件").resolve()
+    target = (DATA_DIR / row[0]).resolve()
+    if files != target and files not in target.parents:
+        return None
+    if not target.is_file():
+        return None
+    return target

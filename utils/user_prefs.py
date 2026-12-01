@@ -31,11 +31,11 @@ _PREFS_VERSION = 1
 # 只决定「画在哪」。没有 user.txt 的新安装用这份顺序和分类。
 # 页面的空闲跳转 / 按住不切仍按 ui_main._SIDE_SECTION_MAP，不跟这里的标题槽位走。
 DEFAULT_SIDE_ORDER = (
-    "video", "audio", "gallery", "fast", "shot", "region_rec",
+    "download", "fast", "shot", "region_rec",
     "@hdr:assistant",
     "boot", "paste", "img_proc", "video_proc", "voice", "auk", "points", "ratio", "prompt", "text_edit",
     "@hdr:tool",
-    "ollama", "tz_fx", "sub_usage", "pixel_board", "dir_link", "disk_analysis", "gameassist", "gamebrain", "gamemeet",
+    "ollama", "yun", "tz_fx", "sub_usage", "disk_analysis", "gamemeet",
 )
 
 # 本程序 user.txt 必须具备的顶层段（至少命中这些才算「像本程序配置」）
@@ -149,7 +149,7 @@ def other_whitelist_patterns(wl: Optional[dict] = None) -> list:
 def default_clipboard_whitelist() -> Dict[str, list]:
     """预下载域名白名单默认值（关于页可编辑，按下载子页分组）。
 
-    视频 4 条（抖音 / B站 / YouTube / 其它视频）+ 音频 1 条（汽水音乐）+ 图集 3 条。
+    视频 4 条（抖音 / B站 / YouTube / 其它视频）+ 音频 1 条（汽水音乐）+ 图集 4 条。
     其它视频含即梦、LibTV、XVideos、Pornhub、MissAV、x.com。汽水单独成键，检测时必须早于 douyin.com。
     匹配规则：只认剪贴板里 https 链接。条目可以是主机名（www.douyin.com 可命中 douyin.com），
     也可以带路径前缀（music.douyin.com/qishui）。正文里提到域名不算。
@@ -175,6 +175,7 @@ def default_clipboard_whitelist() -> Dict[str, list]:
         "gallery_eh": ["e-hentai.org", "exhentai.org"],
         "gallery_pixiv": ["pixiv.net"],
         "gallery_hitomi": ["hitomi.la"],
+        "gallery_nhentai": ["nhentai.net"],
     }
 
 
@@ -326,6 +327,8 @@ def default_prefs() -> Dict[str, Any]:
         "ui": {
             "theme": "dark",   # light | dark（默认深色）
             "scale": 1.0,      # 界面缩放：0.75 / 1.0 / 1.25 / 1.5
+            # 屏幕取色：开=Ctrl+2 可取色；关=只能点「取色」按钮。缺省视为开。
+            "color_pick_hotkey": True,
             # 主窗口尺寸（逻辑像素；出厂默认 / 最小 960×776，可放大）
             "window_w": 960,
             "window_h": 776,
@@ -333,6 +336,8 @@ def default_prefs() -> Dict[str, Any]:
             "side_order": list(DEFAULT_SIDE_ORDER),
             # 侧栏分区标题自定义（assistant / tool 等）；空则用出厂名
             "section_names": {},
+            # 各主页面里上次停下的子分页（稳定键，不是页签文字）
+            "sub_pages": {},
         },
         # 公共下载根目录（系统总览「公共保存」；各业务子目录由此派生）
         "save_path_base": "",
@@ -362,27 +367,15 @@ def default_prefs() -> Dict[str, Any]:
             "save_path": "",
             "model_dir": "",
         },
-        "gameassist": {
-            "sources": [],
-            "groups": [],   # 知识库用户分类：[{gid,title,active}]；「未分类」为内置，不存
-            "base_url": "https://api.deepseek.com/v1",
-            "api_key": "",
-            "model": "",
-        },
-        "gamebrain": {
-            "sources": [],
-            "groups": [],
-            "base_url": "https://openrouter.ai/api/v1",
-            "api_key": "",  # 留空：在页面填写，或用环境变量 OPENROUTER_API_KEY
-            "model": "typesafe/jev-1.13",
-        },
+        # 游戏助手 / 游戏大脑的默认段已随页面拆到 D:\Back\v9.19\other。
+        # 旧 user.txt 里的 gameassist、gamebrain 段仍会保留，只是没有页面再读。
         "digital_human": {
             "image": "",
             "audio": "",
             "save_path": "",
         },
         # 图集下载页（间隔 / 保存路径 / 勾选等）
-        # hitomi 嵌套段：公共根目录下的 hitomi.la（与 e-hentai.org / pixiv 同级）
+        # hitomi / nhentai 嵌套段：公共根目录下的 hitomi.la / nhentai.net（与 e-hentai.org / pixiv 同级）
         "gallery": {
             "save_path": "",
             "delay_ms": 1200,
@@ -390,6 +383,7 @@ def default_prefs() -> Dict[str, Any]:
             # 页底「已下记录」左侧开关：开=读 downloaded.txt 的 e-hentai 段防重下
             "check_records": True,
             "hitomi": {"save_path": "", "check_records": True},
+            "nhentai": {"save_path": "", "check_records": True},
         },
         # 图集下载 · Pixiv 分页（独立于 e-hentai 的保存路径等）
         "gallery_pixiv": {
@@ -409,11 +403,13 @@ def default_prefs() -> Dict[str, Any]:
             "clipboard_owner": "",
             # 静默复制（全局 F7，把前台选中文字推入归属页）总开关；关=注销 F7
             "silent_copy": True,
+            # 粘贴助手第一行复制记录：原文，旧在前、新在后，最多 100 条
+            "history": [],
             "whitelist": default_clipboard_whitelist(),
         },
         # 视频下载页（抖音/B站/YouTube/其它视频）：各子页保存路径
         # 其它视频（即梦 / LibTV / XVideos / Pornhub / MissAV / x.com）共用 other，统一落到公共保存根下 Video
-        # check_records：页底已下记录开关。开=按即梦/LibTV/XVideos/Pornhub/MissAV/x.com 的类型和画质跳过 downloaded.txt 里已有的那一档
+        # check_records：视频下载页的整页「防」，记在隐藏记录条上。信息区六个平台各自的开关在 check_records_plats，互不影响。
         "video": {
             "douyin": {"save_path": ""},
             "bilibili": {"save_path": ""},
@@ -497,18 +493,7 @@ def default_prefs() -> Dict[str, Any]:
             "upscale_scale": 4,       # 2 … 6
             "active_op": "scale",     # scale | upscale | split | matting | more
         },
-        # 像素画板：画板和行走各记各的。行走沿用 cell/colors/name/dollar；画板用 art_*。图本身不进 user.txt。
-        "pixel_board": {
-            "save_path": "",
-            "cell": 48,
-            "colors": 0,
-            "stride": 2,
-            "leg": 42,
-            "fps": 8,
-            "four": False,
-            "dollar": True,
-            "name": "角色",
-        },
+        # 像素画板默认段已随页面拆到 D:\Back\v9.19\other\像素画板。
         "timezone_fx": {
             "cities": [
                 "洛杉矶", "纽约", "伦敦", "巴黎",
@@ -802,7 +787,7 @@ def save_user_prefs(prefs: Dict[str, Any]) -> bool:
         for key in (
             *_APP_SECTIONS,
             "gallery", "gallery_pixiv", "points_calc", "sub_usage", "clipboard_auto",
-            "video", "region_record", "voice_input", "voice_clone", "gameassist", "gamebrain", "digital_human",
+            "video", "region_record", "voice_input", "voice_clone", "digital_human",
             "photo_viewer", "md_reader",
         ):
             if not isinstance(payload.get(key), dict):

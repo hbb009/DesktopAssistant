@@ -1,6 +1,7 @@
 # pages/page_video_proc.py
 # 视频处理：把视频拖进来，抽出音轨，存到公共保存的「其它视频」。
-# 左半列：上面三分之一是操作，下面三分之二是结果。右半列先空着。
+# 左半列：上面三分之一是操作，下面三分之二是结果。
+# 右半列：目录映射（新建映射、映射记录），顶对齐。
 
 import os
 
@@ -16,6 +17,7 @@ from styles.style_all import (
     apply_std_button, apply_simple_record,
     CARD_LEFT_GAP, CARD_RIGHT_GAP, CARD_TOP_GAP,
 )
+from pages.dir_link_panel import DirLinkPanel
 from utils.logger import get_logger
 from utils.video_audio_extract import (
     FORMATS, ExtractCancelled, ExtractError, extract_to_file, ffmpeg_bin,
@@ -158,11 +160,12 @@ class _DropHint(QLabel):
 
 
 class _HalfHost(QWidget):
-    """左半列按页面宽度的一半摆，右半留空。内容变宽时这一列不再跟着变。"""
+    """左半列按页面宽度的一半摆。右半列顶对齐放目录映射。内容变宽时列宽不再跟着变。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pane = None
+        self._right = None
         self._placing = False
         self.setMinimumSize(0, 0)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -182,6 +185,12 @@ class _HalfHost(QWidget):
         pane.show()
         self._place()
 
+    def set_right(self, pane):
+        self._right = pane
+        pane.setParent(self)
+        pane.show()
+        self._place()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._place()
@@ -192,18 +201,31 @@ class _HalfHost(QWidget):
 
     def _place(self):
         pane = self._pane
-        if pane is None or self._placing:
+        right = self._right
+        if (pane is None and right is None) or self._placing:
             return
         w = self.width()
         h = self.height()
         if w <= 1 or h <= 1:
             return
         lw = w // 2
-        if pane.x() == 0 and pane.y() == 0 and pane.width() == lw and pane.height() == h:
+        gap = 12
+        rx = lw + gap
+        rw = max(0, w - rx)
+        same_left = pane is None or (
+            pane.x() == 0 and pane.y() == 0 and pane.width() == lw and pane.height() == h
+        )
+        same_right = right is None or (
+            right.x() == rx and right.y() == 0 and right.width() == rw and right.height() == h
+        )
+        if same_left and same_right:
             return
         self._placing = True
         try:
-            pane.setGeometry(0, 0, lw, h)
+            if pane is not None:
+                pane.setGeometry(0, 0, lw, h)
+            if right is not None:
+                right.setGeometry(rx, 0, rw, h)
         finally:
             self._placing = False
 
@@ -244,7 +266,7 @@ class _AudioRow(QWidget):
             log.exception("打开音频失败")
 
 class PageVideoProc(QWidget):
-    """左半列锁在页面一半：上面三分之一拖入，下面三分之二是结果。"""
+    """左半列锁在页面一半：上面三分之一拖入，下面三分之二是结果。右半列顶对齐放目录映射。"""
 
     _SECTION_HDR_H = 30
     _ROW_TOP_PAD = max(2, CARD_TOP_GAP - 10)
@@ -402,7 +424,19 @@ class PageVideoProc(QWidget):
         card_right.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         left.addWidget(card_right, 2)
 
+        col_right = QWidget()
+        col_right.setMinimumWidth(0)
+        col_right.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        right = QVBoxLayout(col_right)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        self.dir_link = DirLinkPanel()
+        self.dir_link.cb_admin.toggled.connect(self._mark_dirty)
+        right.addWidget(self.dir_link, 0, Qt.AlignTop)
+        right.addStretch(1)
+
         body.set_pane(col_left)
+        body.set_right(col_right)
         root.addWidget(body, 1)
         self._col_host = body
         self._arm_drop_targets(self)
@@ -426,13 +460,19 @@ class PageVideoProc(QWidget):
         self._theme_titles.append(lbl)
 
     def _arm_drop_targets(self, root) -> None:
-        """整页接收拖入。子控件自己拒绝时，系统会先离开再进入，窗口就闪一下。"""
+        """整页接收拖入。子控件自己拒绝时，系统会先离开再进入，窗口就闪一下。
+
+        目录映射自己收下拖放，不把它当成要抽音轨的视频。
+        """
+        skip = getattr(self, "dir_link", None)
         widgets = [root]
         try:
             widgets.extend(root.findChildren(QWidget))
         except Exception:
             pass
         for widget in widgets:
+            if skip is not None and (widget is skip or skip.isAncestorOf(widget)):
+                continue
             if getattr(widget, "_video_drop_armed", False):
                 continue
             widget._video_drop_armed = True
@@ -454,8 +494,19 @@ class PageVideoProc(QWidget):
         self.combo_fmt.setCurrentIndex(idx if idx >= 0 else 0)
         self.combo_fmt.blockSignals(False)
 
+    def apply_dir_link(self, data: dict):
+        panel = getattr(self, "dir_link", None)
+        if panel is not None:
+            panel.apply_settings(data)
+
     def export_settings(self) -> dict:
         return {"format": self.combo_fmt.currentData() or "copy"}
+
+    def export_dir_link(self) -> dict:
+        panel = getattr(self, "dir_link", None)
+        if panel is None:
+            return {}
+        return panel.export_settings()
 
     def shutdown(self):
         self._stop_all = True
@@ -482,6 +533,9 @@ class PageVideoProc(QWidget):
             f"#{scroll.objectName()}{{background:transparent;border:none;}}"
         )
         self._style_op_log()
+        panel = getattr(self, "dir_link", None)
+        if panel is not None:
+            panel.refresh_theme()
 
     def _paint_drop(self):
         self.drop_zone.setStyleSheet(

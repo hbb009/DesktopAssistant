@@ -1452,15 +1452,15 @@ class PageGameMeet(QWidget):
             self._notify(tip, error=False)
             return False, tip
         if self._role != "host" or not self._host:
-            tip = "游戏会议推送需本机主持会议"
+            tip = "小会议推送需本机主持会议"
             self._notify(tip, error=False)
             return False, tip
         if not self._page_in_foreground():
-            tip = "请先切到「游戏会议」页再按 F7"
+            tip = "请先切到「小会议」页再按 F7"
             self._notify(tip, error=False)
             return False, tip
         if not self._copy_sync_enabled():
-            tip = "侧栏复制归属未指向游戏会议"
+            tip = "侧栏复制归属未指向小会议"
             self._notify(tip, error=False)
             return False, tip
         # 注意：不要拦 _clip_suppress。F7 捕获期间 MainWindow 会 begin_clip_suppress，

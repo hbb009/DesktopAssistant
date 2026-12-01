@@ -62,7 +62,7 @@ from utils.gallery_records import (
     read_record_file_lines, merge_record_lines,
     records_path as _gallery_records_path,
 )
-from utils.records_dialog_ui import RecordsTotalBar
+from pages.record_list_dialog import RecordListDialog, classify_gallery
 
 try:
     import requests as req_lib
@@ -675,6 +675,118 @@ def parse_hitomi_gallery(session, gallery_id, log=None, cancel_flag=None, title_
         "title": title,
         "site": "hitomi.la",
         "source_url": source_url,
+        "gallery_id": gid,
+        "images": images,
+        "download_as_zip": True,
+    }
+
+
+_NHENTAI_GALLERY_RE = re.compile(
+    r"nhentai\.net/g/(\d+)",
+    re.I,
+)
+_NHENTAI_CDN = "https://i.nhentai.net/"
+_NHENTAI_REFERER = "https://nhentai.net/"
+_NHENTAI_PAGE_EXT = {".webp", ".jpg", ".jpeg", ".png", ".gif"}
+
+
+def extract_nhentai_id(text: str) -> int:
+    """从文本中提取 nhentai.net 图库 ID。只认 /g/数字/。"""
+    m = _NHENTAI_GALLERY_RE.search(text or "")
+    if not m:
+        raise ValueError("未找到 nhentai.net 图库 ID（请粘贴 /g/数字/ 链接）")
+    return int(m.group(1))
+
+
+def parse_nhentai_gallery(session, gallery_id, log=None, cancel_flag=None, title_callback=None) -> dict:
+    """解析 nhentai.net 图库。
+
+    元数据走 /api/v2/galleries/{id}。图片地址是
+    https://i.nhentai.net/ 加上 pages[].path，下载时要带 Referer。
+    """
+    gid = int(gallery_id)
+
+    def _cancelled():
+        return bool(cancel_flag and cancel_flag[0])
+
+    if _cancelled():
+        raise RuntimeError("用户取消")
+    if log:
+        log(f"正在获取图库 {gid} …", "info")
+    api = f"https://nhentai.net/api/v2/galleries/{gid}"
+    try:
+        resp = session.get(
+            api,
+            headers={
+                "Referer": f"https://nhentai.net/g/{gid}/",
+                "Accept": "application/json",
+            },
+            timeout=30,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:
+        raise RuntimeError(f"图库元数据获取失败：{e}") from e
+    if not isinstance(data, dict):
+        raise RuntimeError("图库元数据不是 JSON 对象")
+    if _cancelled():
+        raise RuntimeError("用户取消")
+
+    title_obj = data.get("title") if isinstance(data.get("title"), dict) else {}
+    title = (
+        title_obj.get("japanese")
+        or title_obj.get("english")
+        or title_obj.get("pretty")
+        or f"nhentai_{gid}"
+    )
+    title = str(title).strip() or f"nhentai_{gid}"
+    if callable(title_callback):
+        try:
+            if title_callback(title) is True:
+                return {"record_hit": title}
+        except Exception:
+            pass
+
+    pages = [p for p in (data.get("pages") or []) if isinstance(p, dict)]
+    try:
+        pages.sort(key=lambda p: int(p.get("number") or 0))
+    except (TypeError, ValueError):
+        pass
+    if not pages:
+        raise RuntimeError("图库无图片列表")
+
+    images = []
+    for i, page in enumerate(pages):
+        if _cancelled():
+            raise RuntimeError("用户取消")
+        path = str(page.get("path") or "").strip().lstrip("/")
+        if not path:
+            continue
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in _NHENTAI_PAGE_EXT:
+            ext = ".webp"
+        if path.lower().startswith("http://") or path.lower().startswith("https://"):
+            url = path
+        else:
+            url = _NHENTAI_CDN + path
+        name = f"{i + 1:04d}"
+        images.append({
+            "url": url,
+            "url_alts": [],
+            "referer": _NHENTAI_REFERER,
+            "index": i + 1,
+            "name": name,
+            "zip_name": f"{name}{ext}",
+            "ext": ext,
+        })
+    if not images:
+        raise RuntimeError("未能生成任何图片地址")
+    if log:
+        log(f"解析完成：{title[:60]} · {len(images)} 张 · 将打成单个 .zip", "ok")
+    return {
+        "title": title,
+        "site": "nhentai.net",
+        "source_url": f"https://nhentai.net/g/{gid}/",
         "gallery_id": gid,
         "images": images,
         "download_as_zip": True,
@@ -3002,6 +3114,61 @@ class HitomiParseWorker(QThread):
                 self.err.emit(str(e).strip() or repr(e))
 
 
+class NhentaiParseWorker(QThread):
+    ok = pyqtSignal(dict)
+    err = pyqtSignal(str)
+    log = pyqtSignal(str, str)
+
+    def __init__(self, url_text: str, cancel_flag=None, *, check_records=False, known_titles=None):
+        super().__init__()
+        self.check_records = check_records
+        self.known_titles = known_titles
+        self.duplicate_title = ""
+        self.gallery_id = None
+        self.url_text = url_text
+        self._cancel = cancel_flag if cancel_flag is not None else [False]
+
+    def run(self):
+        if not HAS_REQUESTS:
+            self.err.emit("未安装 requests\n\n请执行：pip install requests")
+            return
+        try:
+            gid = extract_nhentai_id(self.url_text)
+        except Exception as e:
+            self.err.emit(str(e))
+            return
+        self.log.emit(f"图库 ID：{gid}", "info")
+        try:
+            def recorded(title):
+                return has_record("gallery_nhentai", _safe_folder_name(title, "nhentai") + ".zip")
+
+            self.gallery_id = gid
+            known = (self.known_titles or {}).get(gid)
+            if self.check_records and known and recorded(known):
+                self.duplicate_title = known
+                return
+            with _make_session("") as session:
+                info = parse_nhentai_gallery(
+                    session, gid, log=lambda msg, level="info": self.log.emit(msg, level),
+                    cancel_flag=self._cancel,
+                    title_callback=recorded if self.check_records else None,
+                )
+            if info.get("record_hit"):
+                self.duplicate_title = info["record_hit"]
+                return
+            if self._cancel[0]:
+                self.err.emit("已取消")
+                return
+            n = len(info.get("images") or [])
+            self.log.emit(f"解析完成：{info.get('title', '')[:60]} · {n} 张", "ok")
+            self.ok.emit(info)
+        except Exception as e:
+            if self._cancel[0] or "用户取消" in str(e):
+                self.err.emit("已取消")
+            else:
+                self.err.emit(str(e).strip() or repr(e))
+
+
 class HitomiDebugWorker(QThread):
     """后台跑 debug_hitomi_gallery，避免卡 UI。"""
     done = pyqtSignal(object)
@@ -3019,10 +3186,11 @@ class HitomiDebugWorker(QThread):
             self.done.emit({"ok": False, "error": str(ex), "report_path": ""})
 
 
-def _hitomi_part_dir(save_dir: str, title: str) -> str:
-    """未完成的 hitomi 单张暂存目录。下完并打成 zip 后删掉。"""
-    leaf = _safe_folder_name(title or "hitomi", "hitomi")
-    return os.path.join(save_dir, "." + leaf + ".hitomi-part")
+def _hitomi_part_dir(save_dir: str, title: str, tag: str = "hitomi") -> str:
+    """未完成的单张暂存目录。下完并打成 zip 后删掉。"""
+    tag = (tag or "hitomi").strip() or "hitomi"
+    leaf = _safe_folder_name(title or tag, tag)
+    return os.path.join(save_dir, "." + leaf + "." + tag + "-part")
 
 
 def _hitomi_part_count(part_dir: str) -> int:
@@ -3081,6 +3249,9 @@ class HitomiZipDownloadWorker(QThread):
         *,
         retries: int = 3,
         mode: str = "download",
+        refresh_gg: bool = True,
+        part_tag: str = "hitomi",
+        name_fallback: str = "hitomi",
     ):
         super().__init__()
         self.images = list(images or [])
@@ -3091,6 +3262,10 @@ class HitomiZipDownloadWorker(QThread):
         self._cancel = cancel_flag if cancel_flag is not None else [False]
         self.retries = max(1, int(retries))
         self.mode = mode or "download"
+        # 默认给 hitomi 重拉 gg.js。其它站点直链已经写好时关掉。
+        self.refresh_gg = bool(refresh_gg)
+        self.part_tag = (part_tag or "hitomi").strip() or "hitomi"
+        self.name_fallback = (name_fallback or "hitomi").strip() or "hitomi"
 
     def _interruptible_sleep(self, ms: int) -> bool:
         if ms <= 0:
@@ -3132,6 +3307,8 @@ class HitomiZipDownloadWorker(QThread):
             # 偶发仍是 avif/jpeg；允许非 webp 但拒绝 HTML
             if data[:3] in (b"\xff\xd8\xff",) or data[:8] == b"\x89PNG\r\n\x1a\n":
                 return bytes(data)
+            if data[:6] in (b"GIF87a", b"GIF89a"):
+                return bytes(data)
             if data[:4] == b"RIFF":
                 return bytes(data)
             raise RuntimeError(f"非图片内容（content-type={ct or '?'}）")
@@ -3159,7 +3336,7 @@ class HitomiZipDownloadWorker(QThread):
             self.finished_clean.emit()
             return
 
-        zip_base = _safe_folder_name(self.title, "hitomi")
+        zip_base = _safe_folder_name(self.title, self.name_fallback)
         zip_path = os.path.join(save_dir, f"{zip_base}.zip")
 
         if self.skip_existing and os.path.isfile(zip_path) and os.path.getsize(zip_path) > 256:
@@ -3183,31 +3360,37 @@ class HitomiZipDownloadWorker(QThread):
             self.finished_clean.emit()
             return
 
-        self.log.emit(
-            f"官网同款打包：共 {len(self.images)} 张 webp → {zip_path}",
-            "info",
-        )
-        # 下载前再刷一次 gg，并按最新 b 重算直链（防止解析后 b 轮换）
         session = _make_session("")
-        try:
-            cases, default_m, case_m, b = _hitomi_load_gg(session, force=True)
-            for it in self.images:
-                h = (it.get("hash") or "").strip()
-                if h:
-                    it["url"] = _hitomi_webp_url(h, cases, default_m, case_m, b)
+        if self.refresh_gg:
             self.log.emit(
-                f"直链已按最新 gg 刷新 · m=({default_m}/{case_m}) · b={b}",
-                "ok",
+                f"官网同款打包：共 {len(self.images)} 张 webp → {zip_path}",
+                "info",
             )
-        except Exception as e:
-            self.log.emit(f"刷新 gg.js 失败（沿用解析时直链）：{e}", "warn")
+            # 下载前再刷一次 gg，并按最新 b 重算直链（防止解析后 b 轮换）
+            try:
+                cases, default_m, case_m, b = _hitomi_load_gg(session, force=True)
+                for it in self.images:
+                    h = (it.get("hash") or "").strip()
+                    if h:
+                        it["url"] = _hitomi_webp_url(h, cases, default_m, case_m, b)
+                self.log.emit(
+                    f"直链已按最新 gg 刷新 · m=({default_m}/{case_m}) · b={b}",
+                    "ok",
+                )
+            except Exception as e:
+                self.log.emit(f"刷新 gg.js 失败（沿用解析时直链）：{e}", "warn")
+        else:
+            self.log.emit(
+                f"打包：共 {len(self.images)} 张 → {zip_path}",
+                "info",
+            )
 
         total = len(self.images)
         ok_n = 0
         fail_n = 0
         failed = []
         # 先落单张，全部成功再打 zip。中断后同一标题可以接着下。
-        part_dir = _hitomi_part_dir(save_dir, self.title)
+        part_dir = _hitomi_part_dir(save_dir, self.title, self.part_tag)
         manifest_path = os.path.join(part_dir, "_manifest.json")
         tmp_zip = zip_path + ".part"
         try:
@@ -3290,7 +3473,7 @@ class HitomiZipDownloadWorker(QThread):
                                 f"  ↻ {name} 第 {attempt}/{self.retries} 次重试…",
                                 "info",
                             )
-                            expired = _hitomi_url_expired(last_err)
+                            expired = self.refresh_gg and _hitomi_url_expired(last_err)
                             if expired:
                                 try:
                                     cases, default_m, case_m, b = _hitomi_load_gg(
@@ -4222,8 +4405,6 @@ def _gallery_record_hint_text(page, added_names=None) -> str:
         except Exception:
             n = 0
     head = f"已有 {n}条"
-    if not _record_skip_enabled(page):
-        head += " · 防重关"
     names = _gallery_normalize_added_names(added_names)
     if not names:
         return head
@@ -4240,8 +4421,9 @@ def _gallery_canonical_record_name(page) -> str:
     raw = (info.get("title") or "").strip()
     if not raw:
         return ""
-    if key == "gallery_hitomi":
-        leaf = _safe_folder_name(raw, "hitomi")
+    if key in ("gallery_hitomi", "gallery_nhentai"):
+        fallback = "nhentai" if key == "gallery_nhentai" else "hitomi"
+        leaf = _safe_folder_name(raw, fallback)
         return leaf if leaf.lower().endswith(".zip") else f"{leaf}.zip"
     return _safe_folder_name(raw, "gallery")
 
@@ -4299,42 +4481,33 @@ def _gallery_reload_record_editor(page, editor):
     editor.setPlainText(text)
 
 
+_GALLERY_RECORD_TITLE = {
+    "gallery_eh": "e-hentai.org",
+    "gallery_hitomi": "hitomi.la",
+    "gallery_nhentai": "nhentai.net",
+}
+
+
 def _open_gallery_records_dialog(page):
-    """已下记录弹窗：样式对齐速存「记录文件」。"""
+    """已下记录弹窗。e-hentai 与 hitomi 各看各的段，作品名一律编号。"""
     key = (getattr(page, "_record_key", "") or "").strip()
     if not key:
         return
+    label = _GALLERY_RECORD_TITLE.get(key, "")
+    title = f"记录文件 · {label}" if label else "记录文件"
 
-    dlg = QDialog(page)
-    dlg.setWindowTitle("已下记录")
-    try:
-        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-    except Exception:
-        pass
-    dlg.resize(720, 360)
-    dlg.setMinimumSize(560, 280)
-    try:
-        if page is not None and page.styleSheet():
-            dlg.setStyleSheet(page.styleSheet())
-    except Exception:
-        pass
-
-    v = QVBoxLayout(dlg)
-    v.setContentsMargins(12, 12, 12, 12)
-    v.setSpacing(10)
-
-    preview = QTextEdit()
-    preview.setAcceptRichText(False)
-    preview.setStyleSheet(
-        f"QTextEdit{{background:{tk('input_bg')};color:{tk('text')};"
-        f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
+    dlg = RecordListDialog(
+        page,
+        title,
+        _gallery_records_path(key),
+        default_size=(760, 660),
+        minimum_size=(600, 400),
+        size_key="gallery",
+        classify=classify_gallery,
     )
+    preview = dlg
+    lbl_total = dlg
     _gallery_reload_record_editor(page, preview)
-    v.addWidget(preview, 1)
-
-    _rec_file = _gallery_records_path(key)
-    lbl_total = RecordsTotalBar(_rec_file, dlg, object_name="GalleryRecordTotal")
-    v.addWidget(lbl_total)
 
     def _editor_count() -> int:
         return sum(
@@ -4352,26 +4525,8 @@ def _open_gallery_records_dialog(page):
     preview.textChanged.connect(_on_editor_changed)
     _set_total_text()
 
-    def _make_btn(text, bg=None, fg=None, bd=None, hover_bg=None):
-        b = QPushButton(text)
-        b.setFixedHeight(34)
-        b.setCursor(Qt.PointingHandCursor)
-        if bg:
-            qss = (
-                f"QPushButton{{background:{bg};color:{fg or '#ffffff'};"
-                f"border:1px solid {bd or bg};border-radius:6px;font-size:13px;}}"
-            )
-            if hover_bg:
-                qss += f"QPushButton:hover{{background:{hover_bg};}}"
-        else:
-            qss = (
-                f"QPushButton{{background:{tk('input_bg')};color:{tk('text')};"
-                f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
-            )
-            if hover_bg:
-                qss += f"QPushButton:hover{{background:{hover_bg};}}"
-        b.setStyleSheet(qss)
-        return b
+    def _make_btn(text, role="plain"):
+        return dlg.make_button(text, role)
 
     def _write_editor_to_file():
         lines = parse_record_text(preview.toPlainText())
@@ -4444,13 +4599,7 @@ def _open_gallery_records_dialog(page):
                     page._log(f"已下载：从文件新增 {len(added)} 条记录", "ok")
                 except Exception:
                     pass
-                try:
-                    cur = preview.textCursor()
-                    cur.movePosition(cur.End)
-                    preview.setTextCursor(cur)
-                    preview.ensureCursorVisible()
-                except Exception:
-                    pass
+                preview.scroll_to_end()
             else:
                 try:
                     page._log("已下载：文件中无新记录", "ok")
@@ -4469,21 +4618,7 @@ def _open_gallery_records_dialog(page):
             _tell(f"导入出错：{e}", warn=True)
 
     def _scroll_to_sep():
-        text = preview.toPlainText()
-        idx = text.find("-----")
-        if idx < 0:
-            return
-        cur = preview.textCursor()
-        cur.setPosition(idx)
-        preview.setTextCursor(cur)
-        preview.ensureCursorVisible()
-        try:
-            cr = preview.cursorRect(cur)
-            sb = preview.verticalScrollBar()
-            if sb is not None:
-                sb.setValue(max(0, sb.value() + cr.top() - 8))
-        except Exception:
-            pass
+        preview.reveal("-----")
 
     def _do_dedupe():
         # 不自动删：只把 标题_02 / 标题 (2) 挪到 ----- 下，给人眼看
@@ -4514,43 +4649,26 @@ def _open_gallery_records_dialog(page):
                 page._refresh_record_count()
             dlg.accept()
 
-    btn_row = QHBoxLayout()
-    btn_row.setSpacing(8)
-    btn_add = _make_btn(
-        "添加已经下目录",
-        bg="#1d4ed8", fg="#dbeafe", bd="#2563eb", hover_bg="#2563eb",
-    )
+    btn_add = _make_btn("添加已经下目录", "action")
     btn_add.clicked.connect(_do_add_dir)
-    btn_row.addWidget(btn_add)
+    dlg.add_left(btn_add)
 
-    btn_add_file = _make_btn(
-        "添加记录文件",
-        bg="#1d4ed8", fg="#dbeafe", bd="#2563eb", hover_bg="#2563eb",
-    )
+    btn_add_file = _make_btn("添加记录文件", "action")
     btn_add_file.setToolTip("从其它 .txt 合并记录（去重追加）")
     btn_add_file.clicked.connect(_do_add_file)
-    btn_row.addWidget(btn_add_file)
+    dlg.add_left(btn_add_file)
 
-    btn_dedupe = _make_btn(
-        "整理记录",
-        bg="#a16207", fg="#fef9c3", bd="#ca8a04", hover_bg="#ca8a04",
-    )
+    btn_dedupe = _make_btn("整理记录", "warn")
     btn_dedupe.clicked.connect(_do_dedupe)
-    btn_row.addWidget(btn_dedupe)
+    dlg.add_left(btn_dedupe)
 
-    btn_row.addStretch(1)
-
-    btn_save = _make_btn(
-        "保存并关闭",
-        bg="#14532d", fg="#bbf7d0", bd="#166534", hover_bg="#166534",
-    )
+    btn_save = _make_btn("保存并关闭", "primary")
     btn_save.clicked.connect(_do_save_close)
-    btn_row.addWidget(btn_save)
+    dlg.add_right(btn_save)
 
     btn_close = _make_btn("关闭")
     btn_close.clicked.connect(dlg.reject)
-    btn_row.addWidget(btn_close)
-    v.addLayout(btn_row)
+    dlg.add_right(btn_close)
 
     dlg.exec_()
 
@@ -4739,6 +4857,7 @@ class _GalleryEHentaiPage(QWidget):
         self.lbl_hint = QLabel("粘贴链接 → 回车自动解析")
         self.lbl_hint.setFixedHeight(MEDIUM_BUTTON_H)
         self.lbl_hint.setAlignment(Qt.AlignVCenter)
+        self._hint_row = row2
         row2.addWidget(self.lbl_hint, 1)
         bl.addLayout(row2)
 
@@ -5112,16 +5231,11 @@ class _GalleryEHentaiPage(QWidget):
             self._log("未找到自动下载引擎，无法启动批处理", "err")
             self._set_status("自动下载引擎不可用", tk("err"))
             return
-        if mw is not None and hasattr(mw, "stack") and hasattr(mw, "btn_douyin"):
-            try:
-                idx = mw.stack.indexOf(pv)
-                if idx >= 0:
-                    if hasattr(mw, "_auto_switch"):
-                        mw._auto_switch(idx, mw.btn_douyin)
-                    else:
-                        mw._switch(idx, mw.btn_douyin)
-            except Exception:
-                pass
+        try:
+            from pages.page_download import open_download_section
+            open_download_section(self, "video", auto=True)
+        except Exception:
+            log.exception("批处理切换到视频下载失败")
         self._log("批处理 → 自动下载（混链按平台分发）…", "ok")
         if not pv.start_batch_from_file(path):
             self._log("自动下载未能启动", "warn")
@@ -5317,8 +5431,32 @@ class _GalleryEHentaiPage(QWidget):
             self._log("剪贴板与输入框都没有链接", "warn")
             self._set_status("没有链接", tk("warn"))
             return
+        low = text.lower()
+        host = self._gallery_host()
+        if "nhentai.net" in low and host is not None and hasattr(host, "handoff_to_nhentai"):
+            self._log("检测到 nhentai.net 链接，开始下载…", "ok")
+            host.handoff_to_nhentai(text, auto_start=True)
+            return
+        if "hitomi.la" in low and host is not None and hasattr(host, "handoff_to_hitomi"):
+            self._log("检测到 hitomi.la 链接，开始下载…", "ok")
+            host.handoff_to_hitomi(text, auto_start=True)
+            return
+        if "pixiv.net" in low and host is not None and hasattr(host, "handoff_to_pixiv"):
+            self._log("检测到 pixiv 链接，开始下载…", "ok")
+            host.handoff_to_pixiv(text, auto_start=True)
+            return
+        if host is not None and hasattr(host, "_use_engine"):
+            host._use_engine("eh")
         self._auto_dl = True
         self._parse(text)
+
+    def _gallery_host(self):
+        w = self.parent()
+        while w is not None:
+            if w.__class__.__name__ == "PageGallery":
+                return w
+            w = w.parent()
+        return None
 
     def _parse(self, url_text: str):
         if self._parse_worker and self._parse_worker.isRunning():
@@ -7824,16 +7962,11 @@ class _GalleryPixivPage(QWidget):
             self._log("未找到自动下载引擎，无法启动批处理", "err")
             self._set_status("自动下载引擎不可用", tk("err"))
             return
-        if mw is not None and hasattr(mw, "stack") and hasattr(mw, "btn_douyin"):
-            try:
-                idx = mw.stack.indexOf(pv)
-                if idx >= 0:
-                    if hasattr(mw, "_auto_switch"):
-                        mw._auto_switch(idx, mw.btn_douyin)
-                    else:
-                        mw._switch(idx, mw.btn_douyin)
-            except Exception:
-                pass
+        try:
+            from pages.page_download import open_download_section
+            open_download_section(self, "video", auto=True)
+        except Exception:
+            log.exception("批处理切换到视频下载失败")
         self._log("批处理 → 自动下载（混链按平台分发）…", "ok")
         if not pv.start_batch_from_file(path):
             self._log("自动下载未能启动", "warn")
@@ -8791,7 +8924,7 @@ class _GalleryPixivPage(QWidget):
         miss_n = len(miss)
         # zip 打包（hitomi）不落单图文件，不能用 miss_n 判定
         is_zip = bool(detail.get("zip_path")) or (
-            getattr(self, "_BATCH_ENGINE_KEY", "") == "hitomi"
+            getattr(self, "_BATCH_ENGINE_KEY", "") in ("hitomi", "nhentai")
         )
         if is_zip:
             validated = (fail_n == 0 and (ok_n + skip_n) > 0)
@@ -9489,6 +9622,249 @@ class _GalleryHitomiPage(_GalleryPixivPage):
             _gallery_set_record_skip(self, bool(d.get("check_records")))
 
 
+class _GalleryNhentaiPage(_GalleryHitomiPage):
+    """nhentai.net：解析 /g/数字/，逐张拉图后打成一个 .zip。"""
+
+    _BATCH_LABEL = "nhentai.net"
+    _BATCH_ENGINE_KEY = "nhentai"
+
+    def __init__(self):
+        super().__init__()
+        self._batch_platform_label = self._BATCH_LABEL
+        self._record_key = "gallery_nhentai"
+        self._confirmed_titles = OrderedDict()
+        self._set_record_section_visible(True)
+        self._refresh_record_count()
+        try:
+            self.url_edit.setPlaceholderText(
+                "粘贴 nhentai.net/g/数字/ 链接 → 回车解析并打包 zip"
+            )
+            self._set_status("粘贴 nhentai.net 链接 → 解析并下载 zip")
+        except Exception:
+            pass
+        try:
+            self.log_box.clear()
+        except Exception:
+            pass
+        self._log("nhentai.net：输出单个 .zip", "ok")
+
+    def _nhentai_save_dir(self) -> str:
+        save_dir = (self.save_edit.text() or "").strip()
+        if not save_dir:
+            save_dir = os.path.join(
+                os.path.expanduser("~/Downloads"), "nhentai.net"
+            ).replace("\\", "/")
+            try:
+                self.save_edit.setText(save_dir)
+            except Exception:
+                pass
+        return save_dir.replace("\\", "/")
+
+    def _hitomi_save_dir(self) -> str:
+        return self._nhentai_save_dir()
+
+    def _gallery_dir(self) -> str:
+        return self._nhentai_save_dir()
+
+    def _hitomi_zip_path(self) -> str:
+        title = (self._info or {}).get("title") or "nhentai"
+        return os.path.join(
+            self._nhentai_save_dir(),
+            f"{_safe_folder_name(title, 'nhentai')}.zip",
+        ).replace("\\", "/")
+
+    def _start_flow(self, use_clipboard=True):
+        if getattr(self, "_is_placeholder", False):
+            return
+        text = ""
+        if use_clipboard:
+            raw = self._clipboard_text()
+            try:
+                if raw:
+                    extract_nhentai_id(raw)
+                    text = raw
+                    self.url_edit.setText(text)
+                    self._log("已从剪贴板读取链接", "ok")
+            except Exception:
+                text = ""
+        if not text:
+            text = self.url_edit.text().strip()
+        if not text:
+            self._log("剪贴板与输入框都没有链接", "warn")
+            self._set_status("没有链接", tk("warn"))
+            return
+        self._auto_dl = True
+        self._parse(text)
+
+    def _parse(self, url_text: str):
+        if self._parse_worker and self._parse_worker.isRunning():
+            self._log("正在解析中…", "warn")
+            return
+        if self._dl_worker and self._dl_worker.isRunning():
+            self._log("正在下载中，请先等待或取消", "warn")
+            return
+        self._cancel[0] = False
+        self._last_download_ok = False
+        self._skip_parse_err = False
+        self.btn_sel_dl.setEnabled(False)
+        self.btn_cancel.setEnabled(True)
+        self._set_status("解析中…", tk("warn"))
+        self._log("开始解析 nhentai.net …")
+        self._clear_name_cards()
+        self._show_empty_cards()
+        self._info = None
+        self._last_failed = []
+        self._emit_nav_progress(True, mode="busy")
+        self._parse_worker = NhentaiParseWorker(
+            url_text, self._cancel, known_titles=self._confirmed_titles,
+            check_records=not self._bypass_record and _record_skip_enabled(self),
+        )
+        tag_batch_worker(self, self._parse_worker)
+        self._parse_worker.ok.connect(self._on_parse_ok)
+        self._parse_worker.err.connect(self._on_parse_err)
+        self._parse_worker.log.connect(self._log)
+        self._parse_worker.finished.connect(self._on_parse_finished)
+        self._parse_worker.start()
+
+    def _on_parse_finished(self):
+        worker = self.sender()
+        if worker is not self._parse_worker:
+            return
+        _GalleryPixivPage._on_parse_finished(self)
+        title = worker.duplicate_title
+        if not title:
+            return
+        if self._cancel[0]:
+            self._on_parse_err("已取消")
+            return
+        name = _safe_folder_name(title, "nhentai") + ".zip"
+        if not _should_skip_by_record(self, name, note_continue=False):
+            self._parse(worker.url_text)
+            return
+        if title != f"nhentai_{worker.gallery_id}":
+            self._confirmed_titles[worker.gallery_id] = title
+            self._confirmed_titles.move_to_end(worker.gallery_id)
+            if len(self._confirmed_titles) > 512:
+                self._confirmed_titles.popitem(last=False)
+        self._mark_already_downloaded(name)
+
+    def _on_parse_ok(self, info: dict):
+        self._info = info
+        self._last_failed = []
+        self._folder_title_override = None
+        title = (info or {}).get("title") or "nhentai"
+        zip_name = f"{_safe_folder_name(title, 'nhentai')}.zip"
+        if _should_skip_by_record(self, zip_name):
+            self._mark_already_downloaded(zip_name)
+            return
+        _GalleryPixivPage._on_parse_ok(self, info)
+
+    def _on_update_list(self):
+        start = self._nhentai_save_dir()
+        folder = QFileDialog.getExistingDirectory(self, "选择要扫描的文件夹", start)
+        if not folder:
+            return
+        added = scan_dir_records("gallery_nhentai", folder, mode="zip")
+        names = sorted(added) if added else []
+        if names:
+            self._log(f"已下载：新增 {len(names)} 条记录", "ok")
+        else:
+            self._log("已下载：未发现新记录", "ok")
+        self._refresh_record_count(names)
+
+    def _start_download(
+        self, images: list, *, skip_existing: bool = True, mode: str = "download", retries: int = 3
+    ):
+        if self._dl_worker and self._dl_worker.isRunning():
+            return
+        if self._parse_worker and self._parse_worker.isRunning():
+            self._log("解析尚未结束", "warn")
+            return
+        if not images:
+            self._log("没有可下载的项目", "warn")
+            return
+        full = list((self._info or {}).get("images") or images)
+        if not full:
+            full = list(images)
+        save_dir = self._nhentai_save_dir()
+        title = (self._info or {}).get("title") or "nhentai"
+        zip_name = f"{_safe_folder_name(title, 'nhentai')}.zip"
+        if _should_skip_by_record(self, zip_name):
+            self._mark_already_downloaded(zip_name)
+            return
+        skip_existing = False
+        self._dup_compare_zip = ""
+        part_n = _hitomi_part_count(_hitomi_part_dir(save_dir, title, "nhentai"))
+        if part_n > 0:
+            self._log(f"上次没下完，已有 {part_n} 张，接着打包", "ok")
+        else:
+            try:
+                from utils.download_confirm import next_numbered_file
+                canonical = os.path.join(save_dir, zip_name)
+                if os.path.isfile(canonical):
+                    new_zip = next_numbered_file(canonical)
+                    title = os.path.splitext(os.path.basename(new_zip))[0]
+                    self._dup_compare_zip = canonical
+                    self._log(
+                        f"同名 zip 已存在 → 改存为 {os.path.basename(new_zip)}，"
+                        "完成后按大小判定是否真重复",
+                        "blue",
+                    )
+            except Exception as e:
+                self._log(f"同名预检异常（已忽略）：{e}", "warn")
+        self._cancel[0] = False
+        self._dl_summary_set = False
+        self.btn_sel_dl.setEnabled(False)
+        self.btn_cancel.setEnabled(True)
+        self._set_status("准备打包 zip…", self._progress_gradient_color(0))
+        self._emit_nav_progress(True, 0, mode="progress")
+        delay = self._delay_ms()
+        if delay <= 0:
+            delay = 200
+        self._dl_worker = HitomiZipDownloadWorker(
+            images=full,
+            save_dir=save_dir,
+            title=title,
+            delay_ms=delay,
+            skip_existing=skip_existing,
+            cancel_flag=self._cancel,
+            retries=retries,
+            mode=mode,
+            refresh_gg=False,
+            part_tag="nhentai",
+            name_fallback="nhentai",
+        )
+        tag_batch_worker(self, self._dl_worker)
+        self._dl_worker.progress.connect(self._on_dl_progress)
+        self._dl_worker.ok.connect(self._on_dl_ok)
+        self._dl_worker.err.connect(self._on_dl_err)
+        self._dl_worker.log.connect(self._log)
+        self._dl_worker.done_detail.connect(self._on_dl_detail)
+        self._dl_worker.item_done.connect(self._on_item_done)
+        self._dl_worker.finished_clean.connect(self._on_dl_finished)
+        self._dl_worker.start()
+
+    def export_settings(self) -> dict:
+        return {
+            "save_path": (self.save_edit.text() or "").strip(),
+            "check_records": _record_skip_enabled(self),
+        }
+
+    def apply_settings(self, d: dict):
+        if not isinstance(d, dict):
+            return
+        path = (d.get("save_path") or "").strip()
+        if path:
+            self.save_edit.blockSignals(True)
+            try:
+                self.save_edit.setText(path.replace("\\", "/"))
+            finally:
+                self.save_edit.blockSignals(False)
+            scan_dir_records("gallery_nhentai", path, mode="zip")
+        if "check_records" in d:
+            _gallery_set_record_skip(self, bool(d.get("check_records")))
+
+
 def _paint_hitomi_icon(size: int = 20, selected: bool = True, dark: bool = True) -> QIcon:
     """hitomi.la 分页徽章：心形简标，青绿系区分 EH/Pixiv。"""
     pm = QPixmap(size, size)
@@ -9522,14 +9898,14 @@ def _paint_hitomi_icon(size: int = 20, selected: bool = True, dark: bool = True)
     return QIcon(pm)
 
 
+# 藏起来的图集流程。可见页是 e-hentai，这几条只借用它的日志和卡片。
+_GALLERY_MIRROR_KEYS = ("pixiv", "hitomi", "nhentai")
+
+
 class PageGallery(QWidget):
-    """图集下载：右侧分页容器。
+    """图集下载：界面是原来的 e-hentai.org。
 
-    · 第 1 页「e-hentai.org」：当前的解析 + 下载完整内容（即 _GalleryEHentaiPage）。
-    · 第 2 页「pixiv」：Pixiv 作品页解析与下载。
-    · 第 3 页「hitomi.la」：hitomi 图库，下载为单个 zip。
-
-    分页交互对齐「视频下载」页（抖音 / B站 / YouTube）的 QTabWidget 折角样式。
+    pixiv、hitomi.la、nhentai.net 仍用各自的页面对象解析和下载，控件画在这一页上。
     """
 
     # 侧栏「图集下载」下 2px 进度线（汇总各子页）
@@ -9565,61 +9941,51 @@ class PageGallery(QWidget):
             "eh": (False, 0, ""),
             "pixiv": (False, 0, ""),
             "hitomi": (False, 0, ""),
+            "nhentai": (False, 0, ""),
         }
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
-        self.tabs = QTabWidget()
-        self.tabs.setObjectName("VideoTabWidget")
-        self.tabs.setIconSize(QSize(20, 20))
-        try:
-            from ui_main import install_tight_pre_dl_tab_bar
-            install_tight_pre_dl_tab_bar(self.tabs)
-        except Exception:
-            try:
-                self.tabs.tabBar().setElideMode(Qt.ElideNone)
-                self.tabs.tabBar().setExpanding(False)
-            except Exception:
-                pass
-        root.addWidget(self.tabs, 1)
-
-        # 第 1 页：e-hentai.org —— 当前的完整内容
+        # 页签没了。数字仍按这四个键收下，不画在这一页上。
+        self.tabs = None
         self.page_eh = _GalleryEHentaiPage()
         _apply_gallery_tab_bg(self.page_eh, "TabGalleryEH")
-
-        # 第 2 页：pixiv —— Pixiv 作品页解析与下载
         self.page_pixiv = _GalleryPixivPage()
         _apply_gallery_tab_bg(self.page_pixiv, "TabGalleryPixiv")
-
-        # 第 3 页：hitomi.la
         self.page_hitomi = _GalleryHitomiPage()
         _apply_gallery_tab_bg(self.page_hitomi, "TabGalleryHitomi")
+        self.page_nhentai = _GalleryNhentaiPage()
+        _apply_gallery_tab_bg(self.page_nhentai, "TabGalleryNhentai")
+        self.page_pixiv.setParent(self)
+        self.page_pixiv.hide()
+        self.page_hitomi.setParent(self)
+        self.page_hitomi.hide()
+        self.page_nhentai.setParent(self)
+        self.page_nhentai.hide()
+        try:
+            self.page_eh.url_edit.setPlaceholderText(
+                "粘贴 e-hentai.org / pixiv / hitomi.la / nhentai.net 链接 → 回车自动解析下载"
+            )
+        except Exception:
+            pass
+        root.addWidget(self.page_eh, 1)
 
         self._pre_dl_tab_specs = (
             ("ehentai", "e-hentai.org"),
             ("pixiv", "pixiv"),
             ("hitomi", "hitomi.la"),
+            ("nhentai", "nhentai.net"),
         )
         self._pre_dl_counts = {k: 0 for k, _ in self._pre_dl_tab_specs}
-        self.tabs.addTab(self.page_eh, "e-hentai.org")
-        self.tabs.addTab(self.page_pixiv, "pixiv")
-        self.tabs.addTab(self.page_hitomi, "hitomi.la")
-        self._install_record_skip_tab_slots()
-        self._pre_dl_badge_host = self._install_pre_dl_tab_badges()
-        self._refresh_tab_deco()
-        self.tabs.currentChanged.connect(lambda _i: self._refresh_tab_deco())
+        self._pre_dl_badge_host = None
+        self._engine_key = "eh"
 
-        # 下载间隔（共享 · 右上角）：间隔 + 数字 + 秒
-        corner = QWidget()
-        corner.setStyleSheet("background: transparent;")
-        corner_lay = QHBoxLayout(corner)
-        corner_lay.setContentsMargins(0, 0, 8, 0)
-        corner_lay.setSpacing(4)
+        # 下载间隔放在状态行右侧。原来画在页签角上。
+        hint_row = getattr(self.page_eh, "_hint_row", None)
         lbl_delay = QLabel("间隔")
         lbl_delay.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        corner_lay.addWidget(lbl_delay)
         self.spin_delay = QDoubleSpinBox()
         self.spin_delay.setObjectName("GalleryDelaySpin")
         self.spin_delay.setDecimals(1)
@@ -9637,22 +10003,26 @@ class PageGallery(QWidget):
             num_w = int(fm.width("3.0"))
         self.spin_delay.setFixedWidth(max(16, max(36, num_w + 8) - 20))
         self.spin_delay.setToolTip(
-            "e-hentai 每张间隔（秒，0～3）。Pixiv 不等待。hitomi 至少 0.2 秒，并沿用这个数。"
+            "e-hentai 每张间隔（秒，0～3）。Pixiv 不等待。hitomi 和 nhentai 至少 0.2 秒，并沿用这个数。"
         )
         _style_delay_spin(self.spin_delay)
         self._set_delay_ms(_sec_to_ms(_DELAY_DEFAULT_SEC))
-        corner_lay.addWidget(self.spin_delay)
         lbl_sec = QLabel("秒")
         lbl_sec.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        corner_lay.addWidget(lbl_sec)
-        self.tabs.setCornerWidget(corner)
+        if hint_row is not None:
+            hint_row.addWidget(lbl_delay, 0, Qt.AlignVCenter)
+            hint_row.addWidget(self.spin_delay, 0, Qt.AlignVCenter)
+            hint_row.addWidget(lbl_sec, 0, Qt.AlignVCenter)
 
-        # 各子页共享下载间隔
         self.page_eh._gallery_delay_fn = self._delay_ms
         self.page_pixiv._gallery_delay_fn = lambda: 0
         self.page_hitomi._gallery_delay_fn = self._hitomi_delay_ms
+        self.page_nhentai._gallery_delay_fn = self._hitomi_delay_ms
+        self._attach_visible_mirror(self.page_pixiv, "pixiv")
+        self._attach_visible_mirror(self.page_hitomi, "hitomi")
+        self._attach_visible_mirror(self.page_nhentai, "nhentai")
+        self._rewire_visible_actions()
 
-        # 子页解析/下载进度 → 统一侧栏线
         try:
             self.page_eh.nav_progress.connect(
                 lambda a, p, c: self._on_child_nav_progress("eh", a, p, c)
@@ -9663,10 +10033,376 @@ class PageGallery(QWidget):
             self.page_hitomi.nav_progress.connect(
                 lambda a, p, c: self._on_child_nav_progress("hitomi", a, p, c)
             )
+            self.page_nhentai.nav_progress.connect(
+                lambda a, p, c: self._on_child_nav_progress("nhentai", a, p, c)
+            )
         except Exception:
             pass
 
         theme.changed.connect(self.refresh_theme)
+
+    def _attach_visible_mirror(self, page, key: str):
+        """隐藏页的日志和状态抄到当前这一页。解析和下载仍在原来的页面对象里跑。"""
+        if page is None or page is getattr(self, "page_eh", None):
+            return
+        if getattr(page, "_visible_mirror_on", False):
+            return
+        page._visible_mirror_on = True
+        orig_log = page._log
+        orig_status = page._set_status
+        orig_relayout = page._relayout_name_cards
+
+        def _log(msg, level="info", _orig=orig_log):
+            try:
+                _orig(msg, level)
+            except Exception:
+                pass
+            vis = getattr(self, "page_eh", None)
+            if vis is None:
+                return
+            try:
+                vis._log(msg, level)
+            except Exception:
+                pass
+
+        def _set_status(text, color=None, _orig=orig_status, _key=key):
+            try:
+                _orig(text, color)
+            except Exception:
+                pass
+            if getattr(self, "_engine_key", "") != _key:
+                return
+            vis = getattr(self, "page_eh", None)
+            if vis is None:
+                return
+            try:
+                vis._set_status(text, color)
+            except Exception:
+                pass
+
+        def _relayout(*args, _orig=orig_relayout, _key=key, **kwargs):
+            try:
+                _orig(*args, **kwargs)
+            except Exception:
+                pass
+            if getattr(self, "_engine_key", "") != _key:
+                return
+            vis = getattr(self, "page_eh", None)
+            if vis is None:
+                return
+            try:
+                vis._relayout_name_cards()
+            except Exception:
+                pass
+
+        page._log = _log
+        page._set_status = _set_status
+        page._relayout_name_cards = _relayout
+        self._attach_visible_buttons(page, key)
+        self._bind_visible_flow(page, key)
+
+    def _attach_visible_buttons(self, page, key: str):
+        """隐藏页去改「选中下载 / 取消」时，同步到当前这一页。"""
+        if page is None or getattr(page, "_visible_buttons_on", False):
+            return
+        page._visible_buttons_on = True
+        vis = getattr(self, "page_eh", None)
+        if vis is None:
+            return
+        for attr in ("btn_sel_dl", "btn_cancel"):
+            src = getattr(page, attr, None)
+            dst = getattr(vis, attr, None)
+            if src is None or dst is None:
+                continue
+            orig = src.setEnabled
+
+            def _set(on, _orig=orig, _dst=dst, _key=key):
+                _orig(bool(on))
+                if getattr(self, "_engine_key", "") != _key:
+                    return
+                try:
+                    _dst.setEnabled(bool(on))
+                except Exception:
+                    pass
+
+            src.setEnabled = _set
+
+    def _bind_visible_flow(self, page, key: str):
+        """粘贴、批处理、预下载，只要这条流程开跑，这一页的上半部分就跟着它。"""
+        if page is None or getattr(page, "_visible_flow_bound", False):
+            return
+        page._visible_flow_bound = True
+        orig = page._start_flow
+
+        def _start_flow(use_clipboard=True, _orig=orig, _key=key, _page=page):
+            try:
+                self._use_engine(_key)
+            except Exception:
+                log.exception("挂接图集页失败")
+            try:
+                return _orig(use_clipboard)
+            finally:
+                if getattr(self, "_engine_key", "") == _key:
+                    self._mirror_engine_url(_page)
+
+        page._start_flow = _start_flow
+
+    def _mirror_engine_url(self, page):
+        vis = getattr(self, "page_eh", None)
+        if page is None or vis is None or page is vis:
+            return
+        try:
+            box = getattr(page, "url_edit", None)
+            text = (box.text() or "").strip() if box is not None else ""
+            if text and hasattr(vis, "url_edit"):
+                vis.url_edit.setText(text)
+        except Exception:
+            pass
+
+    def _page_for_engine(self, key: str):
+        if key == "pixiv":
+            return getattr(self, "page_pixiv", None)
+        if key == "hitomi":
+            return getattr(self, "page_hitomi", None)
+        if key == "nhentai":
+            return getattr(self, "page_nhentai", None)
+        return getattr(self, "page_eh", None)
+
+    def _use_engine(self, key: str):
+        """当前这条流程的图源卡画到可见的「图源列表」里。"""
+        key = key or "eh"
+        prev = getattr(self, "_engine_key", "") or "eh"
+        if prev != key:
+            self._wipe_visible_strip()
+            self._release_visible_media(self._page_for_engine(prev))
+        self._engine_key = key
+        if key in _GALLERY_MIRROR_KEYS:
+            page = self._page_for_engine(key)
+            self._borrow_visible_media(page)
+            self._sync_engine_buttons(page)
+            self._sync_hide_done(page)
+
+    def _borrow_visible_media(self, page):
+        vis = getattr(self, "page_eh", None)
+        if page is None or vis is None or page is vis:
+            return
+        lay = getattr(vis, "_card_layout", None)
+        if lay is None:
+            return
+        if not hasattr(page, "_own_card_layout"):
+            page._own_card_layout = page._card_layout
+        page._card_layout = lay
+
+    def _release_visible_media(self, page):
+        if page is None or page is getattr(self, "page_eh", None):
+            return
+        own = getattr(page, "_own_card_layout", None)
+        if own is not None:
+            page._card_layout = own
+        page._name_cards = []
+        page._card_by_name = {}
+
+    def _wipe_visible_strip(self):
+        """换一条流程时清掉可见图源列表，避免上一套的卡片留在这一页。"""
+        vis = getattr(self, "page_eh", None)
+        lay = getattr(vis, "_card_layout", None) if vis is not None else None
+        if lay is None:
+            return
+        while lay.count():
+            item = lay.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is None:
+                continue
+            try:
+                widget.setParent(None)
+                widget.deleteLater()
+            except Exception:
+                pass
+        vis._name_cards = []
+        vis._card_by_name = {}
+        vis._empty_hint = None
+        try:
+            vis._relayout_name_cards()
+        except Exception:
+            pass
+
+    def _sync_engine_buttons(self, page):
+        vis = getattr(self, "page_eh", None)
+        if page is None or vis is None or page is vis:
+            return
+        if getattr(self, "_engine_key", "") not in _GALLERY_MIRROR_KEYS:
+            return
+        for attr in ("btn_sel_dl", "btn_cancel"):
+            src = getattr(page, attr, None)
+            dst = getattr(vis, attr, None)
+            if src is None or dst is None:
+                continue
+            try:
+                dst.setEnabled(src.isEnabled())
+            except Exception:
+                pass
+
+    def _sync_hide_done(self, page):
+        vis = getattr(self, "page_eh", None)
+        if page is None or vis is None or page is vis:
+            return
+        src = getattr(vis, "chk_hide_done", None)
+        dst = getattr(page, "chk_hide_done", None)
+        if src is None or dst is None:
+            return
+        try:
+            dst.blockSignals(True)
+            dst.setChecked(src.isChecked())
+        except Exception:
+            pass
+        finally:
+            try:
+                dst.blockSignals(False)
+            except Exception:
+                pass
+
+    def _rewire_visible_actions(self):
+        """这一页上的选中下载、打开目录、隐藏完成，交给正在跑的那条流程。"""
+        vis = getattr(self, "page_eh", None)
+        if vis is None:
+            return
+        for attr, name in (
+            ("btn_sel_dl", "_download_selected"),
+            ("btn_open_dir", "_open_save_dir"),
+        ):
+            btn = getattr(vis, attr, None)
+            if btn is None:
+                continue
+            try:
+                btn.clicked.disconnect()
+            except Exception:
+                pass
+            btn.clicked.connect(lambda _=False, n=name: self._media_action(n))
+        box = getattr(vis, "chk_hide_done", None)
+        if box is not None:
+            try:
+                box.toggled.disconnect()
+            except Exception:
+                pass
+            box.toggled.connect(self._on_hide_done)
+        btn_cancel = getattr(vis, "btn_cancel", None)
+        if btn_cancel is not None:
+            btn_cancel.clicked.connect(self._cancel_visible_engine)
+
+    def _media_action(self, name: str):
+        page = self._page_for_engine(getattr(self, "_engine_key", "") or "eh")
+        fn = getattr(page, name, None) if page is not None else None
+        if not callable(fn):
+            return
+        try:
+            fn()
+        except Exception:
+            log.exception("图集操作失败 action=%s", name)
+
+    def _on_hide_done(self, on: bool):
+        page = self._page_for_engine(getattr(self, "_engine_key", "") or "eh")
+        if page is None:
+            return
+        if page is not getattr(self, "page_eh", None):
+            box = getattr(page, "chk_hide_done", None)
+            if box is not None:
+                try:
+                    box.blockSignals(True)
+                    box.setChecked(bool(on))
+                finally:
+                    box.blockSignals(False)
+        fn = getattr(page, "_toggle_hide_done", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                log.exception("切换隐藏完成失败")
+
+    def _cancel_visible_engine(self, *_):
+        """这一页的取消按钮，同时停掉正在跑的 pixiv / hitomi。"""
+        key = getattr(self, "_engine_key", "") or ""
+        if key not in _GALLERY_MIRROR_KEYS:
+            return
+        page = self._page_for_engine(key)
+        if page is None:
+            return
+        flag = getattr(page, "_cancel", None)
+        if isinstance(flag, list) and flag:
+            flag[0] = True
+        btn = getattr(page, "btn_cancel", None)
+        if btn is not None:
+            try:
+                btn.clicked.emit(False)
+            except Exception:
+                pass
+
+    def handoff_to_pixiv(self, link_text: str, auto_start: bool = True):
+        """把链接交给 pixiv。页面藏着，日志和卡片写在当前这一页。"""
+        self._arm_engine("pixiv", getattr(self, "page_pixiv", None), link_text, auto_start)
+
+    def handoff_to_hitomi(self, link_text: str, auto_start: bool = True):
+        """把链接交给 hitomi.la。页面藏着，日志和卡片写在当前这一页。"""
+        self._arm_engine("hitomi", getattr(self, "page_hitomi", None), link_text, auto_start)
+
+    def handoff_to_nhentai(self, link_text: str, auto_start: bool = True):
+        """把链接交给 nhentai.net。页面藏着，日志和卡片写在当前这一页。"""
+        self._arm_engine("nhentai", getattr(self, "page_nhentai", None), link_text, auto_start)
+
+    def _arm_engine(self, key: str, page, link_text: str, auto_start: bool):
+        if page is None:
+            return
+        if key in _GALLERY_MIRROR_KEYS:
+            self._attach_visible_mirror(page, key)
+        self._use_engine(key)
+        text = (link_text or "").strip()
+        if text and hasattr(page, "url_edit"):
+            page.url_edit.setText(text)
+        vis = getattr(self, "page_eh", None)
+        if vis is not None and page is not vis and text and hasattr(vis, "url_edit"):
+            try:
+                vis.url_edit.setText(text)
+            except Exception:
+                pass
+        if auto_start and text and hasattr(page, "_start_flow"):
+            QTimer.singleShot(0, lambda p=page: p._start_flow(False))
+
+    def _mirror_engine_line(self, source: str, active: bool, pct: int, color: str):
+        """pixiv / hitomi 的细进度线画在当前可见的输入框下面。"""
+        if source not in _GALLERY_MIRROR_KEYS:
+            return
+        if getattr(self, "_engine_key", "") != source:
+            return
+        vis = getattr(self, "page_eh", None)
+        if vis is None:
+            return
+        line = getattr(vis, "_dl_progress_line", None)
+        btn = getattr(vis, "btn_cancel", None)
+        if not active:
+            if line is not None:
+                try:
+                    line.hide_line()
+                except Exception:
+                    pass
+            if btn is not None:
+                try:
+                    btn.setEnabled(False)
+                except Exception:
+                    pass
+            return
+        if btn is not None:
+            try:
+                btn.setEnabled(True)
+            except Exception:
+                pass
+        if line is None:
+            return
+        try:
+            if int(pct) < 0:
+                line.set_busy(True)
+            else:
+                line.set_progress(int(pct), color or "")
+        except Exception:
+            pass
 
     def _install_record_skip_tab_slots(self):
         """e-hentai / hitomi 页签原图标位：正方形「防」开关（对齐侧栏「预」）。"""
@@ -9711,6 +10447,8 @@ class PageGallery(QWidget):
         """页签右侧内边距叠数字角标（不占按钮位）。超过两位时该页签加数字宽。"""
         from ui_main import TabPreDlBadgeHost
 
+        if getattr(self, "tabs", None) is None:
+            return None
         return TabPreDlBadgeHost(
             self.tabs, getattr(self, "_pre_dl_tab_specs", ()), parent=self
         )
@@ -9748,7 +10486,9 @@ class PageGallery(QWidget):
             host.set_counts(getattr(self, "_pre_dl_counts", {}))
 
     def _refresh_tab_deco(self):
-        """按选中态刷新：pixiv 图标明暗 + pane 左上圆角。EH/hitomi 用页签「防」开关，无图标。"""
+        """内层页签已去掉。没有页签时不做装饰。"""
+        if getattr(self, "tabs", None) is None:
+            return
         dark = bool(theme.is_dark)
         idx = self.tabs.currentIndex()
         self.tabs.setTabIcon(1, _paint_pixiv_icon(20, selected=(idx == 1), dark=dark))
@@ -9770,6 +10510,9 @@ class PageGallery(QWidget):
 
     def _on_child_nav_progress(self, source: str, active: bool, pct: int, color: str):
         """汇总各子页：当前有任务的子页驱动侧栏线；都空闲则隐藏。"""
+        self._mirror_engine_line(
+            source, bool(active), int(pct if pct is not None else 0), color or ""
+        )
         self._nav_sources[source] = (bool(active), int(pct if pct is not None else 0), color or "")
         if active:
             try:
@@ -9797,6 +10540,7 @@ class PageGallery(QWidget):
             getattr(self, "page_eh", None),
             getattr(self, "page_pixiv", None),
             getattr(self, "page_hitomi", None),
+            getattr(self, "page_nhentai", None),
         ):
             if p is not None and hasattr(p, "shutdown"):
                 try:
@@ -9816,10 +10560,14 @@ class PageGallery(QWidget):
             self.page_pixiv.refresh_theme()
         if hasattr(self, "page_hitomi") and hasattr(self.page_hitomi, "refresh_theme"):
             self.page_hitomi.refresh_theme()
+        if hasattr(self, "page_nhentai") and hasattr(self.page_nhentai, "refresh_theme"):
+            self.page_nhentai.refresh_theme()
         _apply_gallery_tab_bg(self.page_eh, "TabGalleryEH")
         _apply_gallery_tab_bg(self.page_pixiv, "TabGalleryPixiv")
         if getattr(self, "page_hitomi", None) is not None:
             _apply_gallery_tab_bg(self.page_hitomi, "TabGalleryHitomi")
+        if getattr(self, "page_nhentai", None) is not None:
+            _apply_gallery_tab_bg(self.page_nhentai, "TabGalleryNhentai")
         self._refresh_tab_deco()
         host = getattr(self, "_pre_dl_badge_host", None)
         if host is not None:
@@ -9872,10 +10620,12 @@ class PageGallery(QWidget):
         page = getattr(self, "page_eh", None)
         if page is None:
             return False
-        try:
-            self.tabs.setCurrentWidget(page)
-        except Exception:
-            pass
+        tabs = getattr(self, "tabs", None)
+        if tabs is not None:
+            try:
+                tabs.setCurrentWidget(page)
+            except Exception:
+                pass
         return bool(
             page.handoff_fill_missing(
                 url, gallery_folder, missing_names, report_path=report_path
@@ -9902,6 +10652,10 @@ class PageGallery(QWidget):
             pass
         try:
             d["hitomi"] = self.page_hitomi.export_settings()
+        except Exception:
+            pass
+        try:
+            d["nhentai"] = self.page_nhentai.export_settings()
         except Exception:
             pass
         return d
@@ -9951,6 +10705,27 @@ class PageGallery(QWidget):
                         os.path.expanduser("~/Downloads"), "hitomi.la"
                     ).replace("\\", "/")
             self.page_hitomi.apply_settings(hm)
+        except Exception:
+            pass
+        # nhentai.net：必须落在公共根目录下的 nhentai.net，勿复用 EH 路径
+        try:
+            nm = dict(d.get("nhentai") or {})
+            np = (nm.get("save_path") or "").strip().replace("\\", "/")
+            if not np or not np.rstrip("/").endswith("nhentai.net"):
+                root = ""
+                if base_path.rstrip("/").endswith("e-hentai.org"):
+                    root = base_path[: -len("e-hentai.org")].rstrip("/\\")
+                elif base_path:
+                    root = base_path.rstrip("/\\")
+                elif np:
+                    root = np.rstrip("/\\")
+                if root:
+                    nm["save_path"] = os.path.join(root, "nhentai.net").replace("\\", "/")
+                else:
+                    nm["save_path"] = os.path.join(
+                        os.path.expanduser("~/Downloads"), "nhentai.net"
+                    ).replace("\\", "/")
+            self.page_nhentai.apply_settings(nm)
         except Exception:
             pass
 

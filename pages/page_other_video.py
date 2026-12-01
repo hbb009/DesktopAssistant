@@ -1,5 +1,6 @@
 # pages/page_other_video.py
-# 「其它视频」：即梦 / LibTV / XVideos / Pornhub / MissAV / x.com 共用一套解析→画质卡→下载流程。
+# 「视频下载」这一页的界面：即梦 / LibTV / XVideos / Pornhub / MissAV / x.com 共用一套解析→画质卡→下载流程。
+# 抖音、B站、YouTube 的链接也从这里进入，交给原来的页面对象去跑。
 # XVideos 默认勾选最高画质（HLS 优先）；HLS 逐片下载后 ffmpeg 无损封装 mp4。
 # Pornhub 的 HLS 两种分片格式都遇到过（见 _fetch_hls）：.m4s 走 fMP4 直拼，
 # .ts 走 ffmpeg 封装。
@@ -13,8 +14,8 @@ import time
 
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
-    QTextEdit, QVBoxLayout, QWidget,
+    QFileDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from pages.page_jimeng import (
@@ -24,7 +25,7 @@ from pages.page_jimeng import (
     looks_like_jimeng,
     UA_BROWSER,
     JIMENG_REFERER,
-    _parse_work_detail,
+    load_jimeng_value,
     build_media_specs,
     _safe_filename_part,
     HAS_REQUESTS,
@@ -72,7 +73,7 @@ from utils.other_video_records import (
     scan_dir,
 )
 from utils.gallery_records import records_path as _gallery_records_path
-from utils.records_dialog_ui import RecordsTotalBar
+from pages.record_list_dialog import RecordListDialog, classify_downloaded, title_from_sender
 from utils.download_watchdog import StalledDownloadError, find_socket
 from utils.xvideos import (
     looks_like_xvideos,
@@ -181,9 +182,7 @@ class OtherParseWorker(QThread):
             if plat == "jimeng":
                 url = extract_jimeng_url(text) or text
                 self._emit(f"识别即梦链接：{url}")
-                self._emit("拉取作品页 HTML…")
-                body = _fetch_html(url, JIMENG_REFERER)
-                value = _parse_work_detail(body)
+                value = load_jimeng_value(url, log_cb=self._emit)
                 info, items = build_media_specs(value)
                 info["platform"] = "jimeng"
                 info["referer"] = JIMENG_REFERER
@@ -649,33 +648,10 @@ _RECORD_SKIP_TIP = (
     "开：按平台、类型、画质查已下记录，命中的那一档跳过\n"
     "关：不查记录，照常下载；磁盘上的同名文件仍会自动改名"
 )
-_RECORD_PLACEHOLDER = (
-    "# 即梦\n"
-    "[视频 · 原片]\n"
-    "[桌面助手][即梦]作者_标题_原片.mp4\n"
-    "[视频 · 1080p]\n"
-    "[桌面助手][即梦]作者_标题_1080p.mp4\n"
-    "\n"
-    "# LibTV\n"
-    "[成片]\n"
-    "[桌面助手][LibTV]作者_标题_成片.mp4\n"
-    "\n"
-    "# XVideos\n"
-    "[HLS · 1080p]\n"
-    "[桌面助手][XVideos]作者_标题_1080p.mp4\n"
-    "[直链 · MP4 高]\n"
-    "[桌面助手][XVideos]作者_标题_MP4 高.mp4\n"
-    "\n"
-    "# Pornhub\n"
-    "[HLS · 720p]\n"
-    "[桌面助手][Pornhub]作者_标题_720p.mp4\n"
-)
-
-
 class PageOtherVideo(PageJimeng):
-    """其它视频子页：一套 UI，按链接区分即梦 / LibTV / XVideos / Pornhub / MissAV / x.com。
+    """视频下载页上的这一套界面。即梦 / LibTV / XVideos / Pornhub / MissAV / x.com 在这里解析。
 
-    已下记录和预下载一样分成这四段，段内再按类型和画质分开，只跳过命中的那一档。
+    抖音、B站、YouTube 认出来后交给原来的流程。已下记录仍按平台分段，只跳过命中的那一档。
     """
 
     def __init__(self):
@@ -683,12 +659,12 @@ class PageOtherVideo(PageJimeng):
         self._current_platform = ""
         try:
             self.url_edit.setPlaceholderText(
-                "粘贴即梦 / LibTV / XVideos / Pornhub / MissAV / x.com 链接 → 回车自动解析下载"
+                "粘贴 douyin / bilibili.com / YouTube / 即梦 / LibTV / XVideos / Pornhub / MissAV / x.com 链接 → 回车自动解析下载"
             )
         except Exception:
             pass
         try:
-            self.lbl_batch_hint.setText("粘贴即梦、LibTV、XVideos、Pornhub、MissAV 或 x.com 链接后按回车开始解析")
+            self.lbl_batch_hint.setText("粘贴链接后按回车开始解析")
         except Exception:
             pass
         lay = self.layout()
@@ -700,15 +676,24 @@ class PageOtherVideo(PageJimeng):
         card = super()._make_empty_card()
         from PyQt5.QtWidgets import QLabel
         for w in card.findChildren(QLabel):
-            w.setText("粘贴即梦 / LibTV / XVideos /\nPornhub / MissAV / x.com 链接 → 回车")
+            w.setText(
+                "粘贴 douyin / bilibili.com / YouTube /\n"
+                "即梦 / LibTV / XVideos / Pornhub /\n"
+                "MissAV / x.com 链接 → 回车"
+            )
             break
         return card
 
     def _clipboard_url(self) -> str:
         text = self._clipboard_raw()
-        if not text:
+        if not text or is_qishui_url(text):
             return ""
-        if detect_other_platform(text):
+        if (
+            detect_other_platform(text)
+            or self._looks_like_douyin(text)
+            or self._looks_like_bilibili(text)
+            or self._looks_like_youtube(text)
+        ):
             return text
         return ""
 
@@ -742,31 +727,34 @@ class PageOtherVideo(PageJimeng):
                 self._log("请从侧栏打开「音频下载」后再粘贴解析", "warn")
             return
         plat = detect_other_platform(probe)
+        link = (text or raw_clip or "").strip()
+        pv = self._find_page_video()
 
         if probe and self._looks_like_douyin(probe) and not plat:
-            pv = self._find_page_video()
+            self._log("检测到抖音链接，开始下载…", "ok")
             if pv is not None and hasattr(pv, "handoff_to_douyin"):
-                self._log("检测到抖音/TikTok 链接，已切换到「抖音」分页…", "ok")
-                pv.handoff_to_douyin(text or raw_clip, auto_start=True)
+                pv.handoff_to_douyin(link, auto_start=True)
             return
         if probe and self._looks_like_bilibili(probe) and not plat:
-            pv = self._find_page_video()
+            self._log("检测到 B站 链接，开始下载…", "ok")
             if pv is not None and hasattr(pv, "handoff_to_bilibili"):
-                self._log("检测到 B站 链接，已切换到「B站」分页…", "ok")
-                pv.handoff_to_bilibili(text or raw_clip, auto_start=True)
+                pv.handoff_to_bilibili(link, auto_start=True)
             return
         if probe and self._looks_like_youtube(probe) and not plat:
-            pv = self._find_page_video()
+            self._log("检测到 YouTube 链接，开始下载…", "ok")
             if pv is not None and hasattr(pv, "handoff_to_youtube"):
-                self._log("检测到 YouTube 链接，已切换到「YouTube」分页…", "ok")
-                pv.handoff_to_youtube(text or raw_clip, auto_start=True)
+                pv.handoff_to_youtube(link, auto_start=True)
             return
 
         if not text:
-            self._log("剪贴板里没有即梦 / LibTV / XVideos / Pornhub / MissAV / x.com 链接，输入框也是空的", "warn")
+            self._log("剪贴板里没有视频链接，输入框也是空的", "warn")
             self._set_status("没有链接", "#f97316")
             return
 
+        if pv is not None and hasattr(pv, "_use_engine"):
+            pv._use_engine("other")
+        elif pv is not None:
+            pv._engine_key = "other"
         self._current_platform = plat or detect_other_platform(text) or ""
         self._auto_dl = True
         self._parse(text)
@@ -870,12 +858,17 @@ class PageOtherVideo(PageJimeng):
                 % (len(skipped), "、".join(self._record_brief(j) for j in skipped)),
                 "ok",
             )
-        elif kept and not self._record_skip_enabled():
-            known_names = getattr(self, "_record_known", set())
-            known = [
-                j for j in kept
-                if name_aliases((j.get("record") or {}).get("name") or "") & known_names
-            ]
+        if kept:
+            known_names = getattr(self, "_record_known", set()) or set()
+            known = []
+            for j in kept:
+                rec = j.get("record") or {}
+                name = (rec.get("name") or "").strip()
+                if not name or not (name_aliases(name) & known_names):
+                    continue
+                if self._platform_skip_enabled(rec.get("platform") or ""):
+                    continue
+                known.append(j)
             if known:
                 self._log(
                     "记录中已有 %d 档，防重已关，继续：%s"
@@ -939,6 +932,9 @@ class PageOtherVideo(PageJimeng):
             w = getattr(self, attr, None)
             if w is not None:
                 out.append(w)
+        for w in getattr(self, "_info_skip_switches", ()) or ():
+            if w is not None and w not in out:
+                out.append(w)
         return out
 
     def _record_skip_enabled(self) -> bool:
@@ -973,6 +969,72 @@ class PageOtherVideo(PageJimeng):
             "info",
         )
         self._schedule_prefs_save()
+
+    def _platform_skip_enabled(self, plat: str) -> bool:
+        """信息区里这一平台的「防」。没有单独开关时，沿用整页开关。"""
+        switches = getattr(self, "_info_plat_switches", None) or {}
+        sw = switches.get(plat or "")
+        if sw is not None:
+            try:
+                return bool(sw.isChecked())
+            except Exception:
+                pass
+        saved = getattr(self, "_plat_skip_saved", None) or {}
+        if plat and plat in saved:
+            return bool(saved[plat])
+        return self._record_skip_enabled()
+
+    def _on_plat_skip_toggled(self, plat, src=None):
+        """只改这一平台，不带动其它平台，也不改页签上的「防」。"""
+        on = True
+        if src is not None:
+            try:
+                on = bool(src.isChecked())
+            except Exception:
+                on = True
+        saved = getattr(self, "_plat_skip_saved", None)
+        if not isinstance(saved, dict):
+            saved = {}
+            self._plat_skip_saved = saved
+        saved[str(plat)] = bool(on)
+        self._log(
+            "已下记录防重 · %s：" % plat
+            + ("开（命中的画质跳过）" if on else "关（不查记录，继续下载）"),
+            "info",
+        )
+        self._schedule_prefs_save()
+
+    def _apply_info_plat_skip(self, plats: dict) -> None:
+        saved = {}
+        for key, val in (plats or {}).items():
+            name = str(key or "").strip()
+            if name:
+                saved[name] = bool(val)
+        self._plat_skip_saved = saved
+        switches = getattr(self, "_info_plat_switches", None) or {}
+        for name, on in saved.items():
+            sw = switches.get(name)
+            if sw is None:
+                continue
+            try:
+                if bool(sw.isChecked()) != on:
+                    sw.setChecked(on)
+            except Exception:
+                pass
+        host = self._info_download_host()
+        if host is not None:
+            try:
+                host._restyle_page_rows(self)
+            except Exception:
+                pass
+
+    def _info_download_host(self):
+        w = self.parent()
+        while w is not None:
+            if hasattr(w, "_restyle_page_rows") and hasattr(w, "_info_rows"):
+                return w
+            w = w.parent()
+        return None
 
     def _schedule_prefs_save(self):
         w = self
@@ -1065,19 +1127,20 @@ class PageOtherVideo(PageJimeng):
         return name or head or "这一档"
 
     def _partition_recorded(self, jobs):
-        """开关开着时，把已在记录里的画质拆出去。返回 (要下的, 跳过的)。"""
+        """这一平台的防开着，且记录里已有该档时拆出去。返回 (要下的, 跳过的)。"""
         try:
             known = active_names()
         except Exception:
             _log.exception("读取其它视频已下记录失败")
             known = set()
         self._record_known = known
-        if not self._record_skip_enabled():
-            return list(jobs), []
         kept, skipped = [], []
         for job in jobs:
-            name = ((job.get("record") or {}).get("name") or "").strip()
-            if name and name_aliases(name) & known:
+            rec = job.get("record") or {}
+            name = (rec.get("name") or "").strip()
+            plat = rec.get("platform") or ""
+            hit = bool(name and (name_aliases(name) & known))
+            if hit and self._platform_skip_enabled(plat):
                 skipped.append(job)
             else:
                 kept.append(job)
@@ -1144,18 +1207,37 @@ class PageOtherVideo(PageJimeng):
                 self._log("已下载：未发现新记录", "ok")
         return added
 
-    def _open_records_dialog(self):
-        _open_other_video_records_dialog(self)
+    def _open_records_dialog(self, platform: str = ""):
+        if not isinstance(platform, str):
+            platform = ""
+        _open_other_video_records_dialog(self, platform)
 
     def export_settings(self) -> dict:
         data = super().export_settings()
         data["check_records"] = self._record_skip_enabled()
+        plats = {}
+        switches = getattr(self, "_info_plat_switches", None) or {}
+        saved = getattr(self, "_plat_skip_saved", None) or {}
+        for plat in set(saved) | set(switches):
+            sw = switches.get(plat)
+            if sw is not None:
+                try:
+                    plats[plat] = bool(sw.isChecked())
+                    continue
+                except Exception:
+                    pass
+            if plat in saved:
+                plats[plat] = bool(saved[plat])
+        if plats:
+            data["check_records_plats"] = plats
         return data
 
     def apply_settings(self, d: dict):
         super().apply_settings(d if isinstance(d, dict) else {})
         if isinstance(d, dict) and "check_records" in d:
             self._set_record_skip(bool(d.get("check_records")))
+        if isinstance(d, dict) and isinstance(d.get("check_records_plats"), dict):
+            self._apply_info_plat_skip(d.get("check_records_plats") or {})
         path = ""
         try:
             path = (self.save_edit.text() or "").strip()
@@ -1165,39 +1247,44 @@ class PageOtherVideo(PageJimeng):
             self._scan_save_dir(path, log_result=False)
 
 
-def _open_other_video_records_dialog(page):
-    """已下记录弹窗。正文按 # 即梦 / # LibTV / # XVideos / # Pornhub 分段。"""
-    dlg = QDialog(page)
-    dlg.setWindowTitle("已下记录")
-    try:
-        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-    except Exception:
-        pass
-    dlg.resize(780, 440)
-    dlg.setMinimumSize(620, 320)
-    try:
-        if page is not None and page.styleSheet():
-            dlg.setStyleSheet(page.styleSheet())
-    except Exception:
-        pass
-
-    v = QVBoxLayout(dlg)
-    v.setContentsMargins(12, 12, 12, 12)
-    v.setSpacing(10)
-
-    preview = QTextEdit()
-    preview.setAcceptRichText(False)
-    preview.setPlaceholderText(_RECORD_PLACEHOLDER)
-    preview.setStyleSheet(
-        f"QTextEdit{{background:{tk('input_bg')};color:{tk('text')};"
-        f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
+def _open_other_video_records_dialog(page, platform: str = ""):
+    """已下记录弹窗。点哪个平台的按钮，就只列出那一段。"""
+    platform = (platform or "").strip()
+    if platform not in PLAT_ORDER:
+        platform = ""
+    title = f"记录文件 · {platform}" if platform else title_from_sender(page, "记录文件")
+    dlg = RecordListDialog(
+        page,
+        title,
+        _gallery_records_path("other_video"),
+        default_size=(820, 740),
+        minimum_size=(660, 420),
+        size_key="other_video",
+        classify=classify_downloaded,
     )
-    preview.setPlainText(format_entries(load_entries()))
-    v.addWidget(preview, 1)
+    preview = dlg
+    lbl_total = dlg
 
-    _rec_file = _gallery_records_path("other_video")
-    lbl_total = RecordsTotalBar(_rec_file, dlg)
-    v.addWidget(lbl_total)
+    def _show_text(entries):
+        if platform:
+            return format_entries(entries, platforms=(platform,))
+        return format_entries(entries)
+
+    def _merge_saved(editor_rows):
+        """编辑区只有当前平台。写回时换掉这一段，其它平台保持文件里的原样。"""
+        if not platform:
+            return list(editor_rows or [])
+        kept = [
+            e for e in load_entries()
+            if (e.get("platform") or "") != platform
+        ]
+        mine = [
+            e for e in (editor_rows or [])
+            if (e.get("platform") or "") == platform
+        ]
+        return kept + mine
+
+    preview.setPlainText(_show_text(load_entries()))
 
     def _editor_entries():
         return parse_entries(preview.toPlainText())
@@ -1209,16 +1296,17 @@ def _open_other_video_records_dialog(page):
         text = f"共 {n} 条"
         if suspects:
             text += f" · 待核 {suspects}"
-        counts = {}
-        for e in rows:
-            if e.get("suspect"):
-                continue
-            plat = e.get("platform") or ""
-            if plat in PLAT_ORDER:
-                counts[plat] = counts.get(plat, 0) + 1
-        bits = [f"{plat} {counts[plat]}" for plat in PLAT_ORDER if counts.get(plat)]
-        if bits:
-            text += " · " + " · ".join(bits)
+        if not platform:
+            counts = {}
+            for e in rows:
+                if e.get("suspect"):
+                    continue
+                plat = e.get("platform") or ""
+                if plat in PLAT_ORDER:
+                    counts[plat] = counts.get(plat, 0) + 1
+            bits = [f"{plat} {counts[plat]}" for plat in PLAT_ORDER if counts.get(plat)]
+            if bits:
+                text += " · " + " · ".join(bits)
         lbl_total.set_count_text(text + (extra or ""))
 
     preview.textChanged.connect(lambda: _set_total_text())
@@ -1227,34 +1315,16 @@ def _open_other_video_records_dialog(page):
     def _reload():
         preview.blockSignals(True)
         try:
-            preview.setPlainText(format_entries(load_entries()))
+            preview.setPlainText(_show_text(load_entries()))
         finally:
             preview.blockSignals(False)
         _set_total_text()
 
-    def _make_btn(text, bg=None, fg=None, bd=None, hover_bg=None):
-        b = QPushButton(text)
-        b.setFixedHeight(34)
-        b.setCursor(Qt.PointingHandCursor)
-        if bg:
-            qss = (
-                f"QPushButton{{background:{bg};color:{fg or '#ffffff'};"
-                f"border:1px solid {bd or bg};border-radius:6px;font-size:13px;}}"
-            )
-            if hover_bg:
-                qss += f"QPushButton:hover{{background:{hover_bg};}}"
-        else:
-            qss = (
-                f"QPushButton{{background:{tk('input_bg')};color:{tk('text')};"
-                f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
-            )
-            if hover_bg:
-                qss += f"QPushButton:hover{{background:{hover_bg};}}"
-        b.setStyleSheet(qss)
-        return b
+    def _make_btn(text, role="plain"):
+        return dlg.make_button(text, role)
 
     def _write_editor():
-        rows = _editor_entries()
+        rows = _merge_saved(_editor_entries())
         if not save_entries(rows):
             message_box_warn(dlg, "保存失败", "无法写入已下记录文件。")
             return False
@@ -1300,11 +1370,16 @@ def _open_other_video_records_dialog(page):
             if not incoming:
                 _tell("文件里没有可用记录（需要每行一条文件名，或按 # 即梦 / # LibTV / # XVideos / # Pornhub 分段）。", warn=True)
                 return
-            current = _editor_entries()
+            current = _merge_saved(_editor_entries())
             merged, added, _changed = merge_external(current, incoming)
+            if platform:
+                added_names = {e.get("name") for e in merged if e.get("platform") == platform}
+                added_here = [name for name in added if name in added_names]
+            else:
+                added_here = list(added)
             preview.blockSignals(True)
             try:
-                preview.setPlainText(format_entries(merged))
+                preview.setPlainText(_show_text(merged))
             finally:
                 preview.blockSignals(False)
             if not save_entries(merged):
@@ -1321,87 +1396,79 @@ def _open_other_video_records_dialog(page):
             except Exception:
                 pass
             skipped = max(0, len(incoming) - len(added))
-            _set_total_text(f" · 本次新增 {len(added)} 条，跳过 {skipped} 条已有")
-            _tell(f"已读 {len(incoming)} 条\n新增 {len(added)} 条\n跳过 {skipped} 条（已有）")
+            shown = len(added_here)
+            extra = f" · 本次新增 {shown} 条"
+            if platform and shown != len(added):
+                extra += f"（文件里另有 {len(added) - shown} 条归到其它分类）"
+            extra += f"，跳过 {skipped} 条已有"
+            _set_total_text(extra)
+            tell = f"已读 {len(incoming)} 条\n本类新增 {shown} 条"
+            if platform and shown != len(added):
+                tell += f"\n其它分类新增 {len(added) - shown} 条"
+            tell += f"\n跳过 {skipped} 条（已有）"
+            _tell(tell)
         except Exception as e:
             _log.exception("添加其它视频记录文件失败")
             _tell(f"导入出错：{e}", warn=True)
 
     def _scroll_to_sep():
-        text = preview.toPlainText()
-        idx = text.find("-----")
-        if idx < 0:
-            return
-        cur = preview.textCursor()
-        cur.setPosition(idx)
-        preview.setTextCursor(cur)
-        preview.ensureCursorVisible()
+        preview.reveal("-----")
 
     def _do_organize():
-        rows = _editor_entries()
+        rows = _merge_saved(_editor_entries())
         preview.blockSignals(True)
         try:
-            preview.setPlainText(format_entries(rows))
+            preview.setPlainText(_show_text(rows))
         finally:
             preview.blockSignals(False)
-        if not save_entries(_editor_entries()):
+        if not save_entries(rows):
             message_box_warn(dlg, "保存失败", "无法写回记录文件。")
             _set_total_text()
             return
         if hasattr(page, "_refresh_record_hint"):
             page._refresh_record_hint()
         _set_total_text()
-        if any(e.get("suspect") for e in rows):
+        if any(e.get("suspect") for e in _editor_entries()):
             QTimer.singleShot(0, _scroll_to_sep)
 
     def _do_save_close():
         if _write_editor():
             dlg.accept()
 
-    btn_row = QHBoxLayout()
-    btn_row.setSpacing(8)
-    btn_add = _make_btn(
-        "添加已经下目录",
-        bg="#1d4ed8", fg="#dbeafe", bd="#2563eb", hover_bg="#2563eb",
-    )
+    btn_add = _make_btn("添加已经下目录", "action")
     btn_add.setToolTip(
         "扫描文件夹里的视频。只记即梦、LibTV、XVideos、Pornhub、MissAV、x.com。"
-        "新文件按 [桌面助手][平台] 归类，旧的「_原片 / _成片」按文件名末尾归类"
+        "新文件按 [桌面助手][平台] 归类，旧的「_原片 / _成片」按文件名末尾归类。"
+        + (f"这个窗口只显示「{platform}」。" if platform else "")
     )
     btn_add.clicked.connect(_do_add_dir)
-    btn_row.addWidget(btn_add)
+    dlg.add_left(btn_add)
 
-    btn_add_file = _make_btn(
-        "添加记录文件",
-        bg="#1d4ed8", fg="#dbeafe", bd="#2563eb", hover_bg="#2563eb",
-    )
+    btn_add_file = _make_btn("添加记录文件", "action")
     btn_add_file.setToolTip("从其它 .txt 合并记录。可按 # 平台名 分段，也可以一行一个文件名")
     btn_add_file.clicked.connect(_do_add_file)
-    btn_row.addWidget(btn_add_file)
+    dlg.add_left(btn_add_file)
 
-    btn_org = _make_btn(
-        "整理记录",
-        bg="#a16207", fg="#fef9c3", bd="#ca8a04", hover_bg="#ca8a04",
-    )
-    btn_org.setToolTip(
-        "按即梦 / LibTV / XVideos / Pornhub / MissAV / x.com 重新分组，每组再按类型和画质分开，"
-        "并把 _2、(2) 另存名挪到分隔线下面（不删除）"
-    )
+    btn_org = _make_btn("整理记录", "warn")
+    if platform:
+        btn_org.setToolTip(
+            f"只整理「{platform}」。按类型和画质分开，"
+            "并把 _2、(2) 另存名挪到分隔线下面（不删除）"
+        )
+    else:
+        btn_org.setToolTip(
+            "按即梦 / LibTV / XVideos / Pornhub / MissAV / x.com 重新分组，每组再按类型和画质分开，"
+            "并把 _2、(2) 另存名挪到分隔线下面（不删除）"
+        )
     btn_org.clicked.connect(_do_organize)
-    btn_row.addWidget(btn_org)
+    dlg.add_left(btn_org)
 
-    btn_row.addStretch(1)
-
-    btn_save = _make_btn(
-        "保存并关闭",
-        bg="#14532d", fg="#bbf7d0", bd="#166534", hover_bg="#166534",
-    )
+    btn_save = _make_btn("保存并关闭", "primary")
     btn_save.clicked.connect(_do_save_close)
-    btn_row.addWidget(btn_save)
+    dlg.add_right(btn_save)
 
     btn_close = _make_btn("关闭")
     btn_close.clicked.connect(dlg.reject)
-    btn_row.addWidget(btn_close)
-    v.addLayout(btn_row)
+    dlg.add_right(btn_close)
 
     dlg.exec_()

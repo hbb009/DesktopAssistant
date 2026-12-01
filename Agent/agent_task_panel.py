@@ -163,10 +163,12 @@ class AgentTaskPanel(QWidget):
     def remove_files(self):
         for item in self.files.selectedItems(): self.files.takeItem(self.files.row(item))
     def alert(self,message): QMessageBox.warning(self,'新版 Agent',str(message))
-    def launch(self,action,callback=None):
+    def launch(self,action,callback=None,on_event=None):
         if self.busy or self._closing: return
         self.after=None
         worker=TaskWorker(action,self); self.worker=worker
+        if on_event is not None:
+            worker.event.connect(on_event)
         worker.result.connect(callback or (lambda _:None)); worker.error.connect(self.alert)
         worker.finished.connect(self.finished)
         self.create_button.setEnabled(False); self.history.setEnabled(False)

@@ -20,6 +20,7 @@ from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QStackedWidget, QSizePolicy, QLabel, QFrame, QLineEdit, QAbstractButton,
     QScrollArea, QTabBar, QStyle, QStyleOptionTab, QGraphicsOpacityEffect,
+    QAbstractItemView,
 )
 
 from styles.style_all import (
@@ -40,12 +41,15 @@ from utils.selection_capture import F7SelectionHotkey, SelectionCapture, clip_se
 
 log = get_logger(__name__)
 _HISTORY_COPY_MIME = "application/x-desktop-assistant-history-copy"
+# 粘贴助手第一行复制记录：只留这么条，多出来从最旧的删
+_PASTE_CLIP_HISTORY_MAX = 100
 
 # ── 页面集合：当前主程序包含的全部页面 ───────────────────────────────────
+# 像素画板、游戏助手、游戏大脑已拆到 D:\Back\v9.19\other，接线见各目录「从主程序拆出的接线.py」。
 _PAGES_MAIN = {
-    "overview", "fast", "video", "audio", "gallery",
-    "boot", "paste", "img_proc", "video_proc", "pixel_board", "voice", "auk", "text_edit", "gameassist", "gamebrain", "gamemeet", "prompt", "points", "sub_usage", "shot", "region_rec",
-    "ratio", "dir_link", "disk_analysis", "tz_fx", "ollama",
+    "overview", "fast", "download",
+    "boot", "paste", "img_proc", "video_proc", "voice", "auk", "text_edit", "gamemeet", "prompt", "points", "sub_usage", "shot", "region_rec",
+    "ratio", "disk_analysis", "tz_fx", "ollama", "yun",
     "about",
 }
 
@@ -63,25 +67,24 @@ _NAV_WHEEL_COALESCE_S = 0.09
 # 分区：pinned=置顶常用（不显示标签）/ assistant=助手 / tool=工具小偏门
 # 出厂顺序：视频/图集/速存/截图/录屏 → 助手 → 工具（按当前主菜单定稿）
 _SIDE_SECTION_MAP = {
-    "fast": "pinned", "video": "pinned", "audio": "pinned", "gallery": "pinned",
+    "fast": "pinned", "download": "pinned",
     "shot": "pinned", "region_rec": "pinned",
-    "boot": "assistant", "paste": "assistant", "img_proc": "assistant", "video_proc": "assistant", "pixel_board": "assistant", "points": "assistant", "sub_usage": "assistant",
-    "voice": "assistant", "auk": "assistant", "gameassist": "assistant", "gamebrain": "assistant", "gamemeet": "assistant", "prompt": "assistant", "ollama": "assistant",
+    "boot": "assistant", "paste": "assistant", "img_proc": "assistant", "video_proc": "assistant", "points": "assistant", "sub_usage": "assistant",
+    "voice": "assistant", "auk": "assistant", "gamemeet": "assistant", "prompt": "assistant", "ollama": "assistant", "yun": "assistant",
     "ratio": "assistant",
-    "text_edit": "tool", "tz_fx": "tool", "dir_link": "tool", "disk_analysis": "tool",
+    "text_edit": "tool", "tz_fx": "tool", "disk_analysis": "tool",
 }
 
 # 导航 key → 按钮属性名（key 与按钮属性名并非一一对应）
 _NAV_BTN_ATTR = {
-    "fast": "btn_fast", "video": "btn_douyin", "audio": "btn_audio",
-    "gallery": "btn_gallery", "boot": "btn_boot", "paste": "btn_paste", "img_proc": "btn_img_proc",
+    "fast": "btn_fast", "download": "btn_download",
+    "boot": "btn_boot", "paste": "btn_paste", "img_proc": "btn_img_proc",
     "video_proc": "btn_video_proc",
-    "pixel_board": "btn_pixel_board",
     "voice": "btn_voice", "auk": "btn_auk", "text_edit": "btn_text_edit",
-    "gameassist": "btn_gameassist", "gamebrain": "btn_gamebrain", "gamemeet": "btn_gamemeet", "prompt": "btn_prompt",
+    "gamemeet": "btn_gamemeet", "prompt": "btn_prompt",
     "points": "btn_points", "sub_usage": "btn_sub_usage", "shot": "btn_shot", "region_rec": "btn_region_rec",
-    "ratio": "btn_ratio", "dir_link": "btn_dir_link", "disk_analysis": "btn_disk_analysis", "tz_fx": "btn_tz_fx",
-    "ollama": "btn_ollama",
+    "ratio": "btn_ratio", "disk_analysis": "btn_disk_analysis", "tz_fx": "btn_tz_fx",
+    "ollama": "btn_ollama", "yun": "btn_yun",
 }
 
 # 页面在第一次用到时再导入。视频下载这条导入就要一秒多，不能放在窗口出现之前。
@@ -92,28 +95,109 @@ _PAGE_LOADERS = {
     "paste": ("pages.page_paste", "PagePaste", "page_paste"),
     "img_proc": ("pages.page_image_proc", "PageImageProc", "page_img_proc"),
     "video_proc": ("pages.page_video_proc", "PageVideoProc", "page_video_proc"),
-    "pixel_board": ("pages.page_pixel_board", "PagePixelBoard", "page_pixel_board"),
     "voice": ("pages.page_voice_input", "PageVoiceInput", "page_voice"),
     "auk": ("pages.page_auk", "PageAudioProcess", "page_auk"),
     "text_edit": ("pages.page_text_editor", "PageTextEditor", "page_text_editor"),
-    "gameassist": ("pages.page_gameassist", "PageGameAssist", "page_gameassist"),
-    "gamebrain": ("pages.page_gamebrain", "PageGameBrain", "page_gamebrain"),
     "gamemeet": ("pages.page_gamemeet", "PageGameMeet", "page_gamemeet"),
     "prompt": ("pages.page_prompt_editor", "PagePromptEditor", "page_prompt"),
     "points": ("pages.page_points_calc", "PagePointsCalc", "page_points"),
     "sub_usage": ("pages.page_sub_usage", "PageSubUsage", "page_sub_usage"),
     "shot": ("pages.page_screenshot", "PageScreenshot", "page_shot"),
-    "video": ("pages.page_video", "PageVideo", "page_douyin"),
-    "audio": ("pages.page_audio", "PageAudio", "page_audio"),
-    "gallery": ("pages.page_gallery", "PageGallery", "page_gallery"),
+    "download": ("pages.page_download", "PageDownload", "page_download"),
     "ratio": ("pages.page_ratio_calc", "PageRatioCalc", "page_ratio"),
     "disk_analysis": ("pages.page_disk_analysis", "PageDiskAnalysis", "page_disk_analysis"),
-    "dir_link": ("pages.page_dir_link", "PageDirLink", "page_dir_link"),
     "tz_fx": ("pages.page_timezone_fx", "PageTimezoneFx", "page_tz_fx"),
     "ollama": ("pages.page_ollama_chat", "PageOllamaChat", "page_ollama"),
+    "yun": ("pages.page_yun", "PageYun", "page_yun"),
     "region_rec": ("pages.page_region_record", "PageRegionRecord", "page_region_rec"),
     "clock": ("pages.page_clock", "PageClock", "page_clock"),
 }
+
+# 旧侧栏三项并进「下载助手」。ensure 时仍返回原来的子页，不单独进页面栈。
+_DOWNLOAD_CHILD_ATTR = {
+    "video": "page_video",
+    "audio": "page_audio",
+    "gallery": "page_gallery",
+}
+
+
+# 子分页记在 user.txt 的 ui.sub_pages。值是稳定键，不记会变的页签标题。
+_SUB_PAGE_ALLOW = {
+    "download": ("video", "audio", "gallery"),
+    "auk": ("auk", "cosvoice3"),
+    "disk": ("tree", "files"),
+    "ollama": ("chat", "agent", "config", "work"),
+    "ollama_side": ("log", "files"),
+    "text_tool": ("edit", "check"),
+    "points": ("image", "video"),
+    "agent_task": ("new", "run"),
+}
+
+
+def merge_sub_pages(previous, live) -> dict:
+    """已记住的子分页保留；当前打开的页面用现场页签盖掉。非法键丢掉。"""
+    out = {}
+
+    def _take(src):
+        if not isinstance(src, dict):
+            return
+        for key, value in src.items():
+            name = str(key or "").strip()
+            chosen = str(value or "").strip()
+            allowed = _SUB_PAGE_ALLOW.get(name)
+            if allowed and chosen in allowed:
+                out[name] = chosen
+
+    _take(previous)
+    _take(live)
+    return out
+
+
+def current_sub_page_key(tabs, key_fn) -> str:
+    """当前子分页的稳定键。对不上就返回空。"""
+    if tabs is None or not callable(key_fn):
+        return ""
+    widget = tabs.currentWidget()
+    if widget is None:
+        return ""
+    try:
+        return str(key_fn(widget) or "").strip()
+    except Exception:
+        return ""
+
+
+def restore_sub_page(tabs, key_fn, saved: str) -> bool:
+    """把页签切到 saved。已经在这一页、或键对不上，则不动。"""
+    want = str(saved or "").strip()
+    if not want or tabs is None or not callable(key_fn):
+        return False
+    for index in range(tabs.count()):
+        widget = tabs.widget(index)
+        try:
+            got = str(key_fn(widget) or "").strip()
+        except Exception:
+            continue
+        if got != want:
+            continue
+        if tabs.currentIndex() != index:
+            tabs.setCurrentIndex(index)
+        return True
+    return False
+
+
+def _fold_download_nav_keys(keys):
+    """把已保存的 video / audio / gallery 收成一个 download，位置跟第一项。"""
+    out = []
+    seen = False
+    for key in keys or []:
+        if key in _DOWNLOAD_CHILD_ATTR or key == "download":
+            if seen:
+                continue
+            out.append("download")
+            seen = True
+            continue
+        out.append(key)
+    return out
 # 窗口显示后立刻补建，F4 / 粘贴热键 / 截图 / 区域录屏不用等用户点进去
 _HOTKEY_PAGE_KEYS = ("fast", "paste", "shot", "region_rec")
 
@@ -126,9 +210,9 @@ _DEFAULT_SECTION_TITLES = {
 # 分区结构：分区key → (标题, 该分区按钮)。分项名是「固定占位槽」，
 # 与按钮一起参与拖拽占位计算，只是分项名本身不可被拖拽。
 _SIDE_SECTIONS = [
-    ("pinned",    None,                  ["video", "audio", "gallery", "fast", "shot", "region_rec"]),
-    ("assistant", "助手 · 主手脚",          ["boot", "paste", "img_proc", "video_proc", "pixel_board", "voice", "auk", "points", "sub_usage", "gameassist", "gamebrain", "gamemeet", "ratio", "prompt", "ollama"]),
-    ("tool",      "工具 · 小偏门",          ["text_edit", "tz_fx", "dir_link", "disk_analysis"]),
+    ("pinned",    None,                  ["download", "fast", "shot", "region_rec"]),
+    ("assistant", "助手 · 主手脚",          ["boot", "paste", "img_proc", "video_proc", "voice", "auk", "points", "sub_usage", "gamemeet", "ratio", "prompt", "ollama", "yun"]),
+    ("tool",      "工具 · 小偏门",          ["text_edit", "tz_fx", "disk_analysis"]),
 ]
 
 # 分区名集合（用于校验 @hdr:xxx 槽位）
@@ -1590,6 +1674,8 @@ class TabPreDlBadgeHost(QObject):
     def set_counts(self, counts):
         counts = counts or {}
         for key, _base in self._specs:
+            if key not in counts:
+                continue
             try:
                 n = max(0, int(counts.get(key, 0) or 0))
             except (TypeError, ValueError):
@@ -1606,6 +1692,8 @@ class TabPreDlBadgeHost(QObject):
     def set_batch_counts(self, counts):
         counts = counts or {}
         for key, _base in self._specs:
+            if key not in counts:
+                continue
             try:
                 n = max(0, int(counts.get(key, 0) or 0))
             except (TypeError, ValueError):
@@ -1653,7 +1741,7 @@ class MainWindow(QWidget):
 
         # 默认深色；浅色仍可通过侧栏 ☀/🌙 切换
         self.is_light_theme = False
-        # 界面缩放由启动时 QT_SCALE_FACTOR 整窗放大（见 mainv919）；此处只记偏好值
+        # 界面缩放由启动时 QT_SCALE_FACTOR 整窗放大（见 mainv920）；此处只记偏好值
         self._ui_scale = self._read_active_qt_scale()
         # 内部 sp()/写死像素保持设计稿 1×，避免与 QT_SCALE_FACTOR 叠乘
         try:
@@ -1664,7 +1752,7 @@ class MainWindow(QWidget):
         theme.set_theme("dark")
 
         self.setWindowIcon(QIcon(os.path.join(ASSETS_DIR, 'star.ico')))
-        self.setWindowTitle("桌面助手 v9.19")
+        self.setWindowTitle("桌面助手 v9.20")
         # 主窗最小 960×776（与 user.txt 当前一致）；不设最大，可自由放大
         self.setMinimumSize(_WIN_MIN_W, _WIN_MIN_H)
         self.resize(_WIN_MIN_W, _WIN_MIN_H)
@@ -1711,7 +1799,7 @@ class MainWindow(QWidget):
         brand_txt = QVBoxLayout()
         brand_txt.setContentsMargins(0, 0, 0, 0)
         brand_txt.setSpacing(0)
-        self.lbl_brand_title = QLabel("桌面助手 v9.19")
+        self.lbl_brand_title = QLabel("桌面助手 v9.20")
         self.lbl_brand_title.setObjectName("SideBrandTitle")
         self.lbl_brand_sub = QLabel("AI口袋瑞士军刀")
         self.lbl_brand_sub.setObjectName("SideBrandSub")
@@ -1741,49 +1829,41 @@ class MainWindow(QWidget):
         self.btn_paste        = _nav("paste", "粘贴助手") if self._page_enabled("paste") else None
         self.btn_img_proc     = _nav("img_proc", "图片处理") if self._page_enabled("img_proc") else None
         self.btn_video_proc   = _nav("video_proc", "视频处理") if self._page_enabled("video_proc") else None
-        self.btn_pixel_board  = _nav("pixel_board", "像素画板") if self._page_enabled("pixel_board") else None
         self.btn_voice        = _nav("voice", "语音录入") if self._page_enabled("voice") else None
         self.btn_auk          = _nav("auk", "音频处理") if self._page_enabled("auk") else None
         self.btn_text_edit    = _nav("text_edit", "文本编辑") if self._page_enabled("text_edit") else None
-        self.btn_gameassist  = _nav("gameassist", "游戏助手") if self._page_enabled("gameassist") else None
-        self.btn_gamebrain   = _nav("gamebrain", "游戏大脑") if self._page_enabled("gamebrain") else None
-        self.btn_gamemeet   = _nav("gamemeet", "游戏会议") if self._page_enabled("gamemeet") else None
+        self.btn_gamemeet   = _nav("gamemeet", "小会议") if self._page_enabled("gamemeet") else None
         self.btn_prompt       = _nav("prompt", "提示词") if self._page_enabled("prompt") else None
         self.btn_points       = _nav("points", "积分计算") if self._page_enabled("points") else None
         self.btn_sub_usage    = _nav("sub_usage", "订阅用量") if self._page_enabled("sub_usage") else None
         self.btn_shot         = _nav("shot", "截图工具") if self._page_enabled("shot") else None
-        self.btn_douyin       = _nav("video", "视频下载") if self._page_enabled("video") else None
-        self.btn_audio        = _nav("audio", "音频下载") if self._page_enabled("audio") else None
-        self.btn_gallery      = _nav("gallery", "图集下载") if self._page_enabled("gallery") else None
+        self.btn_download     = _nav("download", "下载助手") if self._page_enabled("download") else None
         self.btn_region_rec   = _nav("region_rec", "区域录屏") if self._page_enabled("region_rec") else None
         # 工具 · 小偏门（原「实用工具」合页拆成三个单页）
         self.btn_ratio        = _nav("ratio", "比例计算") if self._page_enabled("ratio") else None
         self.btn_disk_analysis = _nav("disk_analysis", "磁盘分析") if self._page_enabled("disk_analysis") else None
-        self.btn_dir_link     = _nav("dir_link", "目录映射") if self._page_enabled("dir_link") else None
         self.btn_tz_fx        = _nav("tz_fx", "时区汇率") if self._page_enabled("tz_fx") else None
-        self.btn_ollama       = _nav("ollama", "ollama") if self._page_enabled("ollama") else None
+        self.btn_ollama       = _nav("ollama", "Ollama") if self._page_enabled("ollama") else None
+        self.btn_yun          = _nav("yun", "文件传输站") if self._page_enabled("yun") else None
 
         # 侧栏顺序：置顶常用 → 助手 → 工具·小偏门
         self.side_btns = [
             b for b in (
                 getattr(self, "btn_fast", None),
-                getattr(self, "btn_douyin", None), getattr(self, "btn_audio", None),
-                getattr(self, "btn_gallery", None),
+                getattr(self, "btn_download", None),
                 getattr(self, "btn_boot", None),
                 getattr(self, "btn_paste", None), getattr(self, "btn_img_proc", None),
                 getattr(self, "btn_video_proc", None),
-                getattr(self, "btn_pixel_board", None),
                 getattr(self, "btn_voice", None), getattr(self, "btn_auk", None),
                 getattr(self, "btn_text_edit", None),
-                getattr(self, "btn_gameassist", None),
-                getattr(self, "btn_gamebrain", None),
                 getattr(self, "btn_gamemeet", None),
                 getattr(self, "btn_prompt", None),
                 getattr(self, "btn_ollama", None),
+                getattr(self, "btn_yun", None),
                 getattr(self, "btn_points", None), getattr(self, "btn_sub_usage", None),
                 getattr(self, "btn_shot", None),
                 getattr(self, "btn_region_rec", None),
-                getattr(self, "btn_ratio", None), getattr(self, "btn_dir_link", None),
+                getattr(self, "btn_ratio", None),
                 getattr(self, "btn_disk_analysis", None),
                 getattr(self, "btn_tz_fx", None),
             )
@@ -1804,44 +1884,20 @@ class MainWindow(QWidget):
         )
         self.led_video_auto = None
         self.led_gallery_auto = None
-        # 视频/图集右侧「预N」角标（0 条隐藏）
-        self.badge_pre_video = (
+        # 下载助手右侧「预N」角标（视频+音频+图集合计，0 条隐藏）
+        self.badge_pre_download = (
             SidePreDlBadge(parent=self.side_wrap, prefix="预")
-            if self._page_enabled("video") else None
+            if self._page_enabled("download") else None
         )
-        self.badge_pre_audio = (
-            SidePreDlBadge(parent=self.side_wrap, prefix="预")
-            if self._page_enabled("audio") else None
-        )
-        self.badge_pre_gallery = (
-            SidePreDlBadge(parent=self.side_wrap, prefix="预")
-            if self._page_enabled("gallery") else None
-        )
-        # 批处理「批N」：样式同「预N」，蓝色；有剩余才显示
-        self.badge_batch_video = (
+        self.badge_batch_download = (
             SidePreDlBadge(
                 parent=self.side_wrap, prefix="批",
                 object_name="SideBatchBadge",
             )
-            if self._page_enabled("video") else None
+            if self._page_enabled("download") else None
         )
-        self.badge_batch_audio = (
-            SidePreDlBadge(
-                parent=self.side_wrap, prefix="批",
-                object_name="SideBatchBadge",
-            )
-            if self._page_enabled("audio") else None
-        )
-        self.badge_batch_gallery = (
-            SidePreDlBadge(
-                parent=self.side_wrap, prefix="批",
-                object_name="SideBatchBadge",
-            )
-            if self._page_enabled("gallery") else None
-        )
-        for _bb in (self.badge_batch_video, self.badge_batch_audio, self.badge_batch_gallery):
-            if _bb is not None:
-                _bb.setToolTip("批处理剩余条数")
+        if self.badge_batch_download is not None:
+            self.badge_batch_download.setToolTip("批处理剩余条数")
         # 「区域录屏」状态圆标：录制中圆心红点，结束后消失（空心圆保留）
         self.led_region_rec = SideRecordDot(parent=self.side_wrap) if self._page_enabled("region_rec") else None
 
@@ -1862,7 +1918,7 @@ class MainWindow(QWidget):
         for _slot, _tip in (
             (self.clip_owner_paste, "将复制的文本和 F7 选区记入粘贴助手的剪贴板"),
             (self.clip_owner_gamebrain, "剪贴板归属：游戏大脑"),
-            (self.clip_owner_gamemeet, "剪贴板归属：游戏会议"),
+            (self.clip_owner_gamemeet, "剪贴板归属：小会议"),
         ):
             if _slot is not None:
                 _slot.setToolTip(_tip)
@@ -1885,15 +1941,10 @@ class MainWindow(QWidget):
                 _b.style().polish(_b)
         # 「预」开关叠在底栏「系统总览」右侧
         # 视频/图集：右侧给「预N」角标留空
-        for _b in (
-            getattr(self, "btn_douyin", None),
-            getattr(self, "btn_audio", None),
-            getattr(self, "btn_gallery", None),
-        ):
-            if _b is not None:
-                _b.setProperty("hasPreBadge", True)
-                _b.style().unpolish(_b)
-                _b.style().polish(_b)
+        if getattr(self, "btn_download", None) is not None:
+            self.btn_download.setProperty("hasPreBadge", True)
+            self.btn_download.style().unpolish(self.btn_download)
+            self.btn_download.style().polish(self.btn_download)
         # 粘贴/游戏大脑/游戏会议：右侧给剪贴板归属开关留空
         for _b in (
             getattr(self, "btn_paste", None),
@@ -1911,11 +1962,13 @@ class MainWindow(QWidget):
             self.btn_region_rec.style().polish(self.btn_region_rec)
 
         # ── 导航列表：统一滚动容器（支持拖拽排序）────────────────────────
-        # 「视频下载」底边 2px 线：叠在按钮下边线上（不占 layout 空隙）
-        self.video_side_prog = SideProgressLine(self.side_wrap) if self._page_enabled("video") else None
-        self.audio_side_prog = SideProgressLine(self.side_wrap) if self._page_enabled("audio") else None
-        # 「图集下载」底边 2px 线：叠在按钮下边线上（不占 layout 空隙）
-        self.gallery_side_prog = SideProgressLine(self.side_wrap) if self._page_enabled("gallery") else None
+        # 「下载助手」底边进度线：视频 / 音频 / 图集共用一条
+        self.download_side_prog = SideProgressLine(self.side_wrap) if self._page_enabled("download") else None
+        self._download_prog = {
+            "video": (False, 0, ""),
+            "audio": (False, 0, ""),
+            "gallery": (False, 0, ""),
+        }
 
         self.nav_scroll = SideNavScrollArea()
         self.nav_scroll.setObjectName("SideNavScroll")
@@ -1960,6 +2013,9 @@ class MainWindow(QWidget):
         self.btn_nav_down.clicked.connect(lambda: self._nudge_nav_scroll(1))
         self.btn_nav_up.installEventFilter(self)
         self.btn_nav_down.installEventFilter(self)
+        # 菜单项少，上下翻页条先藏起来，不占高度。滚轮仍然可以翻菜单。
+        self.btn_nav_up.hide()
+        self.btn_nav_down.hide()
 
         side.addWidget(self.btn_nav_up)
         side.addWidget(self.nav_scroll, 1)
@@ -2027,9 +2083,7 @@ class MainWindow(QWidget):
             if _led is not None:
                 _led.raise_()
         for _prog in (
-            getattr(self, "video_side_prog", None),
-            getattr(self, "audio_side_prog", None),
-            getattr(self, "gallery_side_prog", None),
+            getattr(self, "download_side_prog", None),
         ):
             if _prog is not None:
                 _prog.raise_()
@@ -2207,6 +2261,7 @@ class MainWindow(QWidget):
             k for k in _HOTKEY_PAGE_KEYS if self._page_enabled(k)
         ]
         QTimer.singleShot(0, self._deferred_page_step)
+        QTimer.singleShot(0, self._boot_yun_station)
 
         self._clock_idle = ClockIdleController.install(
             self, section_of_key=_SIDE_SECTION_MAP,
@@ -2215,6 +2270,11 @@ class MainWindow(QWidget):
 
     def _ensure_page(self, key: str):
         """导入并创建页面。已经创建过则直接返回。"""
+        if key in _DOWNLOAD_CHILD_ATTR:
+            host = self._ensure_page("download")
+            if host is None:
+                return None
+            return getattr(host, _DOWNLOAD_CHILD_ATTR[key], None)
         spec = _PAGE_LOADERS.get(key)
         if spec is None:
             return None
@@ -2229,6 +2289,10 @@ class MainWindow(QWidget):
         mod = importlib.import_module(mod_name)
         page = getattr(mod, cls_name)()
         setattr(self, attr, page)
+        if key == "download":
+            self.page_douyin = getattr(page, "page_video", None)
+            self.page_audio = getattr(page, "page_audio", None)
+            self.page_gallery = getattr(page, "page_gallery", None)
         page.setAttribute(Qt.WA_StyledBackground, True)
         page.setObjectName("PageRoot")
         self.stack.addWidget(page)
@@ -2260,6 +2324,7 @@ class MainWindow(QWidget):
             elif key == "paste":
                 page.clipboard_history.setModel(self._clipboard_history)
                 page.clipboard_history.clicked.connect(self._copy_history_record)
+                QTimer.singleShot(0, self._scroll_paste_clipboard_history)
                 page.whitelist_switch.setChecked(self._clipboard_whitelist_enabled)
                 page.whitelist_switch.clicked.connect(self._set_clipboard_whitelist_enabled)
             elif key == "fast":
@@ -2276,10 +2341,6 @@ class MainWindow(QWidget):
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
             elif key == "video_proc":
-                cb = getattr(page, "set_prefs_dirty_callback", None)
-                if callable(cb):
-                    cb(self._schedule_save_user_prefs)
-            elif key == "pixel_board":
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
@@ -2303,15 +2364,6 @@ class MainWindow(QWidget):
                 voice = getattr(self, "page_voice", None)
                 if voice is not None:
                     voice.set_goto_editor_callback(self._goto_text_editor)
-            elif key == "gameassist":
-                cb = getattr(page, "set_prefs_dirty_callback", None)
-                if callable(cb):
-                    cb(self._schedule_save_user_prefs)
-                self._wire_game_quick_capture()
-            elif key == "gamebrain":
-                cb = getattr(page, "set_prefs_dirty_callback", None)
-                if callable(cb):
-                    cb(self._schedule_save_user_prefs)
             elif key == "gamemeet":
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
@@ -2324,50 +2376,56 @@ class MainWindow(QWidget):
                 page.set_goto_shot_callback(self._goto_shot_page)
                 page.checkbox_enable.toggled.connect(
                     lambda checked: self.led_shot.setChecked(checked))
-                self._wire_game_quick_capture()
-            elif key == "video":
-                page.nav_progress.connect(self._on_video_nav_progress)
-                self._wire_pre_dl_cancel_buttons()
-                try:
-                    page.nav_progress.connect(self._on_pre_dl_nav_progress)
-                except Exception:
-                    log.exception("接入视频预下载进度失败")
-            elif key == "audio":
-                page.nav_progress.connect(self._on_audio_nav_progress)
-                self._wire_pre_dl_cancel_buttons()
-                sub = getattr(page, "page_qishui", None)
-                sig = getattr(sub, "nav_progress", None) if sub is not None else None
-                if sig is not None:
+            elif key == "download":
+                video = getattr(page, "page_video", None)
+                audio = getattr(page, "page_audio", None)
+                gallery = getattr(page, "page_gallery", None)
+                if video is not None:
+                    video.nav_progress.connect(self._on_video_nav_progress)
                     try:
-                        sig.connect(
-                            lambda a, p, c: self._on_pre_dl_nav_progress_plat(
-                                "qishui", a, p, c
-                            )
-                        )
+                        video.nav_progress.connect(self._on_pre_dl_nav_progress)
                     except Exception:
-                        log.exception("接入汽水预下载进度失败")
-                try:
-                    self._refresh_pre_dl_panels()
-                    self.refresh_batch_badges()
-                except Exception:
-                    log.exception("音频页创建后刷新预下载条数失败")
-            elif key == "gallery":
-                page.nav_progress.connect(self._on_gallery_nav_progress)
-                self._wire_pre_dl_cancel_buttons()
-                for attr, plat in (
-                    ("page_eh", "ehentai"),
-                    ("page_pixiv", "pixiv"),
-                    ("page_hitomi", "hitomi"),
-                ):
-                    sub = getattr(page, attr, None)
+                        log.exception("接入视频预下载进度失败")
+                if audio is not None:
+                    audio.nav_progress.connect(self._on_audio_nav_progress)
+                    sub = getattr(audio, "page_qishui", None)
                     sig = getattr(sub, "nav_progress", None) if sub is not None else None
                     if sig is not None:
                         try:
                             sig.connect(
-                                lambda a, p, c, _plat=plat: self._on_pre_dl_nav_progress_plat(
-                                    _plat, a, p, c))
+                                lambda a, p, c: self._on_pre_dl_nav_progress_plat(
+                                    "qishui", a, p, c
+                                )
+                            )
                         except Exception:
-                            log.exception("接入图集预下载进度失败 plat=%s", plat)
+                            log.exception("接入汽水预下载进度失败")
+                if gallery is not None:
+                    gallery.nav_progress.connect(self._on_gallery_nav_progress)
+                    for attr, plat in (
+                        ("page_eh", "ehentai"),
+                        ("page_pixiv", "pixiv"),
+                        ("page_hitomi", "hitomi"),
+                        ("page_nhentai", "nhentai"),
+                    ):
+                        sub = getattr(gallery, attr, None)
+                        sig = getattr(sub, "nav_progress", None) if sub is not None else None
+                        if sig is not None:
+                            try:
+                                sig.connect(
+                                    lambda a, p, c, _plat=plat: self._on_pre_dl_nav_progress_plat(
+                                        _plat, a, p, c))
+                            except Exception:
+                                log.exception("接入图集预下载进度失败 plat=%s", plat)
+                self._wire_pre_dl_cancel_buttons()
+                try:
+                    page.section_changed.connect(lambda *_: self._paint_download_side_prog())
+                except Exception:
+                    log.exception("接入下载助手分页进度失败")
+                try:
+                    self._refresh_pre_dl_panels()
+                    self.refresh_batch_badges()
+                except Exception:
+                    log.exception("下载助手创建后刷新预下载条数失败")
             elif key == "region_rec":
                 page.set_main_window(self)
                 page.set_goto_page_callback(self._goto_region_rec_page)
@@ -2385,6 +2443,10 @@ class MainWindow(QWidget):
                     cb(self._schedule_save_user_prefs)
         except Exception:
             log.exception("接线页面失败 key=%s", key)
+        try:
+            self._bind_sub_page_memory(key, page)
+        except Exception:
+            log.exception("记录子分页接线失败 key=%s", key)
         self._wire_user_prefs_autosave()
 
     def _apply_page_settings(self, key: str, page=None):
@@ -2412,6 +2474,8 @@ class MainWindow(QWidget):
                 page.apply_settings(rr)
             elif key == "video_proc" and hasattr(page, "apply_settings"):
                 page.apply_settings(prefs.get("video_proc") or {})
+                if hasattr(page, "apply_dir_link"):
+                    page.apply_dir_link(prefs.get("dir_link") or {})
             elif key == "img_proc":
                 ip = dict(prefs.get("image_proc") or {})
                 derived = _usable_or_derived_save_path(
@@ -2420,19 +2484,19 @@ class MainWindow(QWidget):
                     ip["save_path"] = derived
                     prefs["image_proc"] = ip
                 page.apply_settings(ip)
-            elif key == "pixel_board":
-                pb = dict(prefs.get("pixel_board") or {})
-                derived = _usable_or_derived_save_path(
-                    prefs, pb.get("save_path"), "PixelBoard")
-                if derived != (pb.get("save_path") or "").strip().replace("\\", "/"):
-                    pb["save_path"] = derived
-                    prefs["pixel_board"] = pb
-                page.apply_settings(pb)
-            elif key == "gallery":
-                page.apply_settings(prefs.get("gallery") or {})
-                pixiv = getattr(page, "page_pixiv", None)
-                if pixiv is not None and hasattr(pixiv, "apply_settings"):
-                    pixiv.apply_settings(prefs.get("gallery_pixiv") or {})
+            elif key == "download":
+                video = getattr(page, "page_video", None)
+                if video is not None and hasattr(video, "apply_settings"):
+                    video.apply_settings(prefs.get("video") or {})
+                audio = getattr(page, "page_audio", None)
+                if audio is not None and hasattr(audio, "apply_settings"):
+                    audio.apply_settings(prefs.get("audio") or {})
+                gal = getattr(page, "page_gallery", None)
+                if gal is not None and hasattr(gal, "apply_settings"):
+                    gal.apply_settings(prefs.get("gallery") or {})
+                    pixiv = getattr(gal, "page_pixiv", None)
+                    if pixiv is not None and hasattr(pixiv, "apply_settings"):
+                        pixiv.apply_settings(prefs.get("gallery_pixiv") or {})
             elif key == "points":
                 page.apply_settings(prefs.get("points_calc") or {})
             elif key == "sub_usage":
@@ -2446,16 +2510,9 @@ class MainWindow(QWidget):
                 page.apply_settings(prefs.get("text_editor") or {})
                 if hasattr(page, "apply_check_dup_settings"):
                     page.apply_check_dup_settings(prefs.get("fast_save") or {})
-            elif key == "gameassist":
-                page.apply_settings(prefs.get("gameassist") or {})
-            elif key == "gamebrain":
-                page.apply_settings(prefs.get("gamebrain") or {})
             elif key == "gamemeet":
                 page.apply_settings(prefs.get("gamemeet") or {})
-            elif key == "video":
-                page.apply_settings(prefs.get("video") or {})
-            elif key == "audio":
-                page.apply_settings(prefs.get("audio") or {})
+
             elif key == "prompt" and hasattr(page, "apply_settings"):
                 page.apply_settings(
                     prefs.get("prompt_editor") or {},
@@ -2467,8 +2524,6 @@ class MainWindow(QWidget):
                 page.apply_settings(prefs.get("timezone_fx") or {})
             elif key == "ollama" and hasattr(page, "apply_settings"):
                 page.apply_settings(prefs.get("ollama_chat") or {})
-            elif key == "dir_link" and hasattr(page, "apply_settings"):
-                page.apply_settings(prefs.get("dir_link") or {})
             elif key == "boot" and hasattr(page, "apply_settings"):
                 page.apply_settings(prefs.get("boot") or {})
             elif key == "overview" and hasattr(page, "reload_from_prefs"):
@@ -2478,6 +2533,10 @@ class MainWindow(QWidget):
                     about.reload_from_prefs()
         except Exception:
             log.exception("恢复页面设置失败 key=%s", key)
+        try:
+            self._restore_sub_page_memory(key, page)
+        except Exception:
+            log.exception("恢复子分页失败 key=%s", key)
 
     def _open_page(self, key: str):
         """侧栏点进某页：没有就现建，图片处理这时才做缩略图。"""
@@ -2496,11 +2555,26 @@ class MainWindow(QWidget):
             elif key == "auk" and hasattr(page, "on_enter"):
                 # 音频处理：进页时刷新 AUK / CosVoice3 两个子页
                 page.on_enter()
-            elif key in ("gameassist", "gamebrain", "gamemeet", "prompt", "tz_fx", "ollama", "region_rec", "overview", "boot"):
+            elif key in ("gamemeet", "prompt", "tz_fx", "ollama", "yun", "region_rec", "overview", "boot"):
                 if hasattr(page, "on_enter"):
                     page.on_enter()
+            elif key == "paste":
+                QTimer.singleShot(0, self._scroll_paste_clipboard_history)
         except Exception:
             log.exception("页面进入回调失败 key=%s", key)
+
+    def _boot_yun_station(self):
+        """程序打开后就拉起本机传输站，手机可以扫码。电脑之间仍要手动创建或加入。"""
+        import threading
+
+        def run():
+            try:
+                from utils import yun_host
+                yun_host.ensure()
+            except Exception:
+                log.exception("打开程序时启动文件传输站失败")
+
+        threading.Thread(target=run, name="yun-boot", daemon=True).start()
 
     def _deferred_page_step(self):
         """窗口已经显示：一次补一个热键页，避免再卡住第一帧。"""
@@ -2536,6 +2610,24 @@ class MainWindow(QWidget):
             page._cancel_edit()
         except Exception:
             log.exception("切页结束积分记录编辑失败")
+
+    def open_download(self, section: str = "video", *, auto: bool = False) -> bool:
+        """打开下载助手，并选中视频 / 音频 / 图集。auto 时助手页按住不切。"""
+        page = self._ensure_page("download")
+        btn = getattr(self, "btn_download", None)
+        if page is None or btn is None:
+            return False
+        try:
+            page.show_section(section)
+        except Exception:
+            log.exception("切换下载助手分页失败 section=%s", section)
+        idx = self.stack.indexOf(page)
+        if idx < 0:
+            return False
+        if auto:
+            return bool(self._auto_switch(idx, btn))
+        self._switch(idx, btn)
+        return True
 
     def _switch(self, index, btn):
         if self.stack.currentIndex() != index:
@@ -2629,30 +2721,6 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("热键切换到区域录屏页失败")
 
-    def _is_on_gameassist_page(self) -> bool:
-        page = getattr(self, "page_gameassist", None)
-        return page is not None and self.stack.currentWidget() is page
-
-    def _is_on_game_capture_page(self) -> bool:
-        return self._is_on_gameassist_page()
-
-    def _dispatch_game_quick_shot(self, pixmap):
-        """当前在游戏助手时，截图热键把图送到该页。"""
-        page = getattr(self, "page_gameassist", None)
-        if page is not None:
-            page.take_quick_shot(pixmap)
-
-    def _wire_game_quick_capture(self):
-        shot = getattr(self, "page_shot", None)
-        if shot is None or not hasattr(shot, "set_quick_capture"):
-            return
-        shot.set_quick_capture(
-            self._is_on_game_capture_page, self._dispatch_game_quick_shot)
-        starter = getattr(shot, "start_capture", None)
-        page = getattr(self, "page_gameassist", None)
-        if page is not None and hasattr(page, "set_capture_starter") and callable(starter):
-            page.set_capture_starter(starter)
-
     def _clock_icon_color(self) -> str:
         on = False
         try:
@@ -2732,24 +2800,19 @@ class MainWindow(QWidget):
         if w is getattr(self, "page_paste",        None): return "粘贴助手"
         if w is getattr(self, "page_img_proc",     None): return "图片处理"
         if w is getattr(self, "page_video_proc",   None): return "视频处理"
-        if w is getattr(self, "page_pixel_board",  None): return "像素画板"
         if w is getattr(self, "page_voice",        None): return "语音录入"
         if w is getattr(self, "page_auk",          None): return "音频处理"
         if w is getattr(self, "page_text_editor",  None): return "文本编辑"
-        if w is getattr(self, "page_gameassist",  None): return "游戏助手"
-        if w is getattr(self, "page_gamebrain",   None): return "游戏大脑"
-        if w is getattr(self, "page_gamemeet",   None): return "游戏会议"
+        if w is getattr(self, "page_gamemeet",   None): return "小会议"
         if w is getattr(self, "page_points",       None): return "积分计算"
         if w is getattr(self, "page_sub_usage",    None): return "订阅用量"
         if w is getattr(self, "page_shot",         None): return "截图工具"
-        if w is getattr(self, "page_douyin",       None): return "视频下载"
-        if w is getattr(self, "page_audio",        None): return "音频下载"
-        if w is getattr(self, "page_gallery",      None): return "图集下载"
+        if w is getattr(self, "page_download",     None): return "下载助手"
         if w is getattr(self, "page_ratio",       None): return "比例计算"
         if w is getattr(self, "page_disk_analysis", None): return "磁盘分析"
-        if w is getattr(self, "page_dir_link",    None): return "目录映射"
         if w is getattr(self, "page_tz_fx",       None): return "时区汇率"
-        if w is getattr(self, "page_ollama",      None): return "ollama"
+        if w is getattr(self, "page_ollama",      None): return "Ollama"
+        if w is getattr(self, "page_yun",         None): return "文件传输站"
         if w is getattr(self, "page_region_rec",   None): return "区域录屏"
         if w is getattr(self, "page_about",        None): return "系统总览"
         if w is getattr(self, "page_clock",        None): return "电子钟"
@@ -2828,18 +2891,70 @@ class MainWindow(QWidget):
         self._clipboard_last_sequence = sequence
         self._append_paste_clipboard_record(text)
 
-    def _append_paste_clipboard_record(self, text: str):
+    def _make_paste_clipboard_item(self, text: str) -> QStandardItem:
         record = QStandardItem(" ".join(text.splitlines()))
         record.setData(text, Qt.UserRole)
         record.setEditable(False)
         record.setToolTip("<pre>" + escape(text) + "</pre>")
-        self._clipboard_history.insertRow(0, record)
-        if self._clipboard_history.rowCount() > 200:
-            self._clipboard_history.removeRow(200)
+        return record
+
+    def _append_paste_clipboard_record(self, text: str):
+        self._clipboard_history.appendRow(self._make_paste_clipboard_item(text))
+        overflow = self._clipboard_history.rowCount() - _PASTE_CLIP_HISTORY_MAX
+        if overflow > 0:
+            self._clipboard_history.removeRows(0, overflow)
+        self._scroll_paste_clipboard_history()
+        QTimer.singleShot(0, self._scroll_paste_clipboard_history)
         if self._clipboard_whitelist_enabled and "https://" in text.lower():
             self._clipboard_auto_pending.append(text.strip())
             if not self._clipboard_auto_timer.isActive():
                 self._clipboard_auto_timer.start()
+        self._schedule_save_user_prefs()
+
+    def _paste_clipboard_history_texts(self) -> list:
+        """复制记录原文，旧的在前、新的在后，最多 100 条。"""
+        model = getattr(self, "_clipboard_history", None)
+        if model is None:
+            return []
+        out = []
+        for row in range(model.rowCount()):
+            item = model.item(row, 0)
+            if item is None:
+                continue
+            text = item.data(Qt.UserRole)
+            if not isinstance(text, str):
+                text = item.text()
+            if isinstance(text, str) and text.strip():
+                out.append(text)
+        if len(out) > _PASTE_CLIP_HISTORY_MAX:
+            out = out[-_PASTE_CLIP_HISTORY_MAX:]
+        return out
+
+    def _restore_paste_clipboard_history(self, items):
+        """按用户文件填回复制记录。不入预下载队列，也不因此再写一次盘。"""
+        model = getattr(self, "_clipboard_history", None)
+        if model is None:
+            return
+        texts = []
+        if isinstance(items, list):
+            for raw in items:
+                if isinstance(raw, str) and raw.strip():
+                    texts.append(raw)
+        if len(texts) > _PASTE_CLIP_HISTORY_MAX:
+            texts = texts[-_PASTE_CLIP_HISTORY_MAX:]
+        model.removeRows(0, model.rowCount())
+        for text in texts:
+            model.appendRow(self._make_paste_clipboard_item(text))
+        self._scroll_paste_clipboard_history()
+
+    def _scroll_paste_clipboard_history(self):
+        page = getattr(self, "page_paste", None)
+        view = getattr(page, "clipboard_history", None) if page is not None else None
+        model = getattr(self, "_clipboard_history", None)
+        if view is None or model is None or model.rowCount() <= 0:
+            return
+        index = model.index(model.rowCount() - 1, 0)
+        view.scrollTo(index, QAbstractItemView.PositionAtBottom)
 
     def _clipboard_whitelist(self) -> dict:
         """读取当前预下载域名白名单（关于页可编辑；缺省用默认表）。"""
@@ -2923,6 +3038,7 @@ class MainWindow(QWidget):
             ("gallery_eh", "ehentai"),
             ("gallery_pixiv", "pixiv"),
             ("gallery_hitomi", "hitomi"),
+            ("gallery_nhentai", "nhentai"),
         )
         for url in urls:
             if url_hits_whitelist_patterns(url, qishui_pats):
@@ -3066,33 +3182,32 @@ class MainWindow(QWidget):
         self._pre_dl_arm_timer.setTimerType(Qt.PreciseTimer)
         self._pre_dl_arm_timer.timeout.connect(self._pre_dl_try_schedule)
 
-        if self._page_enabled("video"):
-            pv = getattr(self, "page_douyin", None)
-            if pv is not None:
+        pv = getattr(self, "page_douyin", None)
+        if pv is not None:
+            try:
+                pv.nav_progress.connect(self._on_pre_dl_nav_progress)
+            except Exception:
+                log.exception("接入视频预下载进度失败")
+        gal = getattr(self, "page_gallery", None)
+        if gal is not None:
+            for attr, plat in (
+                ("page_eh", "ehentai"),
+                ("page_pixiv", "pixiv"),
+                ("page_hitomi", "hitomi"),
+                ("page_nhentai", "nhentai"),
+            ):
+                sub = getattr(gal, attr, None)
+                if sub is None:
+                    continue
                 try:
-                    pv.nav_progress.connect(self._on_pre_dl_nav_progress)
-                except Exception:
-                    log.exception("接入视频预下载进度失败")
-        if self._page_enabled("gallery"):
-            gal = getattr(self, "page_gallery", None)
-            if gal is not None:
-                for attr, plat in (
-                    ("page_eh", "ehentai"),
-                    ("page_pixiv", "pixiv"),
-                    ("page_hitomi", "hitomi"),
-                ):
-                    sub = getattr(gal, attr, None)
-                    if sub is None:
-                        continue
-                    try:
-                        if hasattr(sub, "nav_progress"):
-                            sub.nav_progress.connect(
-                                lambda a, p, c, _plat=plat: self._on_pre_dl_nav_progress_plat(
-                                    _plat, a, p, c
-                                )
+                    if hasattr(sub, "nav_progress"):
+                        sub.nav_progress.connect(
+                            lambda a, p, c, _plat=plat: self._on_pre_dl_nav_progress_plat(
+                                _plat, a, p, c
                             )
-                    except Exception:
-                        log.exception("接入图集预下载进度失败 plat=%s", plat)
+                        )
+                except Exception:
+                    log.exception("接入图集预下载进度失败 plat=%s", plat)
 
         self._wire_pre_dl_cancel_buttons()
         self._refresh_pre_dl_panels()
@@ -3126,11 +3241,10 @@ class MainWindow(QWidget):
 
     def _update_pre_dl_tab_labels(self):
         """把各平台队列条数写到子页页签名后；0 条不显示数字。"""
-        if self._page_enabled("video"):
-            pv = getattr(self, "page_douyin", None)
-            if pv is not None and hasattr(pv, "set_pre_dl_counts"):
-                try:
-                    pv.set_pre_dl_counts({
+        pv = getattr(self, "page_douyin", None)
+        if pv is not None and hasattr(pv, "set_pre_dl_counts"):
+            try:
+                pv.set_pre_dl_counts({
                         "douyin": self._pre_dl_count("douyin"),
                         "bilibili": self._pre_dl_count("bilibili"),
                         "youtube": self._pre_dl_count("youtube"),
@@ -3142,27 +3256,36 @@ class MainWindow(QWidget):
                             + self._pre_dl_count("missav")
                             + self._pre_dl_count("xcom")
                         ),
-                    })
-                except Exception:
-                    log.exception("更新视频子页预下载条数失败")
-        if self._page_enabled("audio"):
-            pa = getattr(self, "page_audio", None)
-            if pa is not None and hasattr(pa, "set_pre_dl_counts"):
-                try:
-                    pa.set_pre_dl_counts({"qishui": self._pre_dl_count("qishui")})
-                except Exception:
-                    log.exception("更新音频子页预下载条数失败")
-        if self._page_enabled("gallery"):
-            gal = getattr(self, "page_gallery", None)
-            if gal is not None and hasattr(gal, "set_pre_dl_counts"):
-                try:
-                    gal.set_pre_dl_counts({
-                        "ehentai": self._pre_dl_count("ehentai"),
-                        "pixiv": self._pre_dl_count("pixiv"),
-                        "hitomi": self._pre_dl_count("hitomi"),
-                    })
-                except Exception:
-                    log.exception("更新图集子页预下载条数失败")
+                })
+            except Exception:
+                log.exception("更新视频子页预下载条数失败")
+        pa = getattr(self, "page_audio", None)
+        if pa is not None and hasattr(pa, "set_pre_dl_counts"):
+            try:
+                pa.set_pre_dl_counts({"qishui": self._pre_dl_count("qishui")})
+            except Exception:
+                log.exception("更新音频子页预下载条数失败")
+        gal = getattr(self, "page_gallery", None)
+        if gal is not None and hasattr(gal, "set_pre_dl_counts"):
+            try:
+                gal.set_pre_dl_counts({
+                    "ehentai": self._pre_dl_count("ehentai"),
+                    "pixiv": self._pre_dl_count("pixiv"),
+                    "hitomi": self._pre_dl_count("hitomi"),
+                    "nhentai": self._pre_dl_count("nhentai"),
+                })
+            except Exception:
+                log.exception("更新图集子页预下载条数失败")
+        host = getattr(self, "page_download", None)
+        if host is not None and hasattr(host, "set_pre_dl_counts"):
+            try:
+                host.set_pre_dl_counts({
+                    "video": self._pre_dl_group_count("video"),
+                    "audio": self._pre_dl_group_count("audio"),
+                    "gallery": self._pre_dl_group_count("gallery"),
+                })
+            except Exception:
+                log.exception("更新下载助手分页预下载条数失败")
 
     def _refresh_pre_dl_panels(self, plat: str = None):
         """刷新子页页签条数 + 侧栏「预N」角标。"""
@@ -3171,7 +3294,7 @@ class MainWindow(QWidget):
         self._update_side_pre_dl_badges()
 
     def _pre_dl_group_count(self, group: str) -> int:
-        """侧栏分组条数：video=抖音+B站+YT；gallery=EH+Pixiv+hitomi。"""
+        """侧栏分组条数：video=抖音+B站+YT；gallery=EH+Pixiv+hitomi+nhentai。"""
         store = getattr(self, "_pre_dl_store", None)
         if store is None:
             return 0
@@ -3181,7 +3304,7 @@ class MainWindow(QWidget):
         elif group == "audio":
             keys = ("qishui",)
         elif group == "gallery":
-            keys = ("ehentai", "pixiv", "hitomi")
+            keys = ("ehentai", "pixiv", "hitomi", "nhentai")
         else:
             return 0
         n = 0
@@ -3193,18 +3316,22 @@ class MainWindow(QWidget):
         return n
 
     def _update_side_pre_dl_badges(self):
-        """更新侧栏「预N」角标；0 隐藏并复位位置。"""
-        for badge, group in (
-            (getattr(self, "badge_pre_video", None), "video"),
-            (getattr(self, "badge_pre_audio", None), "audio"),
-            (getattr(self, "badge_pre_gallery", None), "gallery"),
-        ):
-            if badge is None:
-                continue
+        """更新侧栏「预N」角标；三个下载分页合计，0 隐藏。"""
+        video_n = self._pre_dl_group_count("video")
+        audio_n = self._pre_dl_group_count("audio")
+        gallery_n = self._pre_dl_group_count("gallery")
+        badge = getattr(self, "badge_pre_download", None)
+        if badge is not None:
             try:
-                badge.set_count(self._pre_dl_group_count(group))
+                total = video_n + audio_n + gallery_n
+                badge.set_count(total)
+                if total > 0:
+                    badge.setToolTip(
+                        f"预下载剩余 {total} 条\n"
+                        f"视频 {video_n} · 音频 {audio_n} · 图集 {gallery_n}"
+                    )
             except Exception:
-                log.exception("更新侧栏预下载角标失败 group=%s", group)
+                log.exception("更新侧栏预下载角标失败")
         try:
             self._sync_side_count_pairs()
             self._sync_side_badge_padding()
@@ -3224,7 +3351,7 @@ class MainWindow(QWidget):
                 counts = {}
         video_keys = ("douyin", "bilibili", "youtube", "jimeng", "liblib", "xvideos", "pornhub", "missav", "xcom")
         audio_keys = ("qishui",)
-        gallery_keys = ("ehentai", "pixiv", "hitomi")
+        gallery_keys = ("ehentai", "pixiv", "hitomi", "nhentai")
         video_n = 0
         audio_n = 0
         gallery_n = 0
@@ -3243,19 +3370,28 @@ class MainWindow(QWidget):
                 gallery_n += max(0, int(counts.get(k, 0) or 0))
             except (TypeError, ValueError):
                 pass
-        for badge, n, label in (
-            (getattr(self, "badge_batch_video", None), video_n, "视频"),
-            (getattr(self, "badge_batch_audio", None), audio_n, "音频"),
-            (getattr(self, "badge_batch_gallery", None), gallery_n, "图集"),
-        ):
-            if badge is None:
-                continue
+        badge = getattr(self, "badge_batch_download", None)
+        if badge is not None:
             try:
-                badge.set_count(n)
-                if n > 0:
-                    badge.setToolTip(f"批处理剩余 {n} 条（{label}）")
+                total = video_n + audio_n + gallery_n
+                badge.set_count(total)
+                if total > 0:
+                    badge.setToolTip(
+                        f"批处理剩余 {total} 条\n"
+                        f"视频 {video_n} · 音频 {audio_n} · 图集 {gallery_n}"
+                    )
             except Exception:
-                log.exception("更新侧栏批处理角标失败 group=%s", label)
+                log.exception("更新侧栏批处理角标失败")
+        host = getattr(self, "page_download", None)
+        if host is not None and hasattr(host, "set_batch_counts"):
+            try:
+                host.set_batch_counts({
+                    "video": video_n,
+                    "audio": audio_n,
+                    "gallery": gallery_n,
+                })
+            except Exception:
+                log.exception("更新下载助手分页批处理条数失败")
         if pv is not None and hasattr(pv, "set_batch_counts"):
             try:
                 tab_counts = {k: counts.get(k, 0) for k in video_keys}
@@ -3276,9 +3412,8 @@ class MainWindow(QWidget):
                 pa.set_batch_counts({"qishui": counts.get("qishui", 0)})
             except Exception:
                 log.exception("更新音频页签批处理条数失败")
-        if self._page_enabled("gallery"):
-            gal = getattr(self, "page_gallery", None)
-            if gal is not None and hasattr(gal, "set_batch_counts"):
+        gal = getattr(self, "page_gallery", None)
+        if gal is not None and hasattr(gal, "set_batch_counts"):
                 try:
                     gal.set_batch_counts({k: counts.get(k, 0) for k in gallery_keys})
                 except Exception:
@@ -3311,7 +3446,7 @@ class MainWindow(QWidget):
         pv = getattr(self, "page_douyin", None)
         if pv is not None and getattr(pv, "_batch_mode", False):
             return True
-        if self._page_enabled("video") and pv is not None:
+        if pv is not None:
             for attr in ("page_douyin", "page_bilibili", "page_youtube", "page_other"):
                 if self._page_workers_busy(getattr(pv, attr, None)):
                     return True
@@ -3321,15 +3456,13 @@ class MainWindow(QWidget):
                         return True
             except Exception:
                 pass
-        if self._page_enabled("audio"):
-            pa = getattr(self, "page_audio", None)
-            sub = getattr(pa, "page_qishui", None) if pa is not None else None
-            if self._page_workers_busy(sub):
-                return True
-        if self._page_enabled("gallery"):
-            gal = getattr(self, "page_gallery", None)
-            if gal is not None:
-                for attr in ("page_eh", "page_pixiv", "page_hitomi"):
+        pa = getattr(self, "page_audio", None)
+        sub = getattr(pa, "page_qishui", None) if pa is not None else None
+        if self._page_workers_busy(sub):
+            return True
+        gal = getattr(self, "page_gallery", None)
+        if gal is not None:
+                for attr in ("page_eh", "page_pixiv", "page_hitomi", "page_nhentai"):
                     sub = getattr(gal, attr, None)
                     if self._page_workers_busy(sub):
                         return True
@@ -3469,7 +3602,7 @@ class MainWindow(QWidget):
             if pv is None:
                 return None
             return pv.platform_page(plat, create=create)
-        if plat in ("ehentai", "pixiv", "hitomi"):
+        if plat in ("ehentai", "pixiv", "hitomi", "nhentai"):
             if create:
                 self._ensure_page("gallery")
             gal = getattr(self, "page_gallery", None)
@@ -3479,6 +3612,7 @@ class MainWindow(QWidget):
                 "ehentai": getattr(gal, "page_eh", None),
                 "pixiv": getattr(gal, "page_pixiv", None),
                 "hitomi": getattr(gal, "page_hitomi", None),
+                "nhentai": getattr(gal, "page_nhentai", None),
             }.get(plat)
         return None
 
@@ -3887,10 +4021,10 @@ class MainWindow(QWidget):
                     self._tip_clipboard_owner_page(owner, "加入者无法推送到公共区")
                     return
                 if role != "host" or not getattr(meet, "_host", None):
-                    self._tip_clipboard_owner_page(owner, "游戏会议推送需本机主持会议")
+                    self._tip_clipboard_owner_page(owner, "小会议推送需本机主持会议")
                     return
                 if hasattr(meet, "_page_in_foreground") and not meet._page_in_foreground():
-                    self._tip_clipboard_owner_page(owner, "请先切到「游戏会议」页再按 F7")
+                    self._tip_clipboard_owner_page(owner, "请先切到「小会议」页再按 F7")
                     return
         self._f7_sel_owner_snap = owner
         try:
@@ -3948,7 +4082,7 @@ class MainWindow(QWidget):
 
     def _pre_dl_current_is_gallery(self) -> bool:
         plat = (getattr(self, "_pre_dl_current_plat", "") or "").strip()
-        return plat in ("ehentai", "pixiv", "hitomi")
+        return plat in ("ehentai", "pixiv", "hitomi", "nhentai")
 
     def _show_pre_dl_switch_toast(
         self, status: str, *, hint: str = "", ok: int = 0, skip: int = 0,
@@ -4118,7 +4252,7 @@ class MainWindow(QWidget):
                 if hasattr(page, "url_edit"):
                     page.url_edit.setText(url)
                 QTimer.singleShot(0, lambda pg=page: pg._start_flow(False))
-            elif plat in ("ehentai", "pixiv", "hitomi"):
+            elif plat in ("ehentai", "pixiv", "hitomi", "nhentai"):
                 self._ensure_page("gallery")
                 gal = getattr(self, "page_gallery", None)
                 if gal is None:
@@ -4127,6 +4261,7 @@ class MainWindow(QWidget):
                     "ehentai": getattr(gal, "page_eh", None),
                     "pixiv": getattr(gal, "page_pixiv", None),
                     "hitomi": getattr(gal, "page_hitomi", None),
+                    "nhentai": getattr(gal, "page_nhentai", None),
                 }.get(plat)
                 if sub is None:
                     raise RuntimeError(f"图集子页未加载 {plat}")
@@ -4220,9 +4355,7 @@ class MainWindow(QWidget):
                 pass
         # 预/批互斥，只抬正在显示的那一个
         for batch, pre in (
-            (getattr(self, "badge_batch_video", None), getattr(self, "badge_pre_video", None)),
-            (getattr(self, "badge_batch_audio", None), getattr(self, "badge_pre_audio", None)),
-            (getattr(self, "badge_batch_gallery", None), getattr(self, "badge_pre_gallery", None)),
+            (getattr(self, "badge_batch_download", None), getattr(self, "badge_pre_download", None)),
         ):
             winner = None
             if batch is not None and batch.count() > 0:
@@ -4236,9 +4369,7 @@ class MainWindow(QWidget):
                     pass
         # 视频/图集进度线贴按钮底边，也需抬到按钮之上
         for prog in (
-            getattr(self, "video_side_prog", None),
-            getattr(self, "audio_side_prog", None),
-            getattr(self, "gallery_side_prog", None),
+            getattr(self, "download_side_prog", None),
         ):
             if prog is not None and prog.isVisible():
                 try:
@@ -4262,15 +4393,9 @@ class MainWindow(QWidget):
             getattr(self, "led_fast", None),
             getattr(self, "led_shot", None),
             getattr(self, "led_region_rec", None),
-            getattr(self, "badge_pre_video", None),
-            getattr(self, "badge_batch_video", None),
-            getattr(self, "badge_pre_audio", None),
-            getattr(self, "badge_batch_audio", None),
-            getattr(self, "badge_pre_gallery", None),
-            getattr(self, "badge_batch_gallery", None),
-            getattr(self, "video_side_prog", None),
-            getattr(self, "audio_side_prog", None),
-            getattr(self, "gallery_side_prog", None),
+            getattr(self, "badge_pre_download", None),
+            getattr(self, "badge_batch_download", None),
+            getattr(self, "download_side_prog", None),
             getattr(self, "clip_owner_paste", None),
             getattr(self, "clip_owner_gamebrain", None),
             getattr(self, "clip_owner_gamemeet", None),
@@ -4338,15 +4463,9 @@ class MainWindow(QWidget):
             (getattr(self, "led_fast", None), getattr(self, "btn_fast", None)),
             (getattr(self, "led_shot", None), getattr(self, "btn_shot", None)),
             (getattr(self, "led_region_rec", None), getattr(self, "btn_region_rec", None)),
-            (getattr(self, "badge_pre_video", None), getattr(self, "btn_douyin", None)),
-            (getattr(self, "badge_batch_video", None), getattr(self, "btn_douyin", None)),
-            (getattr(self, "badge_pre_audio", None), getattr(self, "btn_audio", None)),
-            (getattr(self, "badge_batch_audio", None), getattr(self, "btn_audio", None)),
-            (getattr(self, "badge_pre_gallery", None), getattr(self, "btn_gallery", None)),
-            (getattr(self, "badge_batch_gallery", None), getattr(self, "btn_gallery", None)),
-            (getattr(self, "video_side_prog", None), getattr(self, "btn_douyin", None)),
-            (getattr(self, "audio_side_prog", None), getattr(self, "btn_audio", None)),
-            (getattr(self, "gallery_side_prog", None), getattr(self, "btn_gallery", None)),
+            (getattr(self, "badge_pre_download", None), getattr(self, "btn_download", None)),
+            (getattr(self, "badge_batch_download", None), getattr(self, "btn_download", None)),
+            (getattr(self, "download_side_prog", None), getattr(self, "btn_download", None)),
             (getattr(self, "clip_owner_paste", None), getattr(self, "btn_paste", None)),
             (getattr(self, "clip_owner_gamebrain", None), getattr(self, "btn_gamebrain", None)),
             (getattr(self, "clip_owner_gamemeet", None), getattr(self, "btn_gamemeet", None)),
@@ -4389,21 +4508,9 @@ class MainWindow(QWidget):
 
         # 预下载/批处理条数：互斥，只显示一个
         self._reposition_count_badge_pair(
-            getattr(self, "badge_batch_video", None),
-            getattr(self, "badge_pre_video", None),
-            getattr(self, "btn_douyin", None),
-            margin_right,
-        )
-        self._reposition_count_badge_pair(
-            getattr(self, "badge_batch_audio", None),
-            getattr(self, "badge_pre_audio", None),
-            getattr(self, "btn_audio", None),
-            margin_right,
-        )
-        self._reposition_count_badge_pair(
-            getattr(self, "badge_batch_gallery", None),
-            getattr(self, "badge_pre_gallery", None),
-            getattr(self, "btn_gallery", None),
+            getattr(self, "badge_batch_download", None),
+            getattr(self, "badge_pre_download", None),
+            getattr(self, "btn_download", None),
             margin_right,
         )
 
@@ -4434,9 +4541,7 @@ class MainWindow(QWidget):
             y = pos.y() + (btn.height() - sh) // 2
             slot.move(x, y)
 
-        self._reposition_video_prog()
-        self._reposition_audio_prog()
-        self._reposition_gallery_prog()
+        self._reposition_download_prog()
         self._raise_side_leds()
         self._clip_nav_overlays()
 
@@ -4444,16 +4549,8 @@ class MainWindow(QWidget):
         """预/批共用数字列宽：两位起，随较大那个 N 加位，汉字列不动。"""
         for pre, batch in (
             (
-                getattr(self, "badge_pre_video", None),
-                getattr(self, "badge_batch_video", None),
-            ),
-            (
-                getattr(self, "badge_pre_audio", None),
-                getattr(self, "badge_batch_audio", None),
-            ),
-            (
-                getattr(self, "badge_pre_gallery", None),
-                getattr(self, "badge_batch_gallery", None),
+                getattr(self, "badge_pre_download", None),
+                getattr(self, "badge_batch_download", None),
             ),
         ):
             ns = []
@@ -4507,9 +4604,7 @@ class MainWindow(QWidget):
     def _sync_side_badge_padding(self):
         """叠放后宽度与单条相同，清掉旧的并排加宽标记。"""
         for btn in (
-            getattr(self, "btn_douyin", None),
-            getattr(self, "btn_audio", None),
-            getattr(self, "btn_gallery", None),
+            getattr(self, "btn_download", None),
         ):
             if btn is None:
                 continue
@@ -4547,25 +4642,11 @@ class MainWindow(QWidget):
             line.raise_()
         self._clip_overlay_to_nav_btn(line, btn)
 
-    def _reposition_video_prog(self):
-        """把进度线贴在「视频下载」按钮底边上。"""
+    def _reposition_download_prog(self):
+        """把进度线贴在「下载助手」按钮底边上。"""
         self._reposition_side_prog(
-            getattr(self, "video_side_prog", None),
-            getattr(self, "btn_douyin", None),
-        )
-
-    def _reposition_audio_prog(self):
-        """把进度线贴在「音频下载」按钮底边上。"""
-        self._reposition_side_prog(
-            getattr(self, "audio_side_prog", None),
-            getattr(self, "btn_audio", None),
-        )
-
-    def _reposition_gallery_prog(self):
-        """把进度线贴在「图集下载」按钮底边上。"""
-        self._reposition_side_prog(
-            getattr(self, "gallery_side_prog", None),
-            getattr(self, "btn_gallery", None),
+            getattr(self, "download_side_prog", None),
+            getattr(self, "btn_download", None),
         )
 
     def eventFilter(self, obj, event):
@@ -4697,6 +4778,8 @@ class MainWindow(QWidget):
         down.setEnabled(overflow and val < vmax)
         up.setCursor(Qt.PointingHandCursor if up.isEnabled() else Qt.ArrowCursor)
         down.setCursor(Qt.PointingHandCursor if down.isEnabled() else Qt.ArrowCursor)
+        up.hide()
+        down.hide()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -4724,28 +4807,54 @@ class MainWindow(QWidget):
             log.exception("窗口状态变化后保存偏好失败")
 
     def _on_video_nav_progress(self, active: bool, pct: int, color: str):
-        """视频页（抖音/YouTube）解析/下载 → 侧栏「视频下载」底边细线。"""
-        bar = getattr(self, "video_side_prog", None)
-        if bar is None:
-            return
-        bar.set_progress(bool(active), int(pct if pct is not None else 0), color or "")
-        self._reposition_video_prog()
+        """视频分页解析/下载 → 侧栏「下载助手」底边细线。"""
+        self._note_download_progress("video", active, pct, color)
 
     def _on_audio_nav_progress(self, active: bool, pct: int, color: str):
-        """汽水解析/下载 → 侧栏「音频下载」底边细线。"""
-        bar = getattr(self, "audio_side_prog", None)
-        if bar is None:
-            return
-        bar.set_progress(bool(active), int(pct if pct is not None else 0), color or "")
-        self._reposition_audio_prog()
+        """音频分页解析/下载 → 侧栏「下载助手」底边细线。"""
+        self._note_download_progress("audio", active, pct, color)
 
     def _on_gallery_nav_progress(self, active: bool, pct: int, color: str):
-        """图集页解析/下载 → 侧栏「图集下载」底边细线。"""
-        bar = getattr(self, "gallery_side_prog", None)
+        """图集分页解析/下载 → 侧栏「下载助手」底边细线。"""
+        self._note_download_progress("gallery", active, pct, color)
+
+    def _note_download_progress(self, group: str, active: bool, pct: int, color: str):
+        state = getattr(self, "_download_prog", None)
+        if not isinstance(state, dict):
+            self._download_prog = {}
+            state = self._download_prog
+        try:
+            shown = int(pct if pct is not None else 0)
+        except (TypeError, ValueError):
+            shown = 0
+        state[group] = (bool(active), shown, color or "")
+        self._paint_download_side_prog()
+
+    def _paint_download_side_prog(self):
+        """一条侧栏线：当前分页在忙就画它，否则画另一个正在跑的分页。"""
+        bar = getattr(self, "download_side_prog", None)
         if bar is None:
             return
-        bar.set_progress(bool(active), int(pct if pct is not None else 0), color or "")
-        self._reposition_gallery_prog()
+        state = getattr(self, "_download_prog", None) or {}
+        page = getattr(self, "page_download", None)
+        current = "video"
+        if page is not None and hasattr(page, "current_section"):
+            try:
+                current = page.current_section() or "video"
+            except Exception:
+                current = "video"
+        order = [current] + [key for key in ("video", "audio", "gallery") if key != current]
+        chosen = None
+        for key in order:
+            item = state.get(key) or (False, 0, "")
+            if item[0]:
+                chosen = item
+                break
+        if chosen is None:
+            bar.set_progress(False, 0, "")
+        else:
+            bar.set_progress(True, chosen[1], chosen[2])
+        self._reposition_download_prog()
 
     def _active_download_tasks(self) -> list:
         """收集当前仍在跑的下载任务名称（不含解析-only）。
@@ -4981,17 +5090,15 @@ class MainWindow(QWidget):
             getattr(self, "page_voice", None),    # 语音录入（录音 + 转写结果）
             getattr(self, "page_auk", None),     # 音频处理（AUK / CosVoice3）
             getattr(self, "page_text_editor", None),  # 文本编辑
-            getattr(self, "page_gameassist", None),  # 游戏助手
-            getattr(self, "page_gamebrain", None),   # 游戏大脑
             getattr(self, "page_gamemeet", None),   # 游戏会议
             getattr(self, "page_douyin", None),   # PageVideo：内含抖音/B站/YouTube
             getattr(self, "page_audio", None),
             getattr(self, "page_gallery", None),
             getattr(self, "page_ratio", None),      # 工具·小偏门
-            getattr(self, "page_dir_link", None),   # 内含磁盘扫描线程
             getattr(self, "page_disk_analysis", None),
             getattr(self, "page_tz_fx", None),
             getattr(self, "page_ollama", None),   # 本地对话（流式线程）
+            getattr(self, "page_yun", None),      # 文件传输站（本进程拉起的 Yun）
             getattr(self, "page_sub_usage", None),  # 订阅用量（重置计时）
             getattr(self, "page_overview", None),
             getattr(self, "page_shot", None),
@@ -4999,7 +5106,6 @@ class MainWindow(QWidget):
             getattr(self, "page_paste", None),
             getattr(self, "page_img_proc", None),
             getattr(self, "page_video_proc", None),
-            getattr(self, "page_pixel_board", None),
         )
         for p in pages:
             if p is None:
@@ -5014,6 +5120,12 @@ class MainWindow(QWidget):
                     log.exception("关窗停止页面任务失败 page=%s meth=%s",
                                   type(p).__name__, meth_name)
                 break  # 同一页有 shutdown 就不再调 stop_background_checks
+        if getattr(self, "page_yun", None) is None:
+            try:
+                from utils import yun_host
+                yun_host.shutdown()
+            except Exception:
+                log.exception("关窗停止文件传输站失败")
 
         # 停掉 keyboard 全局监听线程：Qt 卸载期间热键回调访问已释放内存会
         # 直接 access violation（page_screenshot 曾因此弃用 keyboard 库）。
@@ -5029,6 +5141,116 @@ class MainWindow(QWidget):
         super().closeEvent(event)
 
     # ── 用户习惯 records/user.txt ─────────────────────────────
+    def _track_sub_tabs(self, owner: str, pid: str, tabs, key_fn):
+        """页签一变就记下来。同一条页签只接一次。"""
+        if tabs is None or getattr(tabs, "_sub_page_bound", False):
+            return
+        tabs._sub_page_bound = True
+        tabs._sub_page_owner = owner
+        tabs._sub_page_id = pid
+        tabs._sub_page_key_fn = key_fn
+        tabs.currentChanged.connect(self._on_sub_page_changed)
+        tracked = getattr(self, "_sub_page_tabs", None)
+        if tracked is None:
+            tracked = []
+            self._sub_page_tabs = tracked
+        tracked.append(tabs)
+
+    def _on_sub_page_changed(self, _index=0):
+        if getattr(self, "_restoring_sub_pages", False):
+            return
+        self._schedule_save_user_prefs()
+
+    def _bind_sub_page_memory(self, key: str, page):
+        """把这一页里的固定子分页接到用户文件。提示词分页自己记当前页。"""
+        if page is None:
+            return
+        if key == "download":
+            self._track_sub_tabs(key, "download", getattr(page, "tabs", None), lambda w, p=page: (
+                "video" if w is getattr(p, "page_video", None) else
+                "audio" if w is getattr(p, "page_audio", None) else
+                "gallery" if w is getattr(p, "page_gallery", None) else ""
+            ))
+        elif key == "auk":
+            self._track_sub_tabs(key, "auk", getattr(page, "tabs", None), lambda w, p=page: (
+                "auk" if w is getattr(p, "page_auk", None) else
+                "cosvoice3" if w is getattr(p, "page_cosvoice3", None) else ""
+            ))
+        elif key == "disk_analysis":
+            self._track_sub_tabs(key, "disk", getattr(page, "tabs", None), lambda w, p=page: (
+                "tree" if w is getattr(p, "tables", None) else
+                "files" if w is getattr(p, "files", None) else ""
+            ))
+        elif key == "ollama":
+            self._track_sub_tabs(key, "ollama", getattr(page, "tabs", None), lambda w, p=page: (
+                "chat" if w is getattr(p, "direct_chat", None) else
+                "agent" if w is getattr(p, "agent_panel", None) else
+                "config" if w is getattr(p, "page_config", None) else
+                "work" if w is getattr(p, "page_work", None) else ""
+            ))
+            self._track_sub_tabs(key, "ollama_side", getattr(page, "side_tabs", None), lambda w: (
+                "log" if w is not None and w.objectName() == "OllamaSideLog" else
+                "files" if w is not None and w.objectName() == "OllamaSideFiles" else ""
+            ))
+            agent = getattr(page, "agent_panel", None)
+            agent_tabs = getattr(agent, "tabs", None)
+
+            def _agent_key(w, tabs=agent_tabs):
+                if w is None or tabs is None:
+                    return ""
+                index = tabs.indexOf(w)
+                text = tabs.tabText(index) if index >= 0 else ""
+                if text == "新建任务":
+                    return "new"
+                if text == "执行与结果":
+                    return "run"
+                return ""
+
+            self._track_sub_tabs(key, "agent_task", agent_tabs, _agent_key)
+        elif key == "text_edit":
+            self._track_sub_tabs(key, "text_tool", getattr(page, "tool_tabs", None), lambda w, p=page: (
+                "edit" if w is not None and w.objectName() == "TextEditorEditZone" else
+                "check" if w is getattr(p, "seq_dup", None) else ""
+            ))
+        elif key == "points":
+            self._track_sub_tabs(key, "points", getattr(page, "tabs", None), lambda w, p=page: (
+                "image" if w is getattr(p, "page_image", None) else
+                "video" if w is getattr(p, "page_video", None) else ""
+            ))
+
+    def _saved_sub_pages(self) -> dict:
+        ui = (getattr(self, "_user_prefs", None) or {}).get("ui") or {}
+        raw = ui.get("sub_pages")
+        return raw if isinstance(raw, dict) else {}
+
+    def _restore_sub_page_memory(self, key: str, page):
+        """页面建好后切回上次的子分页。只动这一页，不改别的页。"""
+        if page is None:
+            return
+        saved = self._saved_sub_pages()
+        self._restoring_sub_pages = True
+        try:
+            for tabs in list(getattr(self, "_sub_page_tabs", []) or []):
+                if getattr(tabs, "_sub_page_owner", None) != key:
+                    continue
+                pid = getattr(tabs, "_sub_page_id", "")
+                allow = _SUB_PAGE_ALLOW.get(pid) or ()
+                want = str(saved.get(pid) or "").strip()
+                if want not in allow:
+                    continue
+                restore_sub_page(tabs, getattr(tabs, "_sub_page_key_fn", None), want)
+        finally:
+            self._restoring_sub_pages = False
+
+    def _merged_sub_pages(self, previous) -> dict:
+        live = {}
+        for tabs in list(getattr(self, "_sub_page_tabs", []) or []):
+            pid = getattr(tabs, "_sub_page_id", "")
+            key = current_sub_page_key(tabs, getattr(tabs, "_sub_page_key_fn", None))
+            if pid and key:
+                live[pid] = key
+        return merge_sub_pages(previous, live)
+
     def _collect_user_prefs(self) -> dict:
         import copy
         prefs = copy.deepcopy(getattr(self, "_user_prefs", None) or default_prefs())
@@ -5103,14 +5325,6 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("导出图片处理设置失败")
         try:
-            page = getattr(self, "page_pixel_board", None)
-            if page is not None and hasattr(page, "export_settings"):
-                if not isinstance(prefs.get("pixel_board"), dict):
-                    prefs["pixel_board"] = {}
-                prefs["pixel_board"].update(page.export_settings())
-        except Exception:
-            log.exception("导出像素画板设置失败")
-        try:
             page = getattr(self, "page_prompt", None)
             if page is not None and hasattr(page, "export_settings"):
                 prefs["prompt_editor"] = page.export_settings()
@@ -5136,14 +5350,7 @@ class MainWindow(QWidget):
                 prefs["ollama_chat"] = page.export_settings()
         except Exception:
             log.exception("导出本地对话设置失败")
-        try:
-            page = getattr(self, "page_dir_link", None)
-            if page is not None and hasattr(page, "export_settings"):
-                if not isinstance(prefs.get("dir_link"), dict):
-                    prefs["dir_link"] = {}
-                prefs["dir_link"].update(page.export_settings())
-        except Exception:
-            log.exception("导出目录映射设置失败")
+
         try:
             page = getattr(self, "page_boot", None)
             if page is not None and hasattr(page, "export_settings"):
@@ -5162,6 +5369,10 @@ class MainWindow(QWidget):
                 if not isinstance(prefs.get("video_proc"), dict):
                     prefs["video_proc"] = {}
                 prefs["video_proc"].update(page.export_settings())
+            if page is not None and hasattr(page, "export_dir_link"):
+                if not isinstance(prefs.get("dir_link"), dict):
+                    prefs["dir_link"] = {}
+                prefs["dir_link"].update(page.export_dir_link())
         except Exception:
             log.exception("导出视频处理设置失败")
         try:
@@ -5183,22 +5394,6 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("导出语音克隆设置失败")
         try:
-            page = getattr(self, "page_gameassist", None)
-            if page is not None:
-                if not isinstance(prefs.get("gameassist"), dict):
-                    prefs["gameassist"] = {}
-                prefs["gameassist"].update(page.export_settings())
-        except Exception:
-            log.exception("导出游戏助手设置失败")
-        try:
-            page = getattr(self, "page_gamebrain", None)
-            if page is not None:
-                if not isinstance(prefs.get("gamebrain"), dict):
-                    prefs["gamebrain"] = {}
-                prefs["gamebrain"].update(page.export_settings())
-        except Exception:
-            log.exception("导出游戏大脑设置失败")
-        try:
             page = getattr(self, "page_gamemeet", None)
             if page is not None:
                 if not isinstance(prefs.get("gamemeet"), dict):
@@ -5216,6 +5411,7 @@ class MainWindow(QWidget):
             prefs["clipboard_auto"]["whitelist_enabled"] = self._clipboard_whitelist_enabled
             prefs["clipboard_auto"]["clipboard_owner"] = self.get_clipboard_owner()
             prefs["clipboard_auto"]["silent_copy"] = self.is_silent_copy_enabled()
+            prefs["clipboard_auto"]["history"] = self._paste_clipboard_history_texts()
             # 白名单：关于页已 reload 过才以页面为准；否则保留内存/默认
             try:
                 from utils.user_prefs import default_clipboard_whitelist
@@ -5259,6 +5455,11 @@ class MainWindow(QWidget):
         except Exception:
             prefs["ui"]["window_w"] = _WIN_MIN_W
             prefs["ui"]["window_h"] = _WIN_MIN_H
+        try:
+            ui = prefs.setdefault("ui", {})
+            ui["sub_pages"] = self._merged_sub_pages(ui.get("sub_pages"))
+        except Exception:
+            log.exception("记录子分页失败")
         return prefs
 
     def _save_user_prefs(self):
@@ -5384,13 +5585,6 @@ class MainWindow(QWidget):
                 except Exception:
                     pass
 
-        if self._page_enabled("dir_link") and "dir_link" not in wired and getattr(self, "page_dir_link", None) is not None:
-            wired.add("dir_link")
-            try:
-                self.page_dir_link.cb_admin.toggled.connect(self._schedule_save_user_prefs)
-            except Exception:
-                log.exception("接线目录映射偏好自动保存失败")
-
         if self._page_enabled("region_rec") and "region_rec" not in wired and getattr(self, "page_region_rec", None) is not None:
             wired.add("region_rec")
             try:
@@ -5401,7 +5595,7 @@ class MainWindow(QWidget):
                 pass
 
         # 图集下载：间隔 / 路径（控件名随版本变动，逐个判空接线，避免一处失效拖垮整组）
-        if self._page_enabled("gallery") and "gallery" not in wired and getattr(self, "page_gallery", None) is not None:
+        if "gallery" not in wired and getattr(self, "page_gallery", None) is not None:
             gal = self.page_gallery
             wired.add("gallery")
             try:
@@ -5419,7 +5613,7 @@ class MainWindow(QWidget):
                                 sig.connect(self._schedule_save_user_prefs)
                             except Exception:
                                 pass
-                for sub_name in ("page_eh", "page_hitomi"):
+                for sub_name in ("page_eh", "page_hitomi", "page_nhentai"):
                     sub = getattr(gal, sub_name, None)
                     if sub is None:
                         continue
@@ -5458,7 +5652,7 @@ class MainWindow(QWidget):
                 if child is not None:
                     self._wire_video_platform(child)
 
-        if self._page_enabled("audio") and "audio" not in wired and getattr(self, "page_audio", None) is not None:
+        if "audio" not in wired and getattr(self, "page_audio", None) is not None:
             wired.add("audio")
             try:
                 sub = getattr(self.page_audio, "page_qishui", None)
@@ -5599,18 +5793,6 @@ class MainWindow(QWidget):
             except Exception:
                 log.exception("restore text editor settings failed")
             try:
-                page = getattr(self, "page_gameassist", None)
-                if page is not None:
-                    page.apply_settings(prefs.get("gameassist") or {})
-            except Exception:
-                log.exception("恢复游戏助手设置失败")
-            try:
-                page = getattr(self, "page_gamebrain", None)
-                if page is not None:
-                    page.apply_settings(prefs.get("gamebrain") or {})
-            except Exception:
-                log.exception("恢复游戏大脑设置失败")
-            try:
                 page = getattr(self, "page_gamemeet", None)
                 if page is not None:
                     page.apply_settings(prefs.get("gamemeet") or {})
@@ -5653,7 +5835,7 @@ class MainWindow(QWidget):
             except Exception:
                 log.exception("恢复区域录屏设置失败")
 
-        # 界面缩放：只同步偏好显示值（真正缩放已在 mainv919 启动前设 QT_SCALE_FACTOR）
+        # 界面缩放：只同步偏好显示值（真正缩放已在 mainv920 启动前设 QT_SCALE_FACTOR）
         try:
             want_scale = float(ui_prefs.get("scale", 1.0) or 1.0)
         except (TypeError, ValueError):
@@ -5733,6 +5915,11 @@ class MainWindow(QWidget):
             self._apply_silent_copy_from_prefs(prefs)
         except Exception:
             log.exception("恢复静默复制开关失败")
+        try:
+            ca = prefs.get("clipboard_auto") if isinstance(prefs.get("clipboard_auto"), dict) else {}
+            self._restore_paste_clipboard_history((ca or {}).get("history"))
+        except Exception:
+            log.exception("恢复粘贴复制记录失败")
 
         # 首次建档 / 无效重建 / 已有文件补全新字段：都写一份当前快照
         self._save_user_prefs()
@@ -6044,7 +6231,8 @@ class MainWindow(QWidget):
                 str(x) for x in (name, exe, *list(cmd))
             ).lower()
             if (
-                ("mainv919" in blob)
+                ("mainv920" in blob)
+                or ("mainv919" in blob)
                 or ("mainv918" in blob)
                 or ("mainv917" in blob)
                 or ("mainv916" in blob)
@@ -6237,7 +6425,7 @@ class MainWindow(QWidget):
 
         if save or not from_prefs:
             try:
-                # 立即落盘，保证重启后 mainv919 能读到新倍数
+                # 立即落盘，保证重启后 mainv920 能读到新倍数
                 self._save_user_prefs()
             except Exception:
                 log.exception("保存界面缩放失败")
@@ -6506,9 +6694,10 @@ class MainWindow(QWidget):
 
         兼容旧格式（纯按钮列表，无槽位）：自动按按钮分区插回分项名槽位。
         保留已保存的相对顺序（含跨分区的摆放），槽位去重后按各自分区归位。
+        旧的视频/音频/图集三项收成「下载助手」。
         """
         try:
-            keys = keys or []
+            keys = _fold_download_nav_keys(keys or [])
             if not any(_is_hdr(k) for k in keys):
                 keys = self._inject_hdrs(keys)
             # 1) 校验 + 去重，保留原始相对顺序
@@ -6893,12 +7082,8 @@ class MainWindow(QWidget):
                 sep.setStyleSheet(sep_qss)
         # 预下载 / 批处理角标主题色
         for badge in (
-            getattr(self, "badge_pre_video", None),
-            getattr(self, "badge_pre_audio", None),
-            getattr(self, "badge_pre_gallery", None),
-            getattr(self, "badge_batch_video", None),
-            getattr(self, "badge_batch_audio", None),
-            getattr(self, "badge_batch_gallery", None),
+            getattr(self, "badge_pre_download", None),
+            getattr(self, "badge_batch_download", None),
         ):
             if badge is not None and hasattr(badge, "refresh_theme"):
                 try:
@@ -7056,18 +7241,6 @@ class MainWindow(QWidget):
             log.exception("派生图片处理路径失败")
 
         try:
-            pb = dict(prefs.get("pixel_board") or {})
-            derived = _usable_or_derived_save_path(
-                prefs, pb.get("save_path"), "PixelBoard"
-            )
-            if derived != (pb.get("save_path") or "").strip().replace("\\", "/"):
-                pb["save_path"] = derived
-                prefs["pixel_board"] = pb
-                self._user_prefs = prefs
-        except Exception:
-            log.exception("派生像素画板路径失败")
-
-        try:
             vc = dict(prefs.get("voice_clone") or {})
             derived = _usable_or_derived_save_path(
                 prefs, vc.get("save_path"), "VoiceClone"
@@ -7079,29 +7252,18 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("派生语音克隆路径失败")
 
-        # 知识库（游戏助手）：导入 / 重置后磁盘已换，先丢掉页内旧来源与索引再 apply
-        try:
-            ga = getattr(self, "page_gameassist", None)
-            if ga is not None and hasattr(ga, "reload_kb_from_disk"):
-                ga.reload_kb_from_disk()
-        except Exception:
-            log.exception("重载游戏助手知识库失败")
-
         # 各业务页设置
         page_keys = (
             (getattr(self, "page_fast", None), "fast_save"),
             (getattr(self, "page_shot", None), "screenshot"),
             (getattr(self, "page_region_rec", None), "region_record"),
             (getattr(self, "page_img_proc", None), "image_proc"),
-            (getattr(self, "page_pixel_board", None), "pixel_board"),
             (getattr(self, "page_gallery", None), "gallery"),
             (getattr(self, "page_points", None), "points_calc"),
             (getattr(self, "page_sub_usage", None), "sub_usage"),
             (getattr(self, "page_voice", None), "voice_input"),
             (getattr(self, "page_auk", None), "voice_clone"),  # 音频处理 · CosVoice3
             (getattr(self, "page_text_editor", None), "text_editor"),
-            (getattr(self, "page_gameassist", None), "gameassist"),
-            (getattr(self, "page_gamebrain", None), "gamebrain"),
             (getattr(self, "page_gamemeet", None), "gamemeet"),
             (getattr(self, "page_douyin", None), "video"),  # PageVideo 容器
             (getattr(self, "page_audio", None), "audio"),
@@ -7194,6 +7356,11 @@ class MainWindow(QWidget):
             self._apply_silent_copy_from_prefs(prefs)
         except Exception:
             log.exception("应用静默复制开关失败")
+        try:
+            ca = prefs.get("clipboard_auto") if isinstance(prefs.get("clipboard_auto"), dict) else {}
+            self._restore_paste_clipboard_history((ca or {}).get("history"))
+        except Exception:
+            log.exception("应用粘贴复制记录失败")
         return False
 
     def _apply_factory_defaults_after_records_reset(self) -> bool:

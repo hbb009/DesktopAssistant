@@ -1,6 +1,7 @@
 # pages/page_video.py
-# 视频下载：QTabWidget 分页（抖音 / B站 / YouTube / 其它视频）
-# 其它视频：即梦、LibTV、XVideos。汽水音乐在独立的「音频下载」页。
+# 视频下载这一页直接显示原来的「其它视频」控件，不再套四个子页签。
+# 九条流程都从这一页进入：即梦、LibTV、XVideos、Pornhub、MissAV、x.com 在本页解析；
+# 抖音、B站、YouTube 仍用各自的页面对象，藏在这一页后面跑。汽水音乐在「音频下载」。
 
 import os
 import re
@@ -10,7 +11,7 @@ from PyQt5.QtGui import (
     QIcon, QPixmap, QPainter, QColor, QPen, QBrush, QPainterPath, QLinearGradient,
 )
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QTabWidget, QTabBar, QLabel, QFileDialog,
+    QWidget, QVBoxLayout, QLabel, QFileDialog,
     QDialog, QDialogButtonBox, QTextEdit, QApplication, QSizePolicy, QFrame,
 )
 
@@ -396,9 +397,9 @@ def _paint_liblib_icon(size: int = 22, selected: bool = True, dark: bool = True)
 
 
 class PageVideo(QWidget):
-    """视频下载：抖音 / B站 / YouTube / 即梦 / LibTV 页面卡。"""
+    """视频下载：界面是原来的其它视频。九条流程都从这一页进入。"""
 
-    # 侧栏「视频下载」底边进度线（汇总三个子页）
+    # 侧栏「视频下载」底边进度线（汇总各平台）
     nav_progress = pyqtSignal(bool, int, str)
     platform_ready = pyqtSignal(object)
 
@@ -426,21 +427,9 @@ class PageVideo(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
-
-        self.tabs = QTabWidget()
-        self.tabs.setObjectName("VideoTabWidget")
-        self.tabs.setIconSize(QSize(20, 20))
-        try:
-            from ui_main import install_tight_pre_dl_tab_bar
-            install_tight_pre_dl_tab_bar(self.tabs)
-        except Exception:
-            try:
-                self.tabs.tabBar().setElideMode(Qt.ElideNone)
-                self.tabs.tabBar().setExpanding(False)
-            except Exception:
-                pass
-        root.addWidget(self.tabs, 1)
+        root.setSpacing(0)
+        # 内层页签已去掉。self.tabs 留空，避免还有人把它当成页签容器。
+        self.tabs = None
 
         # ── 自动下载（记录列表 · 跨平台混链共用；速存/图集批处理统一走此引擎）──
         self._batch_urls = []
@@ -474,20 +463,17 @@ class PageVideo(QWidget):
         self.page_bilibili = None
         self.page_youtube = None
         self._video_prefs = {}
-        self._lazy_video_tabs = {}
-        for platform in ("bilibili", "youtube"):
-            host = QWidget()
-            layout = QVBoxLayout(host)
-            layout.setContentsMargins(0, 0, 0, 0)
-            self._lazy_video_tabs[platform] = host
         self.page_other = PageOtherVideo()
-        # 兼容旧引用：即梦 / LibTV / 汽水都走其它视频页
+        # 兼容旧引用：即梦 / LibTV / 汽水都走这一页
         self.page_jimeng = self.page_other
         self.page_liblib = self.page_other
+        self.page_douyin.setParent(self)
+        self.page_douyin.hide()
         _apply_tab_page_bg(self.page_douyin, "TabDouyin")
         _apply_tab_page_bg(self.page_other, "TabOtherVideo")
+        root.addWidget(self.page_other, 1)
 
-        # 顺序：抖音 → B站 → YouTube → 其它视频
+        # 预下载条数仍按这四个键收下。页签没了，数字只记着，不画出来。
         self._pre_dl_tab_specs = (
             ("douyin", "douyin"),
             ("bilibili", "bilibili.com"),
@@ -495,16 +481,15 @@ class PageVideo(QWidget):
             ("other", "其它视频"),
         )
         self._pre_dl_counts = {k: 0 for k, _ in self._pre_dl_tab_specs}
-        self.tabs.addTab(self.page_douyin, "douyin")
-        self.tabs.addTab(self._lazy_video_tabs["bilibili"], "bilibili.com")
-        self.tabs.addTab(self._lazy_video_tabs["youtube"], "YouTube")
-        self.tabs.addTab(self.page_other, "其它视频")
-        self._pre_dl_badge_host = self._install_pre_dl_tab_badges()
-        self._refresh_platform_tabs()
-        self.tabs.currentChanged.connect(self._open_platform_tab)
-        self._install_other_record_skip_slot()
+        self._pre_dl_badge_host = None
+        self._engine_key = "other"
+        self._attach_visible_mirror(self.page_douyin, "douyin")
+        self._rewire_media_actions()
+        btn_cancel = getattr(self.page_other, "btn_cancel", None)
+        if btn_cancel is not None:
+            btn_cancel.clicked.connect(self._cancel_visible_engine)
 
-        # 子页解析/下载进度 → 统一侧栏线（不在哪个 Tab 都能看到）
+        # 子页解析/下载进度 → 统一侧栏线（隐藏的抖音/B站/YouTube 也走这里）
         try:
             self.page_douyin.nav_progress.connect(
                 lambda a, p, c: self._on_child_nav_progress("douyin", a, p, c)
@@ -515,53 +500,314 @@ class PageVideo(QWidget):
 
         theme.changed.connect(self.refresh_theme)
 
-    def _open_platform_tab(self, index):
-        if 0 <= index < len(self._pre_dl_tab_specs):
-            key = self._pre_dl_tab_specs[index][0]
-            try:
-                self.platform_page(key, create=True)
-            except Exception:
-                log.exception("无法创建视频子页 platform=%s", key)
-                host = self._lazy_video_tabs.get(key)
-                if host is not None and not host.layout().count():
-                    host.layout().addWidget(QLabel("无法加载此平台，请查看日志后重试。"))
-        self._refresh_platform_tabs()
-
     def platform_page(self, platform, *, create=False):
         key = platform if platform in ("douyin", "bilibili", "youtube") else "other"
         attribute = "page_" + key
-        page = getattr(self, attribute)
-        if page is not None or not create:
+        page = getattr(self, attribute, None)
+        if page is not None or not create or key == "douyin":
             return page
         if key == "bilibili":
             from pages.page_bilibili import PageBilibili
             page = PageBilibili()
             _apply_tab_page_bg(page, "TabBilibili")
-        else:
+        elif key == "youtube":
             from pages.page_youtube import PageYoutube
             page = PageYoutube()
             _apply_tab_page_bg(page, "TabYoutube")
-        host = self._lazy_video_tabs[key]
-        page.setParent(host)
+        else:
+            return page
+        page.setParent(self)
+        page.hide()
         try:
             page.apply_settings(self._video_prefs.get(key) or {})
         except Exception:
             page.deleteLater()
             raise
-        page.nav_progress.connect(lambda active, pct, color: self._on_child_nav_progress(key, active, pct, color))
-        layout = host.layout()
-        if layout.count():
-            layout.takeAt(0).widget().deleteLater()
-        layout.addWidget(page)
+        page.nav_progress.connect(
+            lambda active, pct, color, k=key: self._on_child_nav_progress(k, active, pct, color)
+        )
+        self._attach_visible_mirror(page, key)
         setattr(self, attribute, page)
         self.platform_ready.emit(page)
         return page
 
     def _visible_platform_page(self):
-        index = self.tabs.currentIndex()
-        if 0 <= index < len(self._pre_dl_tab_specs):
-            return self.platform_page(self._pre_dl_tab_specs[index][0])
-        return None
+        """用户看得到的只有这一页，批处理日志写到这里。"""
+        return getattr(self, "page_other", None)
+
+    def _attach_visible_mirror(self, page, key: str):
+        """隐藏页的日志和状态抄到当前这一页，解析和下载仍在原来的页面对象里跑。"""
+        if page is None or page is getattr(self, "page_other", None):
+            return
+        if getattr(page, "_visible_mirror_on", False):
+            return
+        page._visible_mirror_on = True
+        orig_log = page._log
+        orig_status = page._set_status
+
+        def _log(msg, level="info", _orig=orig_log):
+            try:
+                _orig(msg, level)
+            except Exception:
+                pass
+            vis = getattr(self, "page_other", None)
+            if vis is None:
+                return
+            try:
+                vis._log(msg, level)
+            except Exception:
+                pass
+
+        def _set_status(text, color=None, _orig=orig_status, _key=key):
+            try:
+                _orig(text, color)
+            except Exception:
+                pass
+            if getattr(self, "_engine_key", "") != _key:
+                return
+            vis = getattr(self, "page_other", None)
+            if vis is None:
+                return
+            try:
+                vis._set_status(text, color)
+            except Exception:
+                pass
+
+        page._log = _log
+        page._set_status = _set_status
+        self._attach_visible_media(page, key)
+        self._bind_visible_flow(page, key)
+
+    def _bind_visible_flow(self, page, key: str):
+        """粘贴、批处理、预下载，只要这条流程开跑，上半部分就跟着它。
+
+        预下载是直接调用隐藏页的 _start_flow，不会先走 handoff。
+        不在这里抢先挂上的话，运行日志会动，地址、状态、进度线和媒体卡仍留在隐藏页。
+        """
+        if page is None or page is getattr(self, "page_other", None):
+            return
+        if getattr(page, "_visible_flow_bound", False):
+            return
+        page._visible_flow_bound = True
+        orig = page._start_flow
+
+        def _start_flow(use_clipboard=True, _orig=orig, _key=key, _page=page):
+            try:
+                self._use_engine(_key)
+            except Exception:
+                log.exception("挂接视频页上半部分失败")
+            try:
+                return _orig(use_clipboard)
+            finally:
+                # 开跑过程中若已经改去别的平台，不要把地址写回去盖掉
+                if getattr(self, "_engine_key", "") == _key:
+                    self._mirror_engine_url(_page)
+
+        page._start_flow = _start_flow
+
+    def _mirror_engine_url(self, page):
+        vis = getattr(self, "page_other", None)
+        if page is None or vis is None or page is vis:
+            return
+        try:
+            box = getattr(page, "url_edit", None)
+            text = (box.text() or "").strip() if box is not None else ""
+            if text and hasattr(vis, "url_edit"):
+                vis.url_edit.setText(text)
+        except Exception:
+            pass
+
+    def _attach_visible_media(self, page, key: str):
+        """隐藏页去改「全选 / 选中下载 / 取消」时，同步到当前这一页的按钮。"""
+        if page is None or page is getattr(self, "page_other", None):
+            return
+        if getattr(page, "_visible_media_on", False):
+            return
+        page._visible_media_on = True
+        vis = getattr(self, "page_other", None)
+        if vis is None:
+            return
+        for attr in ("btn_all", "btn_none", "btn_dl_sel", "btn_cancel"):
+            src = getattr(page, attr, None)
+            dst = getattr(vis, attr, None)
+            if src is None or dst is None:
+                continue
+            orig = src.setEnabled
+
+            def _set(on, _orig=orig, _dst=dst, _key=key):
+                _orig(bool(on))
+                if getattr(self, "_engine_key", "") != _key:
+                    return
+                try:
+                    _dst.setEnabled(bool(on))
+                except Exception:
+                    pass
+
+            src.setEnabled = _set
+
+    def _page_for_engine(self, key: str):
+        if key == "douyin":
+            return getattr(self, "page_douyin", None)
+        if key == "bilibili":
+            return getattr(self, "page_bilibili", None)
+        if key == "youtube":
+            return getattr(self, "page_youtube", None)
+        return getattr(self, "page_other", None)
+
+    def _use_engine(self, key: str):
+        """当前这条流程的媒体卡片画到可见的「媒体内容」里。"""
+        key = key or "other"
+        prev = getattr(self, "_engine_key", "") or "other"
+        if prev != key:
+            self._release_visible_media(self._page_for_engine(prev))
+        self._engine_key = key
+        if key in ("douyin", "bilibili", "youtube"):
+            page = self._page_for_engine(key)
+            self._borrow_visible_media(page)
+            self._sync_media_buttons(page)
+
+    def _borrow_visible_media(self, page):
+        vis = getattr(self, "page_other", None)
+        if page is None or vis is None or page is vis:
+            return
+        lay = getattr(vis, "_card_layout", None)
+        if lay is None:
+            return
+        if not hasattr(page, "_own_card_layout"):
+            page._own_card_layout = page._card_layout
+        page._card_layout = lay
+
+    def _release_visible_media(self, page):
+        if page is None or page is getattr(self, "page_other", None):
+            return
+        own = getattr(page, "_own_card_layout", None)
+        if own is not None:
+            page._card_layout = own
+
+    def _sync_media_buttons(self, page):
+        vis = getattr(self, "page_other", None)
+        if page is None or vis is None or page is vis:
+            return
+        if getattr(self, "_engine_key", "") not in ("douyin", "bilibili", "youtube"):
+            return
+        for attr in ("btn_all", "btn_none", "btn_dl_sel", "btn_cancel"):
+            src = getattr(page, attr, None)
+            dst = getattr(vis, attr, None)
+            if src is None or dst is None:
+                continue
+            try:
+                dst.setEnabled(src.isEnabled())
+            except Exception:
+                pass
+
+    def _rewire_media_actions(self):
+        """这一页上的全选、选中下载、打开目录，交给正在跑的那条流程。"""
+        vis = getattr(self, "page_other", None)
+        if vis is None:
+            return
+        for attr, name in (
+            ("btn_all", "_select_all"),
+            ("btn_none", "_deselect_all"),
+            ("btn_dl_sel", "_download_selected"),
+            ("btn_open_dir", "_open_save_dir"),
+        ):
+            btn = getattr(vis, attr, None)
+            if btn is None:
+                continue
+            try:
+                btn.clicked.disconnect()
+            except Exception:
+                pass
+            btn.clicked.connect(lambda _=False, n=name: self._media_action(n))
+
+    def _media_action(self, name: str):
+        page = self._page_for_engine(getattr(self, "_engine_key", "") or "other")
+        if page is None:
+            page = getattr(self, "page_other", None)
+        fn = getattr(page, name, None) if page is not None else None
+        if not callable(fn):
+            return
+        try:
+            fn()
+        except Exception:
+            log.exception("媒体内容操作失败 action=%s", name)
+
+    def _cancel_visible_engine(self, *_):
+        """这一页的取消按钮，同时停掉正在跑的抖音 / B站 / YouTube。"""
+        key = getattr(self, "_engine_key", "") or ""
+        page = {
+            "douyin": getattr(self, "page_douyin", None),
+            "bilibili": getattr(self, "page_bilibili", None),
+            "youtube": getattr(self, "page_youtube", None),
+        }.get(key)
+        if page is None:
+            return
+        flag = getattr(page, "_cancel_flag", None)
+        if isinstance(flag, list) and flag:
+            flag[0] = True
+        # 预下载的「排到队尾」接在隐藏页的取消按钮上，这里补一次
+        btn = getattr(page, "btn_cancel", None)
+        if btn is not None:
+            try:
+                btn.clicked.emit(False)
+            except Exception:
+                pass
+
+    def _mirror_engine_line(self, source: str, active: bool, pct: int, color: str):
+        """抖音 / B站 / YouTube 的细进度线画在当前可见的输入框下面。"""
+        if source not in ("douyin", "bilibili", "youtube"):
+            return
+        if getattr(self, "_engine_key", "") != source:
+            return
+        vis = getattr(self, "page_other", None)
+        if vis is None:
+            return
+        line = getattr(vis, "_dl_progress_line", None)
+        btn = getattr(vis, "btn_cancel", None)
+        if not active:
+            if line is not None:
+                try:
+                    line.hide_line()
+                except Exception:
+                    pass
+            if btn is not None:
+                try:
+                    btn.setEnabled(False)
+                except Exception:
+                    pass
+            return
+        if btn is not None:
+            try:
+                btn.setEnabled(True)
+            except Exception:
+                pass
+        if line is None:
+            return
+        try:
+            if int(pct) < 0:
+                line.set_busy(True)
+            else:
+                line.set_progress(int(pct), color or "")
+        except Exception:
+            pass
+
+    def _arm_engine(self, key: str, page, link_text: str, auto_start: bool):
+        if page is None:
+            return
+        if key in ("douyin", "bilibili", "youtube"):
+            self._attach_visible_mirror(page, key)
+        self._use_engine(key)
+        text = (link_text or "").strip()
+        if text and hasattr(page, "url_edit"):
+            page.url_edit.setText(text)
+        vis = getattr(self, "page_other", None)
+        if vis is not None and page is not vis and text and hasattr(vis, "url_edit"):
+            try:
+                vis.url_edit.setText(text)
+            except Exception:
+                pass
+        if auto_start and text and hasattr(page, "_start_flow"):
+            QTimer.singleShot(0, lambda p=page: p._start_flow(False))
 
     def _on_other_nav_progress(self, active: bool, pct: int, color: str):
         plat = (getattr(self.page_other, "_current_platform", None) or "other").strip()
@@ -638,7 +884,7 @@ class PageVideo(QWidget):
     def _on_child_nav_progress(self, source: str, active: bool, pct: int, color: str):
         """汇总抖音/B站/YouTube（图集信号仅用于批量完成续跑，不更新视频侧栏进度线）。"""
         # 图集信号：只走批量完成逻辑，不碰视频侧栏进度线（图集有自己的侧栏线）
-        if source in ("ehentai", "pixiv", "hitomi", "qishui"):
+        if source in ("ehentai", "pixiv", "hitomi", "nhentai", "qishui"):
             if (
                 active
                 and self._batch_mode
@@ -650,12 +896,7 @@ class PageVideo(QWidget):
                 if source == "qishui":
                     p = self._qishui_page()
                 else:
-                    eh, pixiv, hitomi, _pg = self._get_gallery_pages()
-                    p = {
-                        "ehentai": eh,
-                        "pixiv": pixiv,
-                        "hitomi": hitomi,
-                    }.get(source)
+                    p = self._gallery_subs().get(source)
                 ok = bool(p is not None and getattr(p, "_last_download_ok", False))
                 note = ""
                 if p is not None:
@@ -670,6 +911,9 @@ class PageVideo(QWidget):
             return
 
         # 视频源：更新视频侧栏进度线 + 批量完成
+        self._mirror_engine_line(
+            source, bool(active), int(pct if pct is not None else 0), color or ""
+        )
         self._nav_sources[source] = (bool(active), int(pct if pct is not None else 0), color or "")
         if active:
             if (
@@ -733,8 +977,11 @@ class PageVideo(QWidget):
         """页签右侧内边距叠数字角标（不占按钮位）。超过两位时该页签加数字宽。"""
         from ui_main import TabPreDlBadgeHost
 
+        tabs = getattr(self, "tabs", None)
+        if tabs is None:
+            return None
         return TabPreDlBadgeHost(
-            self.tabs, getattr(self, "_pre_dl_tab_specs", ()), parent=self
+            tabs, getattr(self, "_pre_dl_tab_specs", ()), parent=self
         )
 
     def set_pre_dl_counts(self, counts: dict):
@@ -819,80 +1066,14 @@ class PageVideo(QWidget):
             host.set_counts(getattr(self, "_pre_dl_counts", {}))
 
     def _refresh_platform_tabs(self):
-        """按选中态刷新：图标明暗、文字色、pane 左上圆角（firstSelected）。"""
-        dark = bool(theme.is_dark)
-        idx = self.tabs.currentIndex()
-        self.tabs.setTabIcon(0, _paint_douyin_icon(22, selected=(idx == 0), dark=dark))
-        self.tabs.setTabIcon(1, _paint_bilibili_icon(22, selected=(idx == 1), dark=dark))
-        self.tabs.setTabIcon(2, _paint_youtube_icon(22, selected=(idx == 2), dark=dark))
-        self.tabs.setTabIcon(3, _paint_jimeng_icon(22, selected=(idx == 3), dark=dark))
-
-        # firstSelected → VIDEO_TAB_QSS 控制 pane 左上是否圆角
-        # 选中第一张：左上直角（页卡左边承接）；否则顶边线左端圆角
-        first = "true" if idx == 0 else "false"
-        self.tabs.setProperty("firstSelected", first)
-        st = self.tabs.style()
-        if st is not None:
-            st.unpolish(self.tabs)
-            st.polish(self.tabs)
-        self.tabs.update()
-
-        # 文字色再补一层，亮/暗都拉大对比
-        bar = self.tabs.tabBar()
-        if bar is not None:
-            from PyQt5.QtGui import QColor as _QC
-            sel, idle = _QC(tk("text_strong")), _QC(tk("text_faint"))
-            idle.setAlpha(150 if dark else 160)
-            for i in range(self.tabs.count()):
-                bar.setTabTextColor(i, sel if i == idx else idle)
-            try:
-                bar.setDrawBase(False)
-            except Exception:
-                pass
-        host = getattr(self, "_pre_dl_badge_host", None)
-        if host is not None:
-            host.reposition()
-        if bar is not None:
-            place = getattr(bar, "_place_left_buttons", None)
-            if callable(place):
-                place()
+        """内层页签已去掉，这里不再画图标。"""
+        return
 
     def _install_other_record_skip_slot(self):
-        """其它视频页签左侧放正方形「防」，和页底防重开关是同一个状态。"""
-        from ui_main import SidePreDlSlot
-        from pages.page_other_video import _RECORD_SKIP_TIP, _RECORD_SKIP_YELLOW
+        """页签没了。整页 check_records 留在隐藏的记录条上，不带动信息区六条。"""
+        return
 
-        page = getattr(self, "page_other", None)
-        bar = self.tabs.tabBar() if self.tabs is not None else None
-        if page is None or bar is None:
-            return
-        index = self.tabs.indexOf(page)
-        if index < 0:
-            return
-        try:
-            sw = SidePreDlSlot(parent=bar, glyph="防", on_color=_RECORD_SKIP_YELLOW)
-            on = True
-            if hasattr(page, "_record_skip_enabled"):
-                on = bool(page._record_skip_enabled())
-            sw.setChecked(on)
-            sw.setToolTip(_RECORD_SKIP_TIP)
-            sw.clicked.connect(lambda _=False, src=sw: page._on_record_skip_toggled(src))
-            page.sw_record_skip = sw
-            bar.setTabButton(index, QTabBar.LeftSide, sw)
-            sw.bind_owner_tab(bar, index)
-        except Exception:
-            log.exception("安装其它视频页签防重开关失败")
-            page.sw_record_skip = None
-            return
-        refresh = getattr(bar, "_refresh_tab_layout", None)
-        if callable(refresh):
-            QTimer.singleShot(0, refresh)
-        else:
-            place = getattr(bar, "_place_left_buttons", None)
-            if callable(place):
-                QTimer.singleShot(0, place)
-
-    # ── 跨平台交接：粘错平台链接时自动切 Tab 并续跑 ──
+    # ── 跨平台交接：链接交给对应流程，界面仍停在这一页 ──
 
     # ── 自动下载（记录列表 · 跨平台混链共用）──
 
@@ -1040,8 +1221,7 @@ class PageVideo(QWidget):
             getattr(self, "page_other", None),
             self._qishui_page(),
         ]
-        eh, pixiv, hitomi, _pg = self._get_gallery_pages()
-        pages.extend([eh, pixiv, hitomi])
+        pages.extend(self._gallery_subs().values())
         for p in pages:
             if p is None:
                 continue
@@ -1123,6 +1303,8 @@ class PageVideo(QWidget):
             return "pixiv"
         if "hitomi.la" in low:
             return "hitomi"
+        if "nhentai.net" in low:
+            return "nhentai"
         return ""
 
     def _qishui_page(self):
@@ -1160,11 +1342,10 @@ class PageVideo(QWidget):
             return self._qishui_page()
         if platform in _BATCH_OTHER_KEYS or platform == "other":
             return getattr(self, "page_other", None)
-        if platform in ("ehentai", "pixiv", "hitomi"):
+        if platform in ("ehentai", "pixiv", "hitomi", "nhentai"):
             if create:
                 self._ensure_host_page("gallery")
-            eh, pixiv, hitomi, _pg = self._get_gallery_pages()
-            return {"ehentai": eh, "pixiv": pixiv, "hitomi": hitomi}.get(platform)
+            return self._gallery_subs().get(platform)
         return None
 
     def _stamp_batch_gen(self, page) -> None:
@@ -1244,19 +1425,11 @@ class PageVideo(QWidget):
                 )
             except Exception:
                 log.exception("接入汽水批处理进度失败")
-        win = self.window()
-        page = getattr(win, "page_audio", None)
-        btn = getattr(win, "btn_audio", None)
-        if page is not None and btn is not None and hasattr(win, "stack"):
-            try:
-                idx = win.stack.indexOf(page)
-                if idx >= 0:
-                    if hasattr(win, "_auto_switch"):
-                        win._auto_switch(idx, btn)
-                    else:
-                        win._switch(idx, btn)
-            except Exception:
-                log.exception("批处理切换到音频下载失败")
+        try:
+            from pages.page_download import open_download_section
+            open_download_section(self, "audio", auto=True)
+        except Exception:
+            log.exception("批处理切换到音频下载失败")
         try:
             sub.url_edit.setText(url)
         except Exception:
@@ -1264,7 +1437,10 @@ class PageVideo(QWidget):
         QTimer.singleShot(100, lambda s=sub: s._start_flow(False))
 
     def _get_gallery_pages(self):
-        """延迟获取图集子页引用（通过主窗口）。返回 (eh, pixiv, hitomi, page_gallery)。"""
+        """延迟获取图集子页引用（通过主窗口）。返回 (eh, pixiv, hitomi, page_gallery)。
+
+        nhentai 不放进这个四元组，避免旧的拆包位次变化。用 _gallery_subs。
+        """
         w = self
         while w:
             pg = getattr(w, "page_gallery", None)
@@ -1277,6 +1453,11 @@ class PageVideo(QWidget):
                 )
             w = w.parent()
         return None, None, None, None
+
+    def _gallery_subs(self):
+        eh, pixiv, hitomi, pg = self._get_gallery_pages()
+        nh = getattr(pg, "page_nhentai", None) if pg is not None else None
+        return {"ehentai": eh, "pixiv": pixiv, "hitomi": hitomi, "nhentai": nh}
 
     def _batch_next(self):
         if getattr(self, "_batch_stop_requested", False):
@@ -1353,13 +1534,10 @@ class PageVideo(QWidget):
             self.handoff_to_bilibili(url, auto_start=True)
         elif platform == "youtube":
             self.handoff_to_youtube(url, auto_start=True)
-        elif platform in ("ehentai", "pixiv", "hitomi"):
-            eh, pixiv, hitomi, pg = self._get_gallery_pages()
-            sub = {
-                "ehentai": eh,
-                "pixiv": pixiv,
-                "hitomi": hitomi,
-            }.get(platform)
+        elif platform in ("ehentai", "pixiv", "hitomi", "nhentai"):
+            subs = self._gallery_subs()
+            sub = subs.get(platform)
+            pg = self._get_gallery_pages()[3]
             if sub is None or pg is None:
                 self._batch_err += 1
                 self._batch_err_urls.append(url)
@@ -1372,38 +1550,23 @@ class PageVideo(QWidget):
             if not getattr(self, "_gallery_batch_wired", False):
                 self._gallery_batch_wired = True
                 try:
-                    if eh is not None:
-                        eh.nav_progress.connect(
-                            lambda a, p, c: self._on_child_nav_progress("ehentai", a, p, c)
-                        )
-                    if pixiv is not None:
-                        pixiv.nav_progress.connect(
-                            lambda a, p, c: self._on_child_nav_progress("pixiv", a, p, c)
-                        )
-                    if hitomi is not None:
-                        hitomi.nav_progress.connect(
-                            lambda a, p, c: self._on_child_nav_progress("hitomi", a, p, c)
+                    for key, page in subs.items():
+                        if page is None:
+                            continue
+                        page.nav_progress.connect(
+                            lambda a, p, c, _k=key: self._on_child_nav_progress(_k, a, p, c)
                         )
                 except Exception:
                     pass
-            # 切换到图集页 + 对应子页
-            mw = None
-            w = self
-            while w:
-                if hasattr(w, "btn_gallery"):
-                    mw = w
-                w = w.parent()
-            if mw and hasattr(mw, "stack") and hasattr(mw, "btn_gallery"):
-                try:
-                    idx = mw.stack.indexOf(pg)
-                    if idx >= 0:
-                        if hasattr(mw, "_auto_switch"):
-                            mw._auto_switch(idx, mw.btn_gallery)
-                        else:
-                            mw._switch(idx, mw.btn_gallery)
-                except Exception:
-                    pass
-            pg.tabs.setCurrentWidget(sub)
+            # 切到下载助手的图集分页 + 对应子页
+            try:
+                from pages.page_download import open_download_section
+                open_download_section(self, "gallery", auto=True)
+            except Exception:
+                log.exception("批处理切换到图集下载失败")
+            tabs = getattr(pg, "tabs", None)
+            if tabs is not None:
+                tabs.setCurrentWidget(sub)
             sub.url_edit.setText(url)
             # 用默认参数钉住 sub，避免后续混链时闭包指到别的子页
             QTimer.singleShot(100, lambda s=sub: s._start_flow(False))
@@ -1421,13 +1584,8 @@ class PageVideo(QWidget):
             page = getattr(self, "page_bilibili", None)
         elif platform == "youtube":
             page = getattr(self, "page_youtube", None)
-        elif platform in ("ehentai", "pixiv", "hitomi"):
-            eh, pixiv, hitomi, _pg = self._get_gallery_pages()
-            page = {
-                "ehentai": eh,
-                "pixiv": pixiv,
-                "hitomi": hitomi,
-            }.get(platform)
+        elif platform in ("ehentai", "pixiv", "hitomi", "nhentai"):
+            page = self._gallery_subs().get(platform)
         if page is not None:
             try:
                 page._last_download_ok = False
@@ -1743,23 +1901,12 @@ class PageVideo(QWidget):
         """状态总结写到指定平台子页提示行；无平台时退回当前视频子页。"""
         page = None
         plat = (platform or "").strip().lower()
-        if plat == "douyin":
-            page = getattr(self, "page_douyin", None)
-        elif plat == "bilibili":
-            page = getattr(self, "page_bilibili", None)
-        elif plat == "youtube":
-            page = getattr(self, "page_youtube", None)
+        if plat in ("douyin", "bilibili", "youtube", "other") or plat in _BATCH_OTHER_KEYS:
+            page = getattr(self, "page_other", None)
         elif plat == "qishui":
             page = self._qishui_page()
-        elif plat in _BATCH_OTHER_KEYS or plat == "other":
-            page = getattr(self, "page_other", None)
-        elif plat in ("ehentai", "pixiv", "hitomi"):
-            eh, pixiv, hitomi, _pg = self._get_gallery_pages()
-            page = {
-                "ehentai": eh,
-                "pixiv": pixiv,
-                "hitomi": hitomi,
-            }.get(plat)
+        elif plat in ("ehentai", "pixiv", "hitomi", "nhentai"):
+            page = self._gallery_subs().get(plat)
         if page is None:
             page = self._visible_platform_page()
         if page is None:
@@ -1813,37 +1960,22 @@ class PageVideo(QWidget):
                     pass
 
     def handoff_to_youtube(self, link_text: str, auto_start: bool = True):
-        """把链接交给 YouTube 页。"""
+        """把链接交给 YouTube 流程。页面藏着，日志写在当前这一页。"""
         page = self.platform_page("youtube", create=True)
-        self.tabs.setCurrentWidget(self._lazy_video_tabs["youtube"])
-        text = (link_text or "").strip()
-        if text:
-            page.url_edit.setText(text)
-        if auto_start and text:
-            QTimer.singleShot(0, lambda: page._start_flow(False))
+        self._arm_engine("youtube", page, link_text, auto_start)
 
     def handoff_to_douyin(self, link_text: str, auto_start: bool = True):
-        """把链接交给抖音页。"""
-        self.tabs.setCurrentWidget(self.page_douyin)
-        text = (link_text or "").strip()
-        if text:
-            self.page_douyin.url_edit.setText(text)
-        if auto_start and text:
-            QTimer.singleShot(0, lambda: self.page_douyin._start_flow(False))
+        """把链接交给抖音流程。页面藏着，日志写在当前这一页。"""
+        self._arm_engine("douyin", self.page_douyin, link_text, auto_start)
 
     def handoff_to_bilibili(self, link_text: str, auto_start: bool = True):
-        """把链接交给 B站 页。"""
+        """把链接交给 B站 流程。页面藏着，日志写在当前这一页。"""
         page = self.platform_page("bilibili", create=True)
-        self.tabs.setCurrentWidget(self._lazy_video_tabs["bilibili"])
-        text = (link_text or "").strip()
-        if text:
-            page.url_edit.setText(text)
-        if auto_start and text:
-            QTimer.singleShot(0, lambda: page._start_flow(False))
+        self._arm_engine("bilibili", page, link_text, auto_start)
 
     def handoff_to_other(self, link_text: str, auto_start: bool = True):
-        """把链接交给「其它视频」页（即梦 / LibTV / XVideos / Pornhub / MissAV / x.com）。"""
-        self.tabs.setCurrentWidget(self.page_other)
+        """把链接交给这一页上的即梦 / LibTV / XVideos / Pornhub / MissAV / x.com。"""
+        self._use_engine("other")
         text = (link_text or "").strip()
         if text:
             self.page_other.url_edit.setText(text)
@@ -1876,7 +2008,6 @@ class PageVideo(QWidget):
         if self.page_youtube is not None:
             _apply_tab_page_bg(self.page_youtube, "TabYoutube")
         _apply_tab_page_bg(self.page_other, "TabOtherVideo")
-        self._refresh_platform_tabs()
         host = getattr(self, "_pre_dl_badge_host", None)
         if host is not None:
             host.refresh_theme()

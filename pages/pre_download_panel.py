@@ -1,6 +1,6 @@
 # pages/pre_download_panel.py
-# 「预下载记录」：弹窗浏览/删除/清空队列（系统总览「预处理文件」或按平台打开）。
-# 「预处理文件」：系统总览开关旁按钮，按分类查看和编辑队列（样式对齐速存「记录文件」）。
+# 「预下载记录」：单平台队列（目前没有按钮打开）。
+# 「预处理文件」：系统总览开关旁按钮。弹窗本体在 pages/record_list_dialog.py。
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Callable, Dict, List, Optional
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPushButton, QSizePolicy, QDialog, QDialogButtonBox, QTextEdit, QMessageBox,
+    QPushButton, QSizePolicy, QDialog, QDialogButtonBox,
 )
 
 from styles.style_all import (
@@ -23,42 +23,11 @@ from styles.style_all import (
     message_box_info, message_box_warn,
 )
 
-# 与图集/视频页「预下载」按钮同款橙（BTN_DOWNLOAD_QSS），紧凑版给转出键用
-_EXPORT_BTN_QSS = """
-QPushButton {
-    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                    stop:0 #f5ac4d, stop:1 #ea9530);
-    border: 1px solid #d97f1e;
-    color: #241300;
-    font-weight: 700;
-    font-size: 12px;
-    border-radius: 6px;
-    padding: 0 10px;
-}
-QPushButton:hover {
-    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                    stop:0 #f8bb66, stop:1 #f0a542);
-    border-color: #e08b28;
-    color: #241300;
-}
-QPushButton:pressed {
-    background: #d98a28;
-    border-color: #c67a1e;
-    color: #241300;
-}
-QPushButton:disabled {
-    background: rgba(100,116,139,0.25);
-    color: #94a3b8;
-    border: 1px solid rgba(100,116,139,0.45);
-    font-weight: 600;
-}
-"""
 from utils.pre_download import (
     FAILED_PLAT, PLAT_LABEL, PLAT_WHITELIST_KEY, SECTION_KEYS, normalize_line,
     reclassify_failed,
 )
 from utils.flow_layout import FlowLayout
-from utils.records_dialog_ui import RecordsTotalBar
 from utils.logger import get_logger
 
 log = get_logger(__name__)
@@ -308,6 +277,7 @@ _EXPORT_CARD_NAME = {
     "ehentai": "e-hentai.org",
     "pixiv": "pixiv",
     "hitomi": "hitomi.la",
+    "nhentai": "nhentai.net",
 }
 
 
@@ -358,53 +328,10 @@ def open_pre_process_file_dialog(
     *,
     on_changed: Optional[Callable] = None,
     detect_platform: Optional[Callable[[str], str]] = None,
+    title: str = "",
 ) -> None:
     """打开「预处理文件」弹窗：编辑队列；可「转出」某平台到 F6 记录卡。"""
-    dlg = QDialog(parent)
-    dlg.setWindowTitle("预处理文件")
-    try:
-        dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-    except Exception:
-        pass
-    dlg.resize(680, 460)
-    dlg.setMinimumSize(520, 320)
-    try:
-        if parent is not None and parent.styleSheet():
-            dlg.setStyleSheet(parent.styleSheet())
-    except Exception:
-        pass
-
-    lay = QVBoxLayout(dlg)
-    lay.setContentsMargins(12, 12, 12, 12)
-    lay.setSpacing(10)
-
-    tip = QLabel(
-        "按「# 平台名」分段，每行一条。「转出」写入速存记录卡并清空该段。"
-    )
-    tip.setWordWrap(True)
-    tip.setStyleSheet(
-        f"QLabel{{color:{tk('text_mut')};font-size:12px;"
-        f"background:transparent;border:none;}}"
-    )
-    lay.addWidget(tip)
-
-    preview = QTextEdit()
-    preview.setObjectName("PreProcessFileEdit")
-    preview.setAcceptRichText(False)
-    preview.setStyleSheet(
-        f"QTextEdit{{background:{tk('input_bg')};color:{tk('text')};"
-        f"border:1px solid {tk('border')};border-radius:6px;font-size:13px;}}"
-    )
-    known_sources = {}
-    try:
-        store = get_store()
-        initial = {k: store.list_platform(k) for k in SECTION_KEYS} if store else {}
-        known_sources = {line: k for k in _OTHER_PLATFORMS for line in initial.get(k, [])}
-        preview.setPlainText(_format_sections(initial))
-    except Exception:
-        log.exception("加载预处理文件文本失败")
-        preview.setPlainText("（无法读取预处理文件）")
-    lay.addWidget(preview, 1)
+    from pages.record_list_dialog import HEADER, RECORD, RecordListDialog
 
     try:
         from utils.app_paths import records_file as _records_file
@@ -416,8 +343,41 @@ def open_pre_process_file_dialog(
                 "..", "userdata", "pre_download.txt",
             )
         )
-    lbl_total = RecordsTotalBar(_rec_file, dlg)
-    lay.addWidget(lbl_total)
+
+    def _classify_pre(line: str) -> str:
+        head = (line or "").strip()
+        if head.startswith("#"):
+            head = head[1:].strip()
+        elif head.startswith("【") and head.endswith("】"):
+            head = head[1:-1].strip()
+        labels = {v.lower() for v in _SECTION_LABELS.values()}
+        labels.update(k.lower() for k in list(SECTION_KEYS) + ["other"])
+        labels.add("其它视频")
+        if head.lower() in labels:
+            return HEADER
+        return RECORD
+
+    dlg = RecordListDialog(
+        parent,
+        (title or "").strip() or "预处理文件",
+        _rec_file,
+        default_size=(720, 760),
+        minimum_size=(560, 420),
+        size_key="preprocess",
+        classify=_classify_pre,
+        hint="按「# 平台名」分段，每行一条。「转出」写入速存记录卡并清空该段。",
+    )
+    preview = dlg
+    lbl_total = dlg
+    known_sources = {}
+    try:
+        store = get_store()
+        initial = {k: store.list_platform(k) for k in SECTION_KEYS} if store else {}
+        known_sources = {line: k for k in _OTHER_PLATFORMS for line in initial.get(k, [])}
+        preview.setPlainText(_format_sections(initial))
+    except Exception:
+        log.exception("加载预处理文件文本失败")
+        preview.setPlainText("（无法读取预处理文件）")
 
     def _editor_count() -> int:
         try:
@@ -433,48 +393,11 @@ def open_pre_process_file_dialog(
     _set_total_text()
 
     def _make_btn(text, bg=None, fg=None, bd=None, hover_bg=None, *, compact=False):
-        b = QPushButton(text)
-        b.setFixedHeight(30 if compact else 34)
-        b.setCursor(Qt.PointingHandCursor)
-        fs = "12px" if compact else "13px"
-        br = "6px" if compact else "6px"
-        pad = "padding:0 10px;" if compact else ""
         if compact:
-            # 可点 = 图集「预下载」同款橙；不可点走 :disabled 灰
-            from PyQt5.QtGui import QColor, QPalette
-            b.setStyleSheet(_EXPORT_BTN_QSS)
-            pal = b.palette()
-            ink = QColor("#241300")
-            mut = QColor("#94a3b8")
-            pal.setColor(QPalette.ButtonText, ink)
-            pal.setColor(QPalette.WindowText, ink)
-            pal.setColor(QPalette.Text, ink)
-            pal.setColor(QPalette.Disabled, QPalette.ButtonText, mut)
-            pal.setColor(QPalette.Disabled, QPalette.WindowText, mut)
-            pal.setColor(QPalette.Disabled, QPalette.Text, mut)
-            b.setPalette(pal)
-            return b
+            return dlg.make_button(text, "export", compact=True)
         if bg:
-            qss = (
-                f"QPushButton{{background:{bg};color:{fg or '#ffffff'};"
-                f"border:1px solid {bd or bg};border-radius:{br};font-size:{fs};{pad}}}"
-            )
-            if hover_bg:
-                qss += f"QPushButton:hover{{background:{hover_bg};}}"
-        else:
-            qss = (
-                f"QPushButton{{background:{tk('input_bg')};color:{tk('text')};"
-                f"border:1px solid {tk('border')};border-radius:{br};font-size:{fs};{pad}}}"
-            )
-            if hover_bg:
-                qss += f"QPushButton:hover{{background:{hover_bg};}}"
-        qss += (
-            "QPushButton:disabled{"
-            "background:rgba(100,116,139,0.25);color:#94a3b8;"
-            "border:1px solid rgba(100,116,139,0.45);}"
-        )
-        b.setStyleSheet(qss)
-        return b
+            return dlg.make_button(text, "primary")
+        return dlg.make_button(text, "plain")
 
     def _apply_queues_to_store(queues: Dict[str, List[str]]) -> bool:
         store = get_store() if callable(get_store) else None
@@ -596,7 +519,7 @@ def open_pre_process_file_dialog(
             log.exception("转出记录卡失败 plat=%s", plat)
             message_box_warn(dlg, "转出失败", str(e))
 
-    _EXPORT_SHORT = {"qishui": "汽水", "ehentai": "EH", "hitomi": "hitomi"}
+    _EXPORT_SHORT = {"qishui": "汽水", "ehentai": "EH", "hitomi": "hitomi", "nhentai": "nhentai"}
     export_host = QWidget()
     export_host.setMinimumWidth(0)
     export_host.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
@@ -609,7 +532,7 @@ def open_pre_process_file_dialog(
         b.clicked.connect(lambda checked=False, p=plat: _export_to_record_card(p))
         export_btns[plat] = b
         export_flow.addWidget(b)
-    lay.addWidget(export_host)
+    dlg.set_extra(export_host)
     preview.textChanged.connect(_refresh_export_btn_states)
     _refresh_export_btn_states()
 
@@ -698,24 +621,16 @@ def open_pre_process_file_dialog(
             btn_reprocess.setToolTip("「无法处理」列表为空")
 
 
-    # ── 底栏：保存并关闭 + 关闭 ───────────────────────────────
-    btn_row = QHBoxLayout()
-    btn_row.setSpacing(8)
-    btn_row.addStretch(1)
-    try:
-        acc = tk("accent")
-    except Exception:
-        acc = "#2563eb"
+    # 下栏：左边重新处理，右边保存并关闭 / 关闭。转出在这一栏上面。
     btn_reprocess = _make_btn("重新处理")
     btn_reprocess.clicked.connect(_do_reprocess)
-    btn_row.addWidget(btn_reprocess)
-    btn_ok = _make_btn("保存并关闭", bg=acc, fg="#ffffff", bd=acc, hover_bg=acc)
+    dlg.add_left(btn_reprocess)
+    btn_ok = _make_btn("保存并关闭", bg="#14532d")
     btn_ok.clicked.connect(_do_save_and_close)
-    btn_row.addWidget(btn_ok)
+    dlg.add_right(btn_ok)
     btn_close = _make_btn("关闭")
     btn_close.clicked.connect(dlg.reject)
-    btn_row.addWidget(btn_close)
-    lay.addLayout(btn_row)
+    dlg.add_right(btn_close)
 
     preview.textChanged.connect(_refresh_reprocess_btn_state)
     _refresh_reprocess_btn_state()

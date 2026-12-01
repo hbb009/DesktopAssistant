@@ -1,4 +1,4 @@
-# Desktop Assistant v9.19 - model-related dependencies
+# Desktop Assistant v9.20 - model-related dependencies
 # (screenshot OCR / speech-to-text / voice cloning / image matting)
 # Python 3.10 / 3.11 only.
 # 1) pip install -r requirements.txt

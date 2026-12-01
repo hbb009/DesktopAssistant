@@ -1,7 +1,7 @@
 # pages/page_ollama_chat.py
-# 「本地对话」页面：配置、工作目录、Agent。
+# Ollama 页面：对话、Agent、配置、工作目录。
 #   · 服务地址 / 上次模型写入 userdata/user.txt（ollama_chat 段）
-#   · 普通「对话」页已去掉，聊天只走 Agent
+#   · 「对话」直接请求 Ollama，独立于 Agent 的任务流程。
 #   · 旧的联网 / 服从开关不再显示，已保存的值仍写回 user.txt
 
 from __future__ import annotations
@@ -356,6 +356,12 @@ def _pack_attachments(paths) -> tuple:
     return images, "\n\n".join(blocks).strip(), names, notes, used
 
 
+class _OllamaTabs(QTabWidget):
+    def hasHeightForWidth(self):
+        # 子页面按实际宽度折行，避免 Qt 用其建议高度限制主窗口缩放。
+        return False
+
+
 class _AttachTabs(QTabWidget):
     """对话右下角。拖到记录页或文件页都会收下本地文件。"""
 
@@ -598,7 +604,7 @@ class PageOllamaChat(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.tabs = QTabWidget()
+        self.tabs = _OllamaTabs()
         self.tabs.setObjectName("OllamaTabWidget")
         self.tabs.setDocumentMode(False)
         try:
@@ -620,6 +626,9 @@ class PageOllamaChat(QWidget):
         from Agent.agent_chat_panel import AgentChatPanel
         self.agent_panel = AgentChatPanel(self)
         self.tabs.insertTab(0, self.agent_panel, "Agent")
+        from pages.ollama_direct_chat import DirectChatPanel
+        self.direct_chat = DirectChatPanel(self)
+        self.tabs.insertTab(0, self.direct_chat, "对话")
         self.tabs.setCurrentWidget(self.agent_panel)
         self._sync_tab_chrome()
 
@@ -1173,6 +1182,7 @@ class PageOllamaChat(QWidget):
             inp.setFocus()
 
     def shutdown(self):
+        self.direct_chat.shutdown()
         if hasattr(self, 'agent_panel'):
             self.agent_panel.shutdown()
         try:

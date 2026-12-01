@@ -2277,72 +2277,57 @@ class PageBilibili(QWidget):
         # 剪贴板/输入框是抖音/YouTube：自动切到对应分页并继续
         if probe and self._looks_like_douyin(probe) and not _is_bili(probe):
             handoff = text or raw_clip
-            self._log(
-                "检测到抖音/TikTok 链接，已自动切换到「抖音」分页并开始解析…",
-                "ok",
-            )
+            self._log("检测到抖音链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_douyin"):
                 pv.handoff_to_douyin(handoff, auto_start=True)
             else:
-                self._log("请手动点上方 Tab「抖音」后再粘贴解析", "warn")
+                self._log("这一页暂时无法接着下载抖音", "warn")
             return
 
         # YouTube 链接：切到 YouTube 分页
         if probe and self._looks_like_youtube(probe) and not _is_bili(probe):
             handoff = text or raw_clip
-            self._log(
-                "检测到 YouTube 链接，已自动切换到「YouTube」分页并开始解析…",
-                "ok",
-            )
+            self._log("检测到 YouTube 链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_youtube"):
                 pv.handoff_to_youtube(handoff, auto_start=True)
             else:
-                self._log("请手动点上方 Tab「YouTube」后再粘贴解析", "warn")
+                self._log("这一页暂时无法接着下载 YouTube", "warn")
             return
 
 
         # XVideos / MissAV 链接 → 「其它视频」
         if probe and (_looks_like_xvideos(probe) or _looks_like_missav(probe) or _looks_like_xcom(probe)):
             handoff = text or raw_clip
-            self._log(
-                "检测到其它视频链接，已自动切换到「其它视频」分页并开始解析…",
-                "ok",
-            )
+            self._log("检测到这条链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_other"):
                 pv.handoff_to_other(handoff, auto_start=True)
             else:
-                self._log("请手动点上方 Tab「其它视频」后再粘贴解析", "warn")
+                self._log("这一页暂时无法接着下载", "warn")
             return
 
         # 即梦链接 → 切到即梦分页
         if probe and self._looks_like_jimeng(probe):
             handoff = text or raw_clip
-            self._log(
-                "检测到即梦链接，已自动切换到「即梦」分页并开始解析…",
-                "ok",
-            )
+            self._log("检测到即梦链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_jimeng"):
                 pv.handoff_to_jimeng(handoff, auto_start=True)
             else:
-                self._log("请手动点上方 Tab「即梦」后再粘贴解析", "warn")
+                self._log("这一页暂时无法接着下载即梦", "warn")
             return
 
         # LibTV 链接 → 切到 LibTV 分页
         if probe and self._looks_like_liblib(probe):
             handoff = text or raw_clip
-            self._log(
-                "检测到 LibTV 链接，已自动切换到「LibTV」分页并开始解析…",
-                "ok",
-            )
+            self._log("检测到 LibTV 链接，开始下载…", "ok")
             pv = self._find_page_video()
             if pv is not None and hasattr(pv, "handoff_to_liblib"):
                 pv.handoff_to_liblib(handoff, auto_start=True)
             else:
-                self._log("请手动点上方 Tab「LibTV」后再粘贴解析", "warn")
+                self._log("这一页暂时无法接着下载 LibTV", "warn")
             return
 
 

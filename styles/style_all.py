@@ -368,7 +368,7 @@ def fmt(template: str) -> str:
 def sp(px) -> int:
     """设计像素 → int。
 
-    整站缩放改由启动时 QT_SCALE_FACTOR 完成（见 mainv919），此处固定按 1×
+    整站缩放改由启动时 QT_SCALE_FACTOR 完成（见 mainv920），此处固定按 1×
     返回，避免与全局缩放叠乘。保留 sp() 仅为兼容旧调用。
     """
     try:
@@ -1137,7 +1137,7 @@ def apply_transparent_surface(widget, object_name: str = None):
 
     用法::
 
-        apply_transparent_surface(self, "PageDirLink")
+        apply_transparent_surface(self, "DirLinkPanel")
         apply_transparent_surface(left_wrap, "TzLeftWrap")
         apply_transparent_surface(scroll, "MyScroll")  # QScrollArea 也可
     """
@@ -1225,7 +1225,7 @@ def apply_live_button(btn: QPushButton) -> QPushButton:
 # 2. 全局卡片工具箱（原 styles/style_common.py）
 # ═══════════════════════════════════════════════════════════════════════════
 # 【不要删除本段】虽然 TEXT_STYLE 等常量是空字符串，但它们被多个页面 import：
-#   pages/page_fast_save.py / page_dir_link.py / page_screenshot.py 等
+#   pages/page_fast_save.py / dir_link_panel.py / page_screenshot.py 等
 #
 # 空字符串是有意义的：setStyleSheet("") 会清掉控件级样式，
 # 让 assets/app.qss（或 app_light.qss）的全局规则接管 —— 这正是主题化想要的。

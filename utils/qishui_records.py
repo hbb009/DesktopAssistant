@@ -350,8 +350,6 @@ def summary(entries=None) -> tuple:
 def hint_text(entries=None, added_names=None, skip_on: bool = True) -> str:
     n, counts, suspects = summary(entries)
     head = f"已有 {n}条"
-    if not skip_on:
-        head += " · 防重关"
     bits = []
     for kind in KIND_ORDER:
         c = counts.get(kind) or 0

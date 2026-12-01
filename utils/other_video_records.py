@@ -349,18 +349,26 @@ def _section_header(kind: str, qual: str) -> str:
     return "[%s · %s]" % (kind, qual)
 
 
-def format_entries(entries) -> str:
-    """按预下载的五个平台段写。每段里再按类型 · 画质分组。
+def format_entries(entries, platforms=None) -> str:
+    """按平台段写。每段里再按类型 · 画质分组。
 
-    正式记录始终带上五个 # 标题。另存名放在 ----- 下面，只写有内容的段。
+    不传 platforms 时带上六个 # 标题，供整份写回。
+    传入一个平台时只写这一段，给对应的记录弹窗看。
+    另存名放在 ----- 下面，只写有内容的段。
     """
+    if platforms:
+        plats = tuple(p for p in platforms if p in PLAT_ORDER)
+    else:
+        plats = PLAT_ORDER
+    if not plats:
+        plats = PLAT_ORDER
     normal = [
         e for e in (entries or [])
-        if e and not e.get("suspect") and (e.get("platform") in PLAT_ORDER)
+        if e and not e.get("suspect") and (e.get("platform") in plats)
     ]
     suspects = [
         e for e in (entries or [])
-        if e and e.get("suspect") and (e.get("platform") in PLAT_ORDER)
+        if e and e.get("suspect") and (e.get("platform") in plats)
     ]
 
     def _blocks(rows, plats) -> list:
@@ -388,9 +396,9 @@ def format_entries(entries) -> str:
                     lines.append(name)
         return lines
 
-    parts = _blocks(normal, PLAT_ORDER)
+    parts = _blocks(normal, plats)
     if suspects:
-        used = [p for p in PLAT_ORDER if any(e.get("platform") == p for e in suspects)]
+        used = [p for p in plats if any(e.get("platform") == p for e in suspects)]
         if parts:
             parts.append("-----")
         parts.extend(_blocks(suspects, used))
@@ -494,8 +502,6 @@ def summary(entries=None) -> tuple:
 def hint_text(entries=None, added_names=None, skip_on: bool = True) -> str:
     n, counts, suspects = summary(entries)
     head = f"已有 {n}条"
-    if not skip_on:
-        head += " · 防重关"
     bits = []
     for plat in PLAT_ORDER:
         c = counts.get(plat) or 0

@@ -630,6 +630,7 @@ _BATCH_PLATFORM_LABELS = {
     "ehentai": "e-hentai.org",
     "pixiv": "pixiv",
     "hitomi": "hitomi.la",
+    "nhentai": "nhentai.net",
     # 展示名自身也可直接传入
     "抖音": "抖音",
     "汽水音乐": "汽水音乐",
@@ -645,6 +646,7 @@ _BATCH_PLATFORM_LABELS = {
     "exhentai.org": "e-hentai.org",
     "pixiv.net": "pixiv",
     "hitomi.la": "hitomi.la",
+    "nhentai.net": "nhentai.net",
     "ehentai": "e-hentai.org",
     "e-hentai.org": "e-hentai.org",
     "序列补全": "序列补全",
