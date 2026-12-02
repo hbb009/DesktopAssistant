@@ -138,13 +138,14 @@ except Exception:
 # 语音克隆等子进程只吃 CPU/显存，主进程的“程序突然消失”大多是 Qt
 # 卸载或线程竞争触发的原生崩溃，没有 Python traceback。这里注册 faulthandler，
 # 一旦发生 access violation，把当时所有线程的 Python 栈落到 data/ 里。
-# 启动时只保留 2 小时内，以及最近 2 次开启留下的 crash 日志，其余清掉。
+# 启动时先把上次留下的非空 crash 日志归档进 log/faulthandler_history.log（追加，持久），
+# 单个 crash 日志只保留 7 天内且最多 20 个。
 _crash_purged = 0
 try:
     import faulthandler
     from datetime import datetime as _dt
     from utils.app_paths import log_dir as _data_dir
-    from utils.logger import purge_old_crash_logs
+    from utils.logger import purge_old_crash_logs, archive_crash_logs
     _crash_dir = _data_dir()
     os.makedirs(_crash_dir, exist_ok=True)
     _crash_log = open(
@@ -152,6 +153,7 @@ try:
         "w", encoding="utf-8",
     )
     faulthandler.enable(file=_crash_log, all_threads=True)
+    archive_crash_logs(_crash_dir, keep_path=_crash_log.name)  # 先归档到 faulthandler_history.log
     _crash_purged = purge_old_crash_logs(_crash_dir, keep_path=_crash_log.name)
 except Exception:
     pass
@@ -222,6 +224,13 @@ qInstallMessageHandler(_qt_quiet_font_warnings)
 from utils.logger import get_logger
 
 log = get_logger("main")
+
+# 未捕获异常写进 app.log；同时避免 PyQt5 槽异常触发 qFatal 终止进程
+try:
+    from utils.logger import install_exception_hooks
+    install_exception_hooks()
+except Exception:
+    pass
 
 # 换机器或换 Python 后，注册表里看图 / 文件阅读器的命令可能仍指向旧
 # pythonw。启动时自动改挂到本机可用的 Python；只重写已存在的 ProgID，
@@ -338,6 +347,49 @@ def _patch_windows_fonts(app):
     app.setFont(f)
 
 
+def _final_teardown(app, win, code):
+    """事件循环结束后的收尾，最后用 os._exit 直接结束进程。
+
+    窗口已关、各页 shutdown 已在 closeEvent 里做过。这里再兜底停掉仍在跑的后台线程
+    （全局键盘监听、速存图片浏览器监控、传输站），然后跳过 Python 解释器收尾——
+    收尾阶段 sip/Qt 对象与仍在运行的线程竞争，曾在退出时触发 sip 访问违规。
+    """
+    steps = (
+        ("速存图片浏览器监控", lambda: win.page_fast._browser_image_save.configure(False)),
+        ("传输站", lambda: __import__("utils.yun_host", fromlist=["shutdown"]).shutdown()),
+        ("键盘监听", lambda: __import__("keyboard").unhook_all()),
+        ("事件队列", lambda: app.processEvents()),
+    )
+    for name, fn in steps:
+        try:
+            fn()
+        except Exception:
+            pass
+    try:
+        faulthandler.disable()
+    except Exception:
+        pass
+    try:
+        _crash_log.close()
+    except Exception:
+        pass
+    _drop_empty_crash_file()
+    if getattr(sys, "frozen", False):
+        sys.exit(code)  # PyInstaller onefile 需要正常收尾以清理临时目录
+    try:
+        import atexit
+        atexit._run_exitfuncs()  # 含 logging.shutdown 与 OCR 守护进程清理
+    except Exception:
+        pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None:
+                stream.flush()
+        except Exception:
+            pass
+    os._exit(int(code) if isinstance(code, int) else 0)
+
+
 if __name__ == "__main__":
     log.info(
         "启动桌面助手 v9.20 admin=%s frozen=%s argv=%s "
@@ -376,6 +428,6 @@ if __name__ == "__main__":
         log.exception("主程序异常退出")
         _drop_empty_crash_file()
         raise
-    _drop_empty_crash_file()
     log.info("进程退出 code=%s", code)
+    _final_teardown(app, win, code)
     sys.exit(code)

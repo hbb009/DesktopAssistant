@@ -2096,7 +2096,7 @@ class PageOllamaChat(QWidget):
         if not self._history:
             html_doc = (
                 f'<p style="color:{tk("text_mut")};">选择本地模型后开始对话。'
-                f"对话只保存在内存中，点击「新对话」即清空。</p>"
+                f"对话记录会保存到用户目录。点击「新对话」开始新的一次，也可在「历史」中打开以往记录。</p>"
             )
         else:
             html_doc = "".join(

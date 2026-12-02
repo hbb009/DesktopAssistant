@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import os
 import re
 from urllib.parse import unquote, urlparse
@@ -113,33 +114,44 @@ def list_open_explorer_folders() -> list:
 
     owned = _coinitialize()
     try:
-        shell = win32com.client.Dispatch("Shell.Application")
-        out = []
-        seen = set()
-        try:
-            windows = list(shell.Windows())
-        except Exception:
-            log.exception("读取 Shell.Application 窗口列表失败")
-            return out
-        for window in windows:
-            try:
-                if not _is_explorer_window(window):
-                    continue
-                path = _window_folder_path(window)
-                if not path or _is_special_shell_path(path) or _is_archive_virtual(path):
-                    continue
-                if not os.path.isdir(path):
-                    continue
-                key = os.path.normcase(os.path.abspath(path))
-                if key in seen:
-                    continue
-                seen.add(key)
-                real = os.path.abspath(path)
-                name = os.path.basename(real.rstrip("\\/")) or real
-                out.append({"name": name, "path": real})
-            except Exception:
-                log.exception("读取一个资源管理器窗口失败")
-                continue
-        return out
+        # COM 对象全部在 _collect_open_folders 里创建；它返回后局部变量随之释放，
+        # 再 gc 一次，确保所有接口在 CoUninitialize 之前释放（否则对象在 COM 关闭后
+        # 才被回收，可能访问违规）。
+        return _collect_open_folders(win32com.client)
     finally:
+        gc.collect()
         _couninitialize(owned)
+
+
+def _collect_open_folders(com_client) -> list:
+    shell = com_client.Dispatch("Shell.Application")
+    out = []
+    seen = set()
+    try:
+        windows = list(shell.Windows())
+    except Exception:
+        log.exception("读取 Shell.Application 窗口列表失败")
+        return out
+    for window in windows:
+        try:
+            if not _is_explorer_window(window):
+                continue
+            path = _window_folder_path(window)
+            if not path or _is_special_shell_path(path) or _is_archive_virtual(path):
+                continue
+            if not os.path.isdir(path):
+                continue
+            key = os.path.normcase(os.path.abspath(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            real = os.path.abspath(path)
+            name = os.path.basename(real.rstrip("\\/")) or real
+            out.append({"name": name, "path": real})
+        except Exception:
+            log.exception("读取一个资源管理器窗口失败")
+            continue
+    window = None
+    windows = None
+    shell = None
+    return out

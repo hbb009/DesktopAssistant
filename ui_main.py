@@ -9,7 +9,7 @@ from html import escape
 
 from PyQt5.QtCore import (
     Qt, QUrl, QSize, QTimer, QRect, QRectF, QPoint, QPointF, QPropertyAnimation, QEasingCurve,
-    pyqtProperty, QEvent, QObject, QMimeData,
+    pyqtProperty, QEvent, QObject, QMimeData, pyqtSignal,
 )
 from PyQt5.QtGui import (
     QIcon, QDesktopServices, QFont, QFontMetrics, QPixmap, QColor, QPainter,
@@ -1734,6 +1734,8 @@ class _CurrentOnlyStack(QStackedWidget):
 
 
 class MainWindow(QWidget):
+    _yun_station_ready = pyqtSignal()
+
     def __init__(self):
         super().__init__()
         self.setObjectName("AppRoot")
@@ -2260,6 +2262,7 @@ class MainWindow(QWidget):
         self._deferred_page_keys = [
             k for k in _HOTKEY_PAGE_KEYS if self._page_enabled(k)
         ]
+        self._yun_station_ready.connect(self._on_yun_station_ready)
         QTimer.singleShot(0, self._deferred_page_step)
         QTimer.singleShot(0, self._boot_yun_station)
 
@@ -2568,13 +2571,74 @@ class MainWindow(QWidget):
         import threading
 
         def run():
+            ok = False
             try:
                 from utils import yun_host
-                yun_host.ensure()
+                t0 = time.perf_counter()
+                info = yun_host.ensure()
+                t1 = time.perf_counter()
+                ok = bool(isinstance(info, dict) and info.get("ok"))
+                if ok:
+                    yun_host.warm_station()
+                log.info(
+                    "传输站后台启动 ensure=%.0fms warm=%.0fms ok=%s",
+                    (t1 - t0) * 1000, (time.perf_counter() - t1) * 1000, ok,
+                )
             except Exception:
                 log.exception("打开程序时启动文件传输站失败")
+            if ok:
+                self._yun_station_ready.emit()
 
         threading.Thread(target=run, name="yun-boot", daemon=True).start()
+        # 页面骨架不等传输站：热键页建完、界面空闲后就先建好（不切换过去）
+        self._prebuild_yun_page()
+
+    def _on_yun_station_ready(self):
+        """传输站后台启动完成：页面已建好就立刻用缓存填上名字和二维码。"""
+        page = getattr(self, "page_yun", None)
+        if page is None:
+            return
+        try:
+            fn = getattr(page, "_apply_station_cache", None)
+            if callable(fn):
+                fn()
+        except Exception:
+            log.exception("传输站就绪后填充页面失败")
+
+    def _prebuild_yun_page(self):
+        """等启动期的热键页都建完、界面空闲后，再在主线程预创建页面。不切换过去。"""
+        self._yun_prebuild_tries = 0
+        QTimer.singleShot(300, self._prebuild_yun_step)
+
+    def _prebuild_yun_step(self):
+        try:
+            if not self._page_enabled("yun"):
+                return
+            if getattr(self, "_deferred_page_keys", None) and self._yun_prebuild_tries < 40:
+                self._yun_prebuild_tries += 1
+                QTimer.singleShot(150, self._prebuild_yun_step)
+                return
+            t0 = time.perf_counter()
+            page = self._ensure_page("yun")
+            if page is None:
+                return
+            QTimer.singleShot(0, lambda p=page, t=t0: self._finish_yun_prebuild(p, t))
+        except Exception:
+            log.exception("预创建文件传输站页面失败")
+
+    def _finish_yun_prebuild(self, page, t0):
+        """页面已建好：下一个事件循环里把样式一次铺好，并用缓存直接填上名字和二维码。"""
+        try:
+            from PyQt5.QtWidgets import QWidget as _QW
+            for child in page.findChildren(_QW):
+                child.ensurePolished()
+            page.ensurePolished()
+            fn = getattr(page, "_apply_station_cache", None)
+            if callable(fn):
+                fn()
+            log.info("文件传输站预创建完成 %.0fms", (time.perf_counter() - t0) * 1000)
+        except Exception:
+            log.exception("文件传输站预创建收尾失败")
 
     def _deferred_page_step(self):
         """窗口已经显示：一次补一个热键页，避免再卡住第一帧。"""
@@ -5099,6 +5163,7 @@ class MainWindow(QWidget):
             getattr(self, "page_tz_fx", None),
             getattr(self, "page_ollama", None),   # 本地对话（流式线程）
             getattr(self, "page_yun", None),      # 文件传输站（本进程拉起的 Yun）
+        getattr(self, "page_boot", None),     # 开机员（记录当前目录的后台线程）
             getattr(self, "page_sub_usage", None),  # 订阅用量（重置计时）
             getattr(self, "page_overview", None),
             getattr(self, "page_shot", None),

@@ -47,6 +47,13 @@ _state = {
     "thread": None,
 }
 _remote = {"origin": "", "cookie": "", "host": "", "port": 0}
+_warm_lock = threading.Lock()
+_warm = {
+    "me": None,
+    "invite": None,
+    "qr_matrix": None,
+    "qr_url": "",
+}
 
 
 class YunError(Exception):
@@ -283,7 +290,7 @@ def post_json(path: str, payload=None, timeout=20):
     return _as_json(status, raw)
 
 
-def _alive(timeout=0.6) -> bool:
+def _alive(timeout=0.3) -> bool:
     try:
         me = get_json("/api/me", timeout=timeout)
     except YunError:
@@ -395,6 +402,43 @@ def _start_locked() -> dict:
     return {"ok": True, "owned": True, "message": message}
 
 
+def clear_station_cache() -> None:
+    with _warm_lock:
+        _warm.update(me=None, invite=None, qr_matrix=None, qr_url="")
+
+
+def station_cache() -> dict:
+    """预热得到的本机信息和二维码。没有预热过则各字段为空。"""
+    with _warm_lock:
+        return dict(_warm)
+
+
+def warm_station() -> None:
+    """传输站已就绪后预取 /api/me、邀请地址，并在后台生成二维码。"""
+    me = None
+    invite = {}
+    matrix = None
+    url = ""
+    try:
+        me = get_json("/api/me")
+        if isinstance(me, dict) and me.get("admin"):
+            invite = get_json("/api/admin/invite") or {}
+        if isinstance(invite, dict):
+            url = str(invite.get("url") or "")
+        if url:
+            host = urlsplit(url).hostname or ""
+            if host not in ("", "127.0.0.1", "localhost"):
+                from utils.yun_qr import qr_matrix
+                matrix = qr_matrix(url)
+        with _warm_lock:
+            _warm["me"] = me
+            _warm["invite"] = invite if isinstance(invite, dict) else {}
+            _warm["qr_matrix"] = matrix
+            _warm["qr_url"] = url
+    except Exception:
+        log.exception("预热传输站信息失败")
+
+
 def ensure() -> dict:
     """保证本机控制台能用。返回 ok / message / owned。"""
     with _boot_lock:
@@ -415,7 +459,7 @@ def _ensure_locked() -> dict:
             owned = bool(_state.get("owned")) and _state.get("thread") is not None and _state["thread"].is_alive()
         return {"ok": True, "owned": owned, "message": "已连接"}
     with _guard:
-        if _alive(timeout=0.4):
+        if _alive(timeout=0.3):
             owned = bool(_state.get("owned"))
             return {"ok": True, "owned": owned, "message": "已连接"}
         try:
@@ -426,6 +470,7 @@ def _ensure_locked() -> dict:
 
 def shutdown() -> None:
     """只停本程序拉起的传输站。已经在跑的 Yun 不动。"""
+    clear_station_cache()
     thread = None
     with _guard:
         station = _state.get("station")

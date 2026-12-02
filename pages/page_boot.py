@@ -905,6 +905,23 @@ class PageBoot(QWidget):
         thread.finished.connect(self._on_record_dirs_thread_finished)
         thread.start()
 
+    def shutdown(self):
+        """关窗前等「记录当前」的后台枚举线程结束，避免 QThread 被销毁时仍在运行。"""
+        thread = getattr(self, "_record_dirs_thread", None)
+        if thread is None:
+            return
+        try:
+            if thread.isRunning():
+                try:
+                    thread.ready.disconnect()
+                    thread.failed.disconnect()
+                except Exception:
+                    pass
+                thread.quit()
+                thread.wait(3000)
+        except RuntimeError:
+            pass
+
     def _on_record_dirs_thread_finished(self):
         btn = (self.card_dirs or {}).get("btn_record")
         if btn is not None:

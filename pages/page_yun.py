@@ -486,6 +486,7 @@ class PageYun(QWidget):
         self._host_timer.timeout.connect(self._refresh_hosts)
         self._host_timer.start()
         self._show_gate("正在连接传输站…", "正在连接")
+        self._apply_station_cache()
 
     def _build_gate(self) -> QWidget:
         self.gate = QFrame()
@@ -535,7 +536,7 @@ class PageYun(QWidget):
         who_row.setContentsMargins(0, 0, 0, 0)
         who_row.setSpacing(8)
         self.who_avatar = _avatar("", 36)
-        self.who_name = QLabel("")
+        self.who_name = QLabel("正在连接…")
         self.who_name.setWordWrap(True)
         self.who_name.setStyleSheet("color:#526461;background:transparent;font-size:14px;")
         who_row.addWidget(self.who_avatar, 0, Qt.AlignTop)
@@ -591,17 +592,22 @@ class PageYun(QWidget):
         head.setSpacing(8)
         self.btn_create = _button("创建", _primary_css())
         self.btn_create.clicked.connect(self._create_host)
+        self.btn_exit_room = _button("退出", _outline_css())
+        self.btn_exit_room.clicked.connect(self._stop_announce)
+        self.btn_exit_room.hide()
         self.chk_no_pw = QCheckBox("免密码")
         self.chk_no_pw.setStyleSheet("QCheckBox{color:#192c2c;background:transparent;font-size:13px;}")
-        self.chk_no_pw.setChecked(False)
-        self.edit_room_pw = QLineEdit(yun_discover.make_room_password(4))
+        self.chk_no_pw.setChecked(True)
+        self.edit_room_pw = QLineEdit()
         self.edit_room_pw.setPlaceholderText("密码")
         self.edit_room_pw.setMaxLength(4)
         self.edit_room_pw.setFixedWidth(72)
         self.edit_room_pw.setStyleSheet(self._field_css())
+        self.edit_room_pw.setEnabled(False)
         self.chk_no_pw.toggled.connect(self._toggle_room_pw)
         self.edit_room_pw.editingFinished.connect(self._password_edited)
         head.addWidget(self.btn_create, 0, Qt.AlignVCenter)
+        head.addWidget(self.btn_exit_room, 0, Qt.AlignVCenter)
         head.addStretch(1)
         head.addWidget(self.chk_no_pw, 0, Qt.AlignVCenter)
         head.addWidget(self.edit_room_pw, 0, Qt.AlignVCenter)
@@ -989,10 +995,12 @@ class PageYun(QWidget):
         self.home.show()
         self.lbl_gate.setText(message)
         self.lbl_connection.setText(connection)
-        self.pair.hide()
+        self.pair.show()
         self.manage.hide()
         self.btn_folder.hide()
         self.btn_leave.hide()
+        if connection == "正在连接":
+            self.who_name.setText("正在连接…")
         self.btn_start.setEnabled(not self._booting)
         if message and connection not in ("正在连接", "已停止", "已离开"):
             self._say(message)
@@ -1005,7 +1013,38 @@ class PageYun(QWidget):
         else:
             self.lbl_connection.setText("● 已连接")
 
+    def _apply_station_cache(self) -> bool:
+        if self._online or self._stopped or self._joining or yun_host.remote_active():
+            return False
+        cache = yun_host.station_cache()
+        me = cache.get("me")
+        if not isinstance(me, dict) or not me:
+            return False
+        invite = cache.get("invite") if isinstance(cache.get("invite"), dict) else {}
+        matrix = cache.get("qr_matrix")
+        qr_url = str(cache.get("qr_url") or "")
+        self._apply_me(me)
+        if invite:
+            if matrix is not None and qr_url and qr_url == str(invite.get("url") or ""):
+                self._apply_invite(invite, matrix=matrix)
+            else:
+                self._apply_invite(invite)
+        return True
+
     def on_enter(self):
+        import time as _t
+        _t0 = _t.perf_counter()
+        try:
+            self._on_enter_inner()
+        finally:
+            log.info(
+                "文件传输站 on_enter %.0fms online=%s booting=%s",
+                (_t.perf_counter() - _t0) * 1000, self._online, self._booting,
+            )
+
+    def _on_enter_inner(self):
+        if not self._online and not self._booting and not self._stopped:
+            self._apply_station_cache()
         if yun_host.remote_active():
             if not self._online and not self._booting:
                 self._online = True
@@ -1235,9 +1274,11 @@ class PageYun(QWidget):
         if self._announcing:
             self.btn_create.setText("已创建")
             self.btn_create.setEnabled(False)
+            self.btn_exit_room.show()
             return
         self.btn_create.setText("创建")
         self.btn_create.setEnabled(not self._booting and not self._joining)
+        self.btn_exit_room.hide()
 
     def _refresh_hosts(self):
         if self._closing:
@@ -1325,13 +1366,17 @@ class PageYun(QWidget):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(8)
+        passwordless = self.chk_no_pw.isChecked() or not self.edit_room_pw.text().strip()
         chk = QCheckBox("免密码")
-        chk.setChecked(self.chk_no_pw.isChecked())
-        edit = QLineEdit(self.edit_room_pw.text())
+        chk.setChecked(False)
+        if passwordless:
+            edit = QLineEdit(yun_discover.make_room_password(4))
+        else:
+            edit = QLineEdit(self.edit_room_pw.text())
         edit.setPlaceholderText("密码")
         edit.setMaxLength(4)
         edit.setStyleSheet(self._field_css())
-        edit.setEnabled(not chk.isChecked())
+        edit.setEnabled(True)
         chk.toggled.connect(lambda on: edit.setEnabled(not on))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
@@ -1339,16 +1384,23 @@ class PageYun(QWidget):
         layout.addWidget(chk)
         layout.addWidget(edit)
         layout.addWidget(buttons)
+        edit.setFocus()
+        edit.selectAll()
         if dialog.exec_() != QDialog.Accepted:
             return
-        if chk.isChecked():
-            self.chk_no_pw.setChecked(True)
-            self.edit_room_pw.clear()
-        else:
-            text = edit.text().strip()[:4] or yun_discover.make_room_password(4)
-            self.chk_no_pw.setChecked(False)
-            self.edit_room_pw.setEnabled(True)
-            self.edit_room_pw.setText(text)
+        self.chk_no_pw.blockSignals(True)
+        try:
+            if chk.isChecked():
+                self.chk_no_pw.setChecked(True)
+                self.edit_room_pw.clear()
+                self.edit_room_pw.setEnabled(False)
+            else:
+                text = edit.text().strip()[:4] or yun_discover.make_room_password(4)
+                self.chk_no_pw.setChecked(False)
+                self.edit_room_pw.setEnabled(True)
+                self.edit_room_pw.setText(text)
+        finally:
+            self.chk_no_pw.blockSignals(False)
         self._posted_pw = None
         if self._announcing or (self._want_announce and self._online and self._admin):
             self._push_announce()
@@ -1874,7 +1926,7 @@ class PageYun(QWidget):
         else:
             self.lbl_addr.setText("")
 
-    def _apply_invite(self, invite: dict):
+    def _apply_invite(self, invite: dict, matrix=None):
         url = str(invite.get("url") or "")
         try:
             self._expires = int(invite.get("expires") or 0)
@@ -1884,7 +1936,6 @@ class PageYun(QWidget):
         if not url or host in ("127.0.0.1", "localhost"):
             self._invite_url = ""
             self.qr.set_matrix(None)
-            self._qr_wrap.hide()
             self.lbl_addr.setText("没有局域网地址")
             self._tick_code()
             if self._want_announce:
@@ -1897,7 +1948,9 @@ class PageYun(QWidget):
         if url != self._invite_url:
             self._invite_url = url
             try:
-                self.qr.set_matrix(qr_matrix(url))
+                if matrix is None:
+                    matrix = qr_matrix(url)
+                self.qr.set_matrix(matrix)
             except Exception:
                 log.exception("生成配对码失败")
                 self.qr.set_matrix(None)

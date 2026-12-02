@@ -18,8 +18,8 @@ from logging.handlers import RotatingFileHandler
 from typing import Optional
 
 _LOG_RETENTION_HOURS = 24.0
-_CRASH_KEEP_HOURS = 2.0
-_CRASH_KEEP_LAST = 2
+_CRASH_KEEP_HOURS = 24.0 * 7  # 崩溃栈保留 7 天
+_CRASH_KEEP_LAST = 20  # 且最多 20 个
 _CRASH_NAME_LEN = len("crash_YYYYMMDD_HHMMSS.log")
 
 _CONFIGURED = False
@@ -99,8 +99,8 @@ def purge_old_crash_logs(
     """启动时清理 crash_*.log。
 
     空文件 = 每次正常启动都会预建、但从未真正崩溃的占位，除本次正在
-    写的 keep_path 之外一律删掉；有内容（真崩溃栈）的才按老策略保留：
-    最近 keep_hours 小时，或最近 keep_last 次启动（并集）。
+    写的 keep_path 之外一律删掉；有内容（真崩溃栈）的才保留：
+    最近 keep_hours 小时内，且最多 keep_last 个（交集）。
     keep_path 是本次正在写入的文件，始终保留。返回删除个数。
     """
     try:
@@ -130,7 +130,7 @@ def purge_old_crash_logs(
     keep = set()
     if keep_abs:
         keep.add(keep_abs)
-    # 空占位文件除本次外全删；真崩溃栈才参与 2 小时 / 最近几次 的保留
+    # 空占位文件除本次外全删；真崩溃栈才参与 7 天 / 最多 20 个 的保留
     real_cnt = 0
     for stamp, p in items:
         if os.path.normcase(os.path.abspath(p)) in keep:
@@ -142,7 +142,8 @@ def purge_old_crash_logs(
             empty = True
         if empty:
             continue
-        if real_cnt < last_n or stamp >= cutoff:
+        # 7 天内 且 最多 20 个（取交集）
+        if real_cnt < last_n and stamp >= cutoff:
             keep.add(os.path.normcase(os.path.abspath(p)))
             real_cnt += 1
 
@@ -156,6 +157,107 @@ def purge_old_crash_logs(
         except Exception:
             continue
     return removed
+
+
+_FH_HISTORY = "faulthandler_history.log"
+_FH_HISTORY_MAX = 2 * 1024 * 1024
+
+
+def archive_crash_logs(crash_dir: Optional[str] = None, keep_path: str = "") -> int:
+    """把上次及更早、非空的 crash_*.log 追加进持久的 faulthandler_history.log。
+
+    必须在 purge_old_crash_logs 之前调用。已归档过的文件（按文件名）不会重复追加；
+    历史文件超过 2MB 时滚成 .1。返回本次归档个数。
+    """
+    try:
+        d = crash_dir or _records_dir()
+        hist = os.path.join(d, _FH_HISTORY)
+        try:
+            if os.path.isfile(hist) and os.path.getsize(hist) > _FH_HISTORY_MAX:
+                os.replace(hist, hist + ".1")
+        except OSError:
+            pass
+        done = set()
+        for path in (hist, hist + ".1"):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if line.startswith("=== archived "):
+                            done.add(line.split()[2])
+            except OSError:
+                pass
+        keep_abs = os.path.normcase(os.path.abspath(keep_path)) if keep_path else ""
+        n = 0
+        for name in sorted(os.listdir(d)):
+            if not (name.startswith("crash_") and name.endswith(".log")):
+                continue
+            p = os.path.join(d, name)
+            if keep_abs and os.path.normcase(os.path.abspath(p)) == keep_abs:
+                continue
+            if name in done or not os.path.isfile(p) or os.path.getsize(p) <= 0:
+                continue
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                body = f.read()
+            note = ""
+            if "code 0x8001010d" in body[:80]:
+                note = "  (疑似良性：COM RPC_E_CANTCALLBACK_INCALL，进程通常继续运行)"
+            with open(hist, "a", encoding="utf-8") as out:
+                out.write("=== archived %s %s%s\n" % (
+                    name, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), note))
+                out.write(body.rstrip() + "\n\n")
+            n += 1
+        return n
+    except Exception:
+        return 0
+
+
+def install_exception_hooks(logger: Optional[logging.Logger] = None) -> None:
+    """未捕获异常写进 app.log。
+
+    pythonw 没有 stderr；而且 PyQt5 在 sys.excepthook 仍是默认值时，槽函数里
+    任何未捕获异常都会 qFatal() 直接终止进程。装上钩子后只记日志、不再中断。
+    """
+    import sys
+    import threading
+    import traceback
+
+    log = logger or get_logger("excepthook")
+
+    def _fmt(exc_type, exc, tb):
+        return "".join(traceback.format_exception(exc_type, exc, tb))
+
+    def _sys_hook(exc_type, exc, tb):
+        if exc_type is not None and issubclass(exc_type, (KeyboardInterrupt,)):
+            sys.__excepthook__(exc_type, exc, tb)
+            return
+        try:
+            log.error("未捕获异常（主线程/Qt 槽）\n%s", _fmt(exc_type, exc, tb))
+        except Exception:
+            pass
+
+    def _thread_hook(args):
+        if args.exc_type is SystemExit:
+            return
+        try:
+            name = getattr(args.thread, "name", "?")
+            log.error("线程 %s 未捕获异常\n%s", name,
+                      _fmt(args.exc_type, args.exc_value, args.exc_traceback))
+        except Exception:
+            pass
+
+    def _unraisable(unraisable):
+        try:
+            log.error("不可抛出异常 %s: %r\n%s",
+                      getattr(unraisable, "err_msg", "") or "",
+                      getattr(unraisable, "object", None),
+                      _fmt(unraisable.exc_type, unraisable.exc_value,
+                           unraisable.exc_traceback))
+        except Exception:
+            pass
+
+    sys.excepthook = _sys_hook
+    threading.excepthook = _thread_hook
+    sys.unraisablehook = _unraisable
 
 
 def suspend_file_logging() -> None:

@@ -206,8 +206,82 @@ class _AccessibleMenu:
             release(accessible)
 
 
+class _MainThreadCall:
+    """把函数投递到 Qt 主线程执行，调用线程等待结果。
+
+    剪贴板的 Open/Empty/SetClipboardData 以前在后台线程里和 Qt 主线程的剪贴板
+    监听并发执行，曾引发堆损坏崩溃。这里让这些调用都在主线程做；
+    调用线程不用阻塞主线程，超时（默认 3 秒）就放弃，并保证迟到的任务不再执行。
+    必须在 Qt 主线程里创建。没有 QApplication 或不在主线程时退化为直接调用。
+    """
+
+    def __init__(self):
+        self._inv = None
+        self._main = None
+        try:
+            from PyQt5.QtCore import QCoreApplication, QObject, Qt, QThread, pyqtSignal
+
+            app = QCoreApplication.instance()
+            if app is None or QThread.currentThread() is not app.thread():
+                return
+
+            class _Invoker(QObject):
+                request = pyqtSignal(object)
+
+                def __init__(self):
+                    super().__init__()
+                    self.request.connect(self._run, Qt.QueuedConnection)
+
+                def _run(self, job):
+                    job()
+
+            self._inv = _Invoker()
+            self._main = app.thread()
+            self._qthread = QThread
+        except Exception:
+            self._inv = None
+
+    @classmethod
+    def direct(cls):
+        obj = cls.__new__(cls)
+        obj._inv = None
+        obj._main = None
+        obj._qthread = None
+        return obj
+
+    def call(self, fn, timeout=3.0):
+        if self._inv is None or self._qthread.currentThread() is self._main:
+            return fn()
+        box = {}
+        done = threading.Event()
+        state_lock = threading.Lock()
+
+        def job():
+            with state_lock:
+                if box.get("cancel"):
+                    return
+                box["started"] = True
+            try:
+                box["result"] = fn()
+            except BaseException as exc:  # noqa: BLE001 - 原样交回调用线程
+                box["error"] = exc
+            finally:
+                done.set()
+
+        self._inv.request.emit(job)
+        if not done.wait(timeout):
+            with state_lock:
+                if not box.get("started"):
+                    box["cancel"] = True
+                    raise OSError("主线程繁忙，剪贴板操作超时。")
+            done.wait(timeout)  # 已经开始执行，再等它跑完
+        if "error" in box:
+            raise box["error"]
+        return box.get("result")
+
+
 class _CopyImageMenu:
-    def __init__(self, user32, gui, process, pythoncom, log):
+    def __init__(self, user32, gui, process, pythoncom, log, main_call=None):
         import win32api
         import win32clipboard
 
@@ -217,6 +291,7 @@ class _CopyImageMenu:
         self._input = win32api
         self._clipboard = win32clipboard
         self._log = log
+        self._main_call = main_call or _MainThreadCall.direct()
         self._pump = pythoncom.PumpWaitingMessages
         self._menu = _AccessibleMenu()
         self._callback_type = ct.WINFUNCTYPE(None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
@@ -250,16 +325,20 @@ class _CopyImageMenu:
         self._input.keybd_event(key, 0, 2, 0)
 
     def _clipboard_snapshot(self):
-        clipboard = self._clipboard
+        """备份剪贴板。实际读取在 Qt 主线程执行；被占用时在本线程里重试。"""
         deadline = time.monotonic() + 0.4
         while True:
             try:
-                clipboard.OpenClipboard()
-                break
-            except clipboard.error as exc:
-                if exc.winerror != 5 or time.monotonic() >= deadline:
+                return self._main_call.call(self._clipboard_snapshot_once)
+            except self._clipboard.error as exc:
+                if (getattr(exc, "funcname", "") != "OpenClipboard" or exc.winerror != 5
+                        or time.monotonic() >= deadline):
                     raise
                 time.sleep(0.02)
+
+    def _clipboard_snapshot_once(self):
+        clipboard = self._clipboard
+        clipboard.OpenClipboard()
         try:
             formats = []
             kind = clipboard.EnumClipboardFormats(0)
@@ -295,6 +374,11 @@ class _CopyImageMenu:
             clipboard.CloseClipboard()
 
     def _read_and_restore(self, browser_pid, sequence, saved, owner):
+        """读取浏览器放进剪贴板的地址并还原原内容。读写都在 Qt 主线程执行。"""
+        return self._main_call.call(
+            lambda: self._read_and_restore_once(browser_pid, sequence, saved, owner))
+
+    def _read_and_restore_once(self, browser_pid, sequence, saved, owner):
         clipboard = self._clipboard
         if clipboard.GetClipboardSequenceNumber() == sequence:
             return None
@@ -465,6 +549,7 @@ class BrowserImageSave:
         self._log = log
         self._lock = threading.Lock()
         self._run = None
+        self._main_call = _MainThreadCall()  # 在主线程创建，供取址线程投递剪贴板操作
 
     @property
     def running(self):
@@ -562,7 +647,7 @@ class BrowserImageSave:
                     reason = "浏览器响应超时，请在目标图片上重试。"
                 elif hit and gui.GetAncestor(hit, 2) == hwnd and gui.GetForegroundWindow() == hwnd:
                     if menu is None:
-                        menu = _CopyImageMenu(user32, gui, process, pythoncom, self._log)
+                        menu = _CopyImageMenu(user32, gui, process, pythoncom, self._log, self._main_call)
                     link, reason = menu.capture(hwnd, point, stop)
                 if not stop.is_set():
                     if isinstance(link, int):
