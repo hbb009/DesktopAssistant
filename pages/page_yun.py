@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import queue
 import re
@@ -25,6 +26,21 @@ from utils import yun_discover, yun_host
 from utils.yun_qr import qr_matrix
 
 log = get_logger(__name__)
+
+
+def _guarded(fn):
+    """界面槽函数出错只记日志、不往外抛，避免拖垮整个程序。"""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return fn(self, *args, **kwargs)
+        except Exception:
+            log.exception("文件传输站操作失败 %s", fn.__name__)
+            try:
+                self._status("操作没有完成，请重试。")
+            except Exception:
+                pass
+    return wrapper
 
 _INK = "#192c2c"
 _MUTED = "#526461"
@@ -416,6 +432,11 @@ class PageYun(QWidget):
         self._sync_job = 0
         self._drop_hot = False
         self._viewer = None
+        self._me_info = {}
+        self._renewing = False
+        self._fetching = False
+        self._guest_view = False
+        self._members_readonly = False
         self._cards = []
         self._file_sig = None
         self._file_paged = False
@@ -451,14 +472,9 @@ class PageYun(QWidget):
         main_box = QVBoxLayout(main)
         main_box.setContentsMargins(20, 28, 20, 36)
         main_box.setSpacing(18)
-        status = QHBoxLayout()
-        status.setContentsMargins(0, 0, 0, 0)
         self.lbl_connection = QLabel("正在连接")
         self.lbl_connection.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.lbl_connection.setStyleSheet("color:#526461;background:transparent;font-size:13px;")
-        status.addStretch(1)
-        status.addWidget(self.lbl_connection)
-        main_box.addLayout(status)
         main_box.addWidget(self._build_gate(), 0, Qt.AlignHCenter)
         main_box.addWidget(self._build_home())
         body.addWidget(main)
@@ -531,26 +547,26 @@ class PageYun(QWidget):
         heading.addWidget(h1)
         heading.addWidget(dot)
         heading.addStretch(1)
+        titles.addLayout(heading)
         self.who = QWidget()
         who_row = QHBoxLayout(self.who)
         who_row.setContentsMargins(0, 0, 0, 0)
         who_row.setSpacing(8)
-        self.who_avatar = _avatar("", 36)
         self.who_name = QLabel("正在连接…")
-        self.who_name.setWordWrap(True)
-        self.who_name.setStyleSheet("color:#526461;background:transparent;font-size:14px;")
-        who_row.addWidget(self.who_avatar, 0, Qt.AlignTop)
-        who_row.addWidget(self.who_name, 1)
-        titles.addLayout(heading)
+        self.who_name.setWordWrap(False)
+        self.who_name.setStyleSheet("color:#526461;background:transparent;font-size:12px;")
+        self._people = QWidget()
+        self._people.setStyleSheet("background:transparent;")
+        self._people_row = QHBoxLayout(self._people)
+        self._people_row.setContentsMargins(0, 0, 0, 0)
+        self._people_row.setSpacing(6)
+        self._people_row.addStretch(1)
+        who_row.addWidget(self.who_name, 0, Qt.AlignVCenter)
+        who_row.addStretch(1)
+        who_row.addWidget(self._people, 0, Qt.AlignRight | Qt.AlignVCenter)
+        who_row.addWidget(self.lbl_connection, 0, Qt.AlignVCenter)
         titles.addWidget(self.who)
         title_row.addLayout(titles, 1)
-        self.btn_leave = _button("离开", _outline_css())
-        self.btn_leave.clicked.connect(self._leave_remote)
-        self.btn_leave.hide()
-        self.btn_folder = _button("打开文件目录 ↗", _outline_css())
-        self.btn_folder.clicked.connect(self._open_folder)
-        title_row.addWidget(self.btn_leave, 0, Qt.AlignTop)
-        title_row.addWidget(self.btn_folder, 0, Qt.AlignTop)
         home.addLayout(title_row)
 
         self._role_row = QBoxLayout(QBoxLayout.LeftToRight)
@@ -560,20 +576,17 @@ class PageYun(QWidget):
 
         self.session = self._build_session()
         self.manage = self._build_manage()
-        self._role_row.addWidget(self.session, 8, Qt.AlignTop)
-        self._role_row.addWidget(self.manage, 5, Qt.AlignTop)
+        self._role_row.addWidget(self.session, 8)
+        self._role_row.addWidget(self.manage, 5)
 
         self.sender = self._build_input()
-        self.pair = self._build_pair()
-        self._send_row.addWidget(self.sender, 8, Qt.AlignTop)
-        self._send_row.addWidget(self.pair, 5, Qt.AlignTop)
+        self.meet = self.sender
+        self._send_row.addWidget(self.sender, 1, Qt.AlignTop)
         self.files_page = self._build_files()
         self.notes_page = self._build_notes()
-        self.meet = self._build_meet()
 
         home.addLayout(self._role_row)
         home.addLayout(self._send_row)
-        home.addWidget(self.meet)
         home.addWidget(self.files_page)
         home.addWidget(self.notes_page)
         self.home.hide()
@@ -582,11 +595,12 @@ class PageYun(QWidget):
     def _build_session(self) -> QFrame:
         card = QFrame()
         card.setObjectName("YunSession")
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         card.setStyleSheet(
             "QFrame#YunSession{background:#ffffff;border:1px solid #d4dcd4;border-radius:18px;}"
         )
         box = QVBoxLayout(card)
-        box.setContentsMargins(22, 22, 22, 18)
+        box.setContentsMargins(16, 16, 16, 16)
         box.setSpacing(10)
         head = QHBoxLayout()
         head.setSpacing(8)
@@ -636,15 +650,17 @@ class PageYun(QWidget):
         box.addWidget(scroll, 1)
         return card
 
-    def _build_meet(self) -> QWidget:
-        wrap = QWidget()
-        wrap.setObjectName("YunMeet")
-        wrap.setStyleSheet("QWidget#YunMeet{background:transparent;}")
-        box = QVBoxLayout(wrap)
-        box.setContentsMargins(0, 0, 0, 0)
+    def _build_input(self) -> QFrame:
+        # 原来的「输入」卡：现在只放共享文本（拖放区和信息输入已分别移到文件箱、信息箱）。
+        card = QFrame()
+        card.setObjectName("YunInput")
+        card.setStyleSheet("QFrame#YunInput{background:transparent;border:none;}")
+        box = QVBoxLayout(card)
+        box.setContentsMargins(0, 0, 0, 4)
         box.setSpacing(8)
-        title = QLabel("共享文本")
-        title.setStyleSheet("color:#192c2c;background:transparent;font-size:20px;font-weight:700;")
+        heading = QLabel("共享文本")
+        heading.setStyleSheet("color:#192c2c;background:transparent;font-size:20px;font-weight:700;")
+        box.addWidget(heading)
         self.meet_doc = QPlainTextEdit()
         self.meet_doc.setPlaceholderText("共享文本…")
         self._doc_rev = -1
@@ -662,52 +678,37 @@ class PageYun(QWidget):
             "border-radius:9px;padding:10px;font-size:15px;}"
             "QPlainTextEdit:focus{border:2px solid #8ba684;}"
         )
-        box.addWidget(title)
         box.addWidget(self.meet_doc)
-        return wrap
+        self.lbl_feedback = QLabel("")
+        self.lbl_feedback.setWordWrap(True)
+        self.lbl_feedback.setStyleSheet("color:#192c2c;background:transparent;font-size:14px;")
+        self.lbl_feedback.hide()
+        box.addWidget(self.lbl_feedback)
+        return card
 
-    def _build_input(self) -> QFrame:
-        card = QFrame()
-        card.setObjectName("YunInput")
-        card.setStyleSheet(
-            "QFrame#YunInput{background:#ffffff;border:1px solid #d4dcd4;border-radius:18px;}"
-        )
-        box = QVBoxLayout(card)
-        box.setContentsMargins(22, 18, 22, 16)
-        box.setSpacing(8)
-        heading = QLabel("输入")
-        heading.setStyleSheet("color:#192c2c;background:transparent;font-size:20px;font-weight:700;")
-        box.addWidget(heading)
+    def _build_drop(self) -> QFrame:
         self.drop = QFrame()
         self.drop.setObjectName("YunDrop")
         self.drop.setAcceptDrops(True)
+        self.drop.setMinimumHeight(64)
         drop_box = QVBoxLayout(self.drop)
-        drop_box.setContentsMargins(12, 10, 12, 10)
+        drop_box.setContentsMargins(6, 4, 6, 4)
         drop_box.setSpacing(4)
-        mark = QLabel("↑")
-        mark.setAlignment(Qt.AlignCenter)
-        mark.setStyleSheet(
-            "color:#446451;background:transparent;font-family:Georgia,serif;font-size:22px;"
-        )
-        strong = QLabel("选择文件或图片")
-        strong.setAlignment(Qt.AlignCenter)
-        strong.setStyleSheet("color:#192c2c;background:transparent;font-size:14px;font-weight:700;")
-        hint = QLabel("支持多选，也可以拖到这里")
+        hint = QLabel("点击或拖入文件/图片")
         hint.setAlignment(Qt.AlignCenter)
-        hint.setStyleSheet("color:#526461;background:transparent;font-size:13px;")
+        hint.setWordWrap(False)
+        hint.setStyleSheet("color:#192c2c;background:transparent;font-size:12px;font-weight:700;")
         self.btn_pick = _button("选择文件", _primary_css())
         self.btn_pick.clicked.connect(self._pick_files)
-        drop_box.addWidget(mark)
-        drop_box.addWidget(strong)
+        drop_box.addStretch(1)
         drop_box.addWidget(hint)
         drop_box.addWidget(self.btn_pick, 0, Qt.AlignHCenter)
-        for child in (mark, strong, hint):
-            child.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        drop_box.addStretch(1)
+        hint.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.drop.dragEnterEvent = self._drop_enter
         self.drop.dragMoveEvent = self._drop_enter
         self.drop.dragLeaveEvent = self._drop_leave
         self.drop.dropEvent = self._drop_files
-        box.addWidget(self.drop)
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setTextVisible(False)
@@ -717,104 +718,54 @@ class PageYun(QWidget):
             "QProgressBar::chunk{background:#42634d;border-radius:3px;}"
         )
         self.bar.hide()
-        self.lbl_feedback = QLabel("")
-        self.lbl_feedback.setWordWrap(True)
-        self.lbl_feedback.setStyleSheet("color:#192c2c;background:transparent;font-size:14px;")
-        self.lbl_feedback.hide()
-        box.addWidget(self.bar)
-        box.addWidget(self.lbl_feedback)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.draft = QPlainTextEdit()
-        self.draft.setPlaceholderText("输入或粘贴一条信息…")
-        self.draft.setFixedHeight(39)
-        self.draft.setStyleSheet(
-            "QPlainTextEdit{background:white;color:#192c2c;border:1px solid #d4dcd4;"
-            "border-radius:9px;padding:6px 10px;font-size:16px;}"
-            "QPlainTextEdit:focus{border:2px solid #8ba684;}"
-        )
-        self.draft.installEventFilter(self)
-        self.draft.textChanged.connect(self._grow_draft)
-        self.btn_send_text = _button("添加", _primary_css())
-        self.btn_send_text.setFixedHeight(39)
-        self.btn_send_text.clicked.connect(self._send_text)
-        self.btn_paste = _button("粘贴", _paste_css())
-        self.btn_paste.setFixedHeight(39)
-        self.btn_paste.setMinimumWidth(72)
-        self.btn_paste.clicked.connect(self._paste_text)
-        row.addWidget(self.draft, 1)
-        row.addWidget(self.btn_send_text, 0, Qt.AlignTop)
-        row.addWidget(self.btn_paste, 0, Qt.AlignTop)
-        box.addLayout(row)
         self._paint_drop()
-        return card
+        return self.drop
 
     def _build_pair(self) -> QFrame:
+        # 无外框：淡绿色已铺满右侧整卡。状态、加大的二维码、其下换行的地址。
         card = QFrame()
         card.setObjectName("YunPair")
         card.setStyleSheet(
-            "QFrame#YunPair{background:#e6f2d1;border:1px solid #cbd9bb;border-radius:18px;}"
+            "QFrame#YunPair{background:transparent;border:none;}"
             "QFrame#YunPair QLabel{background:transparent;}"
         )
-        card.setMinimumWidth(280)
-        card.setMaximumWidth(460)
         box = QVBoxLayout(card)
-        box.setContentsMargins(22, 22, 22, 16)
-        box.setSpacing(0)
-        head = QHBoxLayout()
-        title = QLabel("连接设备")
-        title.setStyleSheet("color:#192c2c;font-size:20px;font-weight:700;")
-        dot = QLabel()
-        dot.setFixedSize(10, 10)
-        dot.setStyleSheet("background:#668b39;border-radius:5px;")
-        head.addWidget(title)
-        head.addStretch(1)
-        head.addWidget(dot, 0, Qt.AlignVCenter)
-        box.addLayout(head)
-        body = QHBoxLayout()
-        body.setSpacing(16)
-        body.setContentsMargins(0, 15, 0, 15)
+        box.setContentsMargins(0, 4, 0, 0)
+        box.setSpacing(8)
         qr_wrap = QFrame()
-        qr_wrap.setStyleSheet("background:white;border:1px solid #cbd9bb;border-radius:9px;")
+        qr_wrap.setStyleSheet("background:white;border:1px solid #cbd9bb;border-radius:6px;")
         qr_box = QVBoxLayout(qr_wrap)
         qr_box.setContentsMargins(3, 3, 3, 3)
         self.qr = _QrView()
+        self.qr.setFixedSize(114, 114)
         qr_box.addWidget(self.qr)
-        text = QVBoxLayout()
-        text.setSpacing(4)
-        self.btn_renew = _button("换码", _link_css())
-        self.btn_renew.clicked.connect(self._renew_code)
-        text.addWidget(self.btn_renew, 0, Qt.AlignLeft)
-        text.addStretch(1)
-        body.addWidget(qr_wrap, 0, Qt.AlignTop)
-        body.addLayout(text, 1)
-        box.addLayout(body)
-        box.addStretch(1)
-        foot = QHBoxLayout()
-        foot.setSpacing(12)
+        box.addWidget(qr_wrap, 0, Qt.AlignLeft)
         self.lbl_addr = QLabel("")
-        self.lbl_ttl = QLabel("")
-        for label in (self.lbl_addr, self.lbl_ttl):
-            label.setStyleSheet(
-                "color:#192c2c;font-family:Consolas,monospace;font-size:12px;"
-            )
-        foot.addWidget(self.lbl_addr, 1)
-        foot.addWidget(self.lbl_ttl, 0, Qt.AlignRight)
-        rule = QFrame()
-        rule.setFixedHeight(1)
-        rule.setStyleSheet("background:#c6d5b4;border:none;")
-        box.addWidget(rule)
-        box.addSpacing(9)
-        box.addLayout(foot)
+        self.lbl_addr.setWordWrap(True)
+        self.lbl_addr.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.lbl_addr.setStyleSheet(
+            "color:#192c2c;font-family:Consolas,monospace;font-size:12px;"
+        )
+        box.addWidget(self.lbl_addr)
         self._qr_wrap = qr_wrap
         return card
 
     def _build_files(self) -> QWidget:
         page = QWidget()
         page.setStyleSheet("background:transparent;")
-        box = QVBoxLayout(page)
+        page_box = QVBoxLayout(page)
+        page_box.setContentsMargins(0, 0, 0, 0)
+        page_box.setSpacing(10)
+
+        self._files_row = QBoxLayout(QBoxLayout.LeftToRight)
+        self._files_row.setContentsMargins(0, 0, 0, 0)
+        self._files_row.setSpacing(12)
+
+        left = QWidget()
+        left.setStyleSheet("background:transparent;")
+        box = QVBoxLayout(left)
         box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(13)
+        box.setSpacing(8)
         head = QHBoxLayout()
         title = QLabel("文件箱")
         title.setStyleSheet("color:#192c2c;background:transparent;font-size:20px;font-weight:700;")
@@ -839,26 +790,58 @@ class PageYun(QWidget):
         filters.addStretch(1)
         box.addLayout(filters)
         self._paint_filters()
+        box.addStretch(1)
+
+        right = QWidget()
+        right.setStyleSheet("background:transparent;")
+        right.setMinimumWidth(120)
+        side = QVBoxLayout(right)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(4)
+        side.addWidget(self._build_drop(), 1)
+        side.addWidget(self.bar)
+
+        self._files_left = left
+        self._files_right = right
+        self._files_row.addWidget(left, 7)
+        self._files_row.addWidget(right, 3)
+        page_box.addLayout(self._files_row)
+
         self.lbl_inbox_status = QLabel("")
         self.lbl_inbox_status.setWordWrap(True)
         self.lbl_inbox_status.setStyleSheet("color:#526461;background:transparent;font-size:13px;")
         self.lbl_inbox_status.hide()
-        box.addWidget(self.lbl_inbox_status)
+        page_box.addWidget(self.lbl_inbox_status)
+        self.lbl_file_empty = QLabel("还没有文件。")
+        self.lbl_file_empty.setStyleSheet("color:#526461;background:transparent;font-size:13px;")
+        page_box.addWidget(self.lbl_file_empty)
         self._file_host = QWidget()
         self._file_host.setStyleSheet("background:transparent;")
         self._file_grid = QGridLayout(self._file_host)
         self._file_grid.setContentsMargins(0, 0, 0, 0)
         self._file_grid.setHorizontalSpacing(8)
         self._file_grid.setVerticalSpacing(8)
-        self.lbl_file_empty = QLabel("还没有文件。")
-        self.lbl_file_empty.setStyleSheet("color:#526461;background:transparent;font-size:13px;")
-        box.addWidget(self.lbl_file_empty)
-        box.addWidget(self._file_host)
-        self._file_host.hide()
+        file_scroll = _PageScroll()
+        file_scroll.setWidgetResizable(True)
+        file_scroll.setFrameShape(QFrame.NoFrame)
+        file_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        file_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        file_scroll.setStyleSheet(
+            "QScrollArea{background:transparent;border:none;}"
+            "QScrollBar:vertical{width:10px;background:#f6e4d0;margin:0;border-radius:5px;}"
+            "QScrollBar::handle:vertical{background:#e8833a;border-radius:5px;min-height:24px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;width:0;}"
+            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:#f6e4d0;}"
+        )
+        file_scroll.viewport().setStyleSheet("background:transparent;")
+        file_scroll.setWidget(self._file_host)
+        file_scroll.hide()
+        self._file_scroll = file_scroll
+        page_box.addWidget(file_scroll)
         self.btn_more = _button("显示更早的文件", _outline_css())
         self.btn_more.clicked.connect(lambda: self._load_more("file"))
         self.btn_more.hide()
-        box.addWidget(self.btn_more, 0, Qt.AlignLeft)
+        page_box.addWidget(self.btn_more, 0, Qt.AlignLeft)
         return page
 
     def _build_notes(self) -> QFrame:
@@ -871,15 +854,33 @@ class PageYun(QWidget):
         box.setContentsMargins(8, 8, 8, 8)
         box.setSpacing(8)
         head = QHBoxLayout()
+        head.setSpacing(8)
         title = QLabel("信息箱")
         title.setStyleSheet("color:#192c2c;background:transparent;font-size:20px;font-weight:700;")
-        self.note_search = QLineEdit()
-        self.note_search.setPlaceholderText("搜索信息")
-        self.note_search.setFixedWidth(220)
-        self.note_search.setStyleSheet(self._field_css())
-        self.note_search.textChanged.connect(self._search_changed)
-        head.addWidget(title, 1)
-        head.addWidget(self.note_search)
+        self.draft = QPlainTextEdit()
+        self.draft.setPlaceholderText("输入、搜索或粘贴一条信息…")
+        self.draft.setFixedHeight(39)
+        self.draft.setMinimumWidth(160)
+        self.draft.setStyleSheet(
+            "QPlainTextEdit{background:white;color:#192c2c;border:1px solid #d4dcd4;"
+            "border-radius:9px;padding:6px 10px;font-size:16px;}"
+            "QPlainTextEdit:focus{border:2px solid #8ba684;}"
+        )
+        self.draft.installEventFilter(self)
+        self.draft.textChanged.connect(self._grow_draft)
+        self.draft.textChanged.connect(self._search_changed)
+        self.btn_send_text = _button("添加", _primary_css())
+        self.btn_send_text.setFixedHeight(39)
+        self.btn_send_text.clicked.connect(self._send_text)
+        self.btn_paste = _button("粘贴", _paste_css())
+        self.btn_paste.setFixedHeight(39)
+        self.btn_paste.setMinimumWidth(72)
+        self.btn_paste.clicked.connect(self._paste_text)
+        head.addWidget(title, 0, Qt.AlignTop)
+        head.addStretch(1)
+        head.addWidget(self.draft, 1, Qt.AlignTop)
+        head.addWidget(self.btn_send_text, 0, Qt.AlignTop)
+        head.addWidget(self.btn_paste, 0, Qt.AlignTop)
         self.lbl_note_status = QLabel("点击任意一条即可复制全文。")
         self.lbl_note_status.setWordWrap(True)
         self.lbl_note_status.setStyleSheet("color:#526461;background:transparent;font-size:13px;")
@@ -915,8 +916,10 @@ class PageYun(QWidget):
     def _build_manage(self) -> QFrame:
         card = QFrame()
         card.setObjectName("YunManage")
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         card.setStyleSheet(
-            "QFrame#YunManage{background:#fffef9;border:1px solid #d4dcd4;border-radius:14px;}"
+            "QFrame#YunManage{background:#eef5e3;border:1px solid #d4dcd4;border-radius:14px;}"
+            "QFrame#YunManage QLabel{background:transparent;}"
         )
         box = QVBoxLayout(card)
         box.setContentsMargins(16, 16, 16, 16)
@@ -938,15 +941,30 @@ class PageYun(QWidget):
         self._device_grid.setContentsMargins(0, 0, 0, 0)
         self._device_grid.setHorizontalSpacing(8)
         self._device_grid.setVerticalSpacing(8)
+        self.btn_folder = _button("数据", _outline_css())
+        self.btn_folder.clicked.connect(self._open_folder)
         self.btn_stop = _button("停止传输站", _outline_css())
         self.btn_stop.clicked.connect(self._stop_station)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addWidget(self.btn_folder, 0, Qt.AlignVCenter)
+        actions.addWidget(self.btn_stop, 0, Qt.AlignVCenter)
+        actions.addStretch(1)
         self.lbl_transport = QLabel("15 分钟无操作会断开")
         self.lbl_transport.setWordWrap(True)
         self.lbl_transport.setStyleSheet("color:#526461;background:transparent;font-size:13px;")
+        self.lbl_members = QLabel("房间里的角色")
+        self.lbl_members.setStyleSheet("color:#192c2c;background:transparent;font-size:15px;font-weight:700;")
+        self.lbl_members.hide()
+        self._device_host.hide()
         box.addLayout(head)
+        box.addWidget(self.lbl_members)
         box.addWidget(self._device_host)
-        box.addWidget(self.btn_stop, 0, Qt.AlignLeft)
+        box.addLayout(actions)
         box.addWidget(self.lbl_transport)
+        self.pair = self._build_pair()
+        box.addWidget(self.pair)
+        box.addStretch(1)
         card.hide()
         return card
 
@@ -995,10 +1013,9 @@ class PageYun(QWidget):
         self.home.show()
         self.lbl_gate.setText(message)
         self.lbl_connection.setText(connection)
+        self.manage.show()
         self.pair.show()
-        self.manage.hide()
         self.btn_folder.hide()
-        self.btn_leave.hide()
         if connection == "正在连接":
             self.who_name.setText("正在连接…")
         self.btn_start.setEnabled(not self._booting)
@@ -1100,15 +1117,13 @@ class PageYun(QWidget):
     def _on_body_resize(self):
         wide = self._body.width() >= 720
         direction = QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom
-        for band in (self._role_row, self._send_row):
+        bands = [self._role_row, self._send_row]
+        files_row = getattr(self, "_files_row", None)
+        if files_row is not None:
+            bands.append(files_row)
+        for band in bands:
             if band.direction() != direction:
                 band.setDirection(direction)
-        if wide:
-            self.pair.setMinimumWidth(280)
-            self.pair.setMaximumWidth(460)
-        else:
-            self.pair.setMinimumWidth(0)
-            self.pair.setMaximumWidth(16777215)
         self._reflow_files()
         self._reflow_devices()
 
@@ -1152,7 +1167,7 @@ class PageYun(QWidget):
             yun_host.clear_remote()
             self._online = False
             self._admin = False
-            self.btn_leave.hide()
+            self._host_key = None
         if self._online and self._admin:
             self._push_announce()
             return
@@ -1289,7 +1304,7 @@ class PageYun(QWidget):
             hosts.append(local)
         for item in self._browser.snapshot():
             hosts.append(item)
-        key = tuple(
+        key = (yun_host.remote_endpoint(),) + tuple(
             (
                 item.get("id"), item.get("name"), item.get("ip"), item.get("port"),
                 item.get("url"), bool(item.get("mine")), bool(item.get("need_pw")),
@@ -1341,14 +1356,36 @@ class PageYun(QWidget):
             change.clicked.connect(self._change_password)
             row.addWidget(change, 0, Qt.AlignVCenter)
         else:
-            button = _button("加入", _primary_css())
-            if host.get("need_pw"):
-                button.setToolTip("需要房间密码")
-            button.clicked.connect(
-                lambda _=False, url=host.get("url") or "", need=bool(host.get("need_pw")): self._join_link(url, need_pw=need)
-            )
+            joined = self._is_joined_host(host)
+            button = _button("离开" if joined else "加入", _outline_css() if joined else _primary_css())
+            if joined:
+                button.setToolTip("离开这个房间")
+                button.clicked.connect(self._leave_remote)
+            else:
+                if host.get("need_pw"):
+                    button.setToolTip("需要房间密码")
+                button.clicked.connect(
+                    lambda _=False, url=host.get("url") or "", need=bool(host.get("need_pw")): self._join_link(url, need_pw=need)
+                )
             row.addWidget(button, 0, Qt.AlignVCenter)
         return card
+
+    def _is_joined_host(self, host: dict) -> bool:
+        rhost, rport = yun_host.remote_endpoint()
+        if not rhost or not rport:
+            return False
+        ip = str(host.get("ip") or "")
+        try:
+            port = int(host.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        if ip and port:
+            return ip.casefold() == rhost.casefold() and port == rport
+        url = str(host.get("url") or "")
+        parts = urlsplit(url)
+        name = parts.hostname or ""
+        p = parts.port or yun_host.PORT
+        return bool(name) and name.casefold() == rhost.casefold() and int(p) == rport
 
     def _ask_join_password(self):
         text, ok = QInputDialog.getText(self, "加入主机", "房间密码：")
@@ -1451,8 +1488,9 @@ class PageYun(QWidget):
         self._online = False
         self._admin = False
         self._stopped = False
-        self.btn_leave.hide()
         self._clear_station_views()
+        self._host_key = None
+        self._refresh_hosts()
         self._boot()
 
     def _finish_join(self, me: dict):
@@ -1480,25 +1518,34 @@ class PageYun(QWidget):
         self._status("")
         self._sync(reset=True)
 
-    def _search_changed(self, _text):
+    def _note_query(self) -> str:
+        draft = getattr(self, "draft", None)
+        return draft.toPlainText() if draft is not None else ""
+
+    def _search_changed(self, _text=""):
         self._search_timer.start()
 
     def _poll_tick(self):
-        if self._closing or self._joining or not self.isVisible() or self._uploading or self._viewer is not None:
+        if self._closing or self._joining or not self.isVisible() or self._uploading:
             return
         if not self._online:
             return
         self._sync(reset=False, known=True)
 
     def _tick_code(self):
-        if not self._online or not self._expires:
-            self.lbl_ttl.setText("")
+        """二维码到期前在后台换码，界面上不再显示倒计时。"""
+        if not self._online or not self._expires or self._closing or self._joining:
             return
-        left = max(0, int(self._expires) - int(datetime.now().timestamp()))
-        self.lbl_ttl.setText("正在换码" if left <= 0 else "有效 " + _clock(left))
+        left = int(self._expires) - int(datetime.now().timestamp())
+        if left <= 15 and not self._renewing:
+            self._renewing = True
+            self._renew_code()
 
     def _clear_station_views(self):
         """换主机时先清掉上一边的文件箱、信息箱和共享文本。"""
+        self._old_host_noted = False
+        self._me_info = {}
+        self._devices_data = []
         self._doc_timer.stop()
         self._doc_dirty = False
         self._doc_rev = -1
@@ -1512,6 +1559,11 @@ class PageYun(QWidget):
         self._note_key = ""
         self._file_paged = False
         self._note_paged = False
+        self._invite_url = ""
+        self._expires = 0
+        self.qr.set_matrix(None)
+        self._device_key = None
+        self._set_devices([])
         self._render_files()
         self._render_notes()
 
@@ -1586,7 +1638,7 @@ class PageYun(QWidget):
         file_key = self._file_key if known and not reset else ""
         note_key = self._note_key if known and not reset else ""
         file_query = self.search.text()
-        note_query = self.note_search.text()
+        note_query = self._note_query()
         category = self._category
         self._sync_job += 1
         job = self._sync_job
@@ -1595,8 +1647,20 @@ class PageYun(QWidget):
         def run():
             me = yun_host.get_json("/api/me")
             admin = bool(isinstance(me, dict) and me.get("admin"))
-            invite = yun_host.get_json("/api/admin/invite") if admin else {}
-            devices = yun_host.get_json("/api/admin/devices") if admin else []
+            invite = {}
+            devices = None
+            members = None
+            if admin:
+                invite = yun_host.get_json("/api/admin/invite")
+                devices = yun_host.get_json("/api/admin/devices")
+            elif yun_host.remote_active():
+                # 对方若是旧版程序，没有这两个接口，得到 None，访客页就不显示这两张卡。
+                try:
+                    members = yun_host.get_json_optional("/api/members")
+                    got = yun_host.get_json_optional("/api/invite")
+                    invite = got if isinstance(got, dict) else {}
+                except yun_host.YunError:
+                    log.warning("读取房间角色或邀请码失败", exc_info=True)
             files = notes = None
             doc = None
             doc_error = ""
@@ -1615,7 +1679,7 @@ class PageYun(QWidget):
                     params["known"] = note_key
                 notes = yun_host.get_json("/api/items?" + urlencode(params))
             return {
-                "me": me, "invite": invite, "devices": devices,
+                "me": me, "invite": invite, "devices": devices, "members": members,
                 "files": files, "notes": notes, "doc": doc, "doc_error": doc_error,
             }
 
@@ -1631,7 +1695,7 @@ class PageYun(QWidget):
             category = self._category
         else:
             self._note_paged = True
-            query = self.note_search.text()
+            query = self._note_query() if kind == "text" else self.search.text()
             category = "all"
         before = str(items[-1].get("id") or "")
         self._sync_job += 1
@@ -1648,7 +1712,8 @@ class PageYun(QWidget):
         self._submit(token, run)
 
     def _renew_code(self):
-        self._submit(("renew", 0, False), lambda: yun_host.post_json("/api/admin/invite", {}))
+        path = "/api/invite" if yun_host.remote_active() else "/api/admin/invite"
+        self._submit(("renew", 0, False), lambda: yun_host.post_json(path, {}))
 
     def _open_folder(self):
         self._submit(("folder", 0, False), lambda: yun_host.post_json("/api/admin/folder", {}))
@@ -1770,6 +1835,8 @@ class PageYun(QWidget):
             self._finish_text(value or "")
         elif name == "join":
             self._finish_join(value or {})
+        elif name == "rfetch":
+            self._finish_fetch(value or {})
         elif name == "doc":
             self._finish_doc(value or {})
         elif name == "act":
@@ -1822,6 +1889,8 @@ class PageYun(QWidget):
                 return
             if error:
                 self._say(error)
+        elif name == "renew":
+            self._renewing = False
         elif name == "join":
             self._joining = False
             self._set_create_button()
@@ -1834,6 +1903,9 @@ class PageYun(QWidget):
                     self._boot()
             else:
                 self.lbl_connection.setText("未加入")
+        elif name == "rfetch":
+            self._fetching = False
+            self._status(error)
         elif name == "open":
             self._status(error)
             item = getattr(self, "_pending_open", None)
@@ -1855,6 +1927,7 @@ class PageYun(QWidget):
             self._say(extra)
         self._sync(reset=True)
 
+    @_guarded
     def _apply_sync(self, token, payload: dict):
         if self._joining:
             return
@@ -1869,6 +1942,16 @@ class PageYun(QWidget):
             self._apply_invite(payload["invite"])
         if payload.get("devices") is not None and not append_kind:
             self._set_devices(payload.get("devices") or [])
+        if self._guest_view and not self._admin and not append_kind:
+            members = payload.get("members")
+            invite_ok = bool(payload.get("invite"))
+            self.pair.setVisible(invite_ok)
+            self.manage.setVisible(invite_ok)
+            if isinstance(members, list):
+                self._set_devices(members)
+            elif not invite_ok and payload.get("me") and not getattr(self, "_old_host_noted", False):
+                self._old_host_noted = True
+                log.info("对方传输站是旧版，没有角色列表和邀请码接口，这两张卡先不显示")
         if append_kind in ("", "file"):
             self._take_list("file", payload.get("files"), append_kind == "file")
         if append_kind in ("", "text"):
@@ -1907,18 +1990,28 @@ class PageYun(QWidget):
         self._admin = me.get("admin") is True
         self._show_home()
         guest = yun_host.remote_active()
-        self.pair.setVisible(self._admin)
-        self.manage.setVisible(self._admin)
+        if self._admin:
+            self._guest_view = False
+            self._set_members_readonly(False)
+            self.pair.setVisible(True)
+            self.manage.setVisible(True)
+        elif not self._guest_view:
+            # 访客：二维码和角色列表要等对方的接口有数据才显示（见 _apply_sync）。
+            self._guest_view = True
+            self._set_members_readonly(True)
+            self.pair.hide()
+            self.manage.hide()
         self.btn_folder.setVisible(self._admin)
-        self.btn_leave.setVisible(guest)
         self._set_create_button()
-        name = str(me.get("name") or "")
-        suffix = "文件保存在 Windows 电脑" if self._admin else "已加入对方的传输站"
-        self.who_name.setText(f"{name} · {suffix}" if name else suffix)
-        self.who_avatar.setPixmap(_avatar_pixmap(me.get("avatar"), 36))
-        title = _avatar_title(me.get("avatar"))
-        if title:
-            self.who_avatar.setToolTip(title)
+        self._refresh_hosts()
+        self._me_info = me
+        if self._admin:
+            self.who_name.setText("文件存于本机")
+        else:
+            self.who_name.setText("文件在对方电脑")
+        # 至少先画出本机头像；完整角色列表由 _set_devices 补上。
+        if not getattr(self, "_devices_data", None):
+            self._set_devices([])
         url = str(me.get("url") or "")
         host = urlsplit(url).netloc
         if host and not host.startswith("127.0.0.1") and host != "localhost":
@@ -1926,7 +2019,16 @@ class PageYun(QWidget):
         else:
             self.lbl_addr.setText("")
 
+    def _set_members_readonly(self, on: bool):
+        """访客看到的角色卡：只读，没有昵称、解除配对和停止传输站。"""
+        self._members_readonly = bool(on)
+        for widget in (self.edit_nick, self.btn_random_nick, self.btn_folder, self.btn_stop, self.lbl_transport):
+            widget.setVisible(not on)
+        self.lbl_members.hide()
+        self._device_host.hide()
+
     def _apply_invite(self, invite: dict, matrix=None):
+        self._renewing = False
         url = str(invite.get("url") or "")
         try:
             self._expires = int(invite.get("expires") or 0)
@@ -1975,9 +2077,15 @@ class PageYun(QWidget):
             self._file_host.hide()
             self.lbl_file_empty.setText("没有匹配的记录。" if searching else "还没有文件。")
             self.lbl_file_empty.show()
+            scroll = getattr(self, "_file_scroll", None)
+            if scroll is not None:
+                scroll.hide()
             self._file_sig = None
             return
         self.lbl_file_empty.hide()
+        scroll = getattr(self, "_file_scroll", None)
+        if scroll is not None:
+            scroll.show()
         self._file_host.show()
         for item in self._file_items:
             self._cards.append(self._file_card(item))
@@ -2002,7 +2110,7 @@ class PageYun(QWidget):
             if widget is not None:
                 widget.setParent(None)
                 widget.deleteLater()
-        searching = bool(self.note_search.text().strip())
+        searching = bool(self._note_query())
         if not self._note_items:
             self._note_pin = False
             scroll.hide()
@@ -2061,7 +2169,7 @@ class PageYun(QWidget):
         box.setSpacing(4)
         # 样式表会把普通 QLabel 的高度撑开，第一行文字就上下留出一大块空白。
         head_host = QWidget()
-        head_host.setFixedHeight(14)
+        head_host.setFixedHeight(18)
         head_host.setStyleSheet("background:transparent;")
         head = QHBoxLayout(head_host)
         head.setContentsMargins(0, 0, 0, 0)
@@ -2072,35 +2180,41 @@ class PageYun(QWidget):
         size = QLabel(_size_text(item.get("size")))
         size.setFixedHeight(14)
         size.setStyleSheet("color:#182125;font-size:11px;background:transparent;")
-        head.addWidget(kind, 0, Qt.AlignVCenter)
-        head.addStretch(1)
-        head.addWidget(size, 0, Qt.AlignVCenter)
         title = str(item.get("name") or "")
+        remove_btn = _button("×", _action_css(True))
+        remove_btn.setFixedSize(18, 18)
+        remove_btn.setToolTip("删除 " + title[:80])
+        head.addWidget(kind, 0, Qt.AlignVCenter)
+        head.addWidget(size, 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        head.addWidget(remove_btn, 0, Qt.AlignTop)
         name = _ElideLabel(title, "#182125")
         name_h = max(16, name.minimumHeight())
         name.setFixedHeight(name_h)
         name.setToolTip(f"{title}\n{item.get('sender') or ''} · {_when(item.get('created'))}")
+        if category == "image":
+            open_text = "预览"
+        elif category in ("music", "video"):
+            open_text = "播放"
+        else:
+            open_text = "打开"
         actions = QHBoxLayout()
         actions.setSpacing(4)
-        open_btn = _button("打开", _action_css())
+        open_btn = _button(open_text, _action_css())
         open_btn.setFixedHeight(22)
-        open_btn.setToolTip("打开 " + title[:80])
+        open_btn.setToolTip(open_text + " " + title[:80])
         save_btn = _button("↓", _action_css())
-        save_btn.setFixedSize(22, 22)
+        save_btn.setFixedSize(40, 22)
         save_btn.setToolTip("下载 " + title[:80])
-        remove_btn = _button("×", _action_css(True))
-        remove_btn.setFixedSize(22, 22)
-        remove_btn.setToolTip("删除 " + title[:80])
         open_btn.clicked.connect(lambda _=False, it=item: self._open_item(it))
         save_btn.clicked.connect(lambda _=False, it=item: self._download_item(it))
         remove_btn.clicked.connect(lambda _=False, it=item: self._delete_item(it))
         actions.addWidget(open_btn, 1)
         actions.addWidget(save_btn, 0)
-        actions.addWidget(remove_btn, 0)
         box.addWidget(head_host)
         box.addWidget(name)
         box.addLayout(actions)
-        card.setFixedHeight(6 + 6 + 14 + 4 + name_h + 4 + 22)
+        card.setFixedHeight(6 + 6 + 18 + 4 + name_h + 4 + 22)
         return card
 
     def _note_row(self, item: dict) -> QFrame:
@@ -2163,7 +2277,10 @@ class PageYun(QWidget):
         cards = [card for card in self._cards if card is not None]
         if not cards:
             return
-        width = self._file_host.width()
+        scroll = getattr(self, "_file_scroll", None)
+        width = self._file_host.width() if self._file_host.isVisible() else 0
+        if width < 40 and scroll is not None:
+            width = scroll.viewport().width()
         if width < 40:
             width = self.files_page.width()
         if width < 40:
@@ -2175,8 +2292,10 @@ class PageYun(QWidget):
         cols = max(1, (width + gap) // (card_w + gap))
         rows = (len(cards) + cols - 1) // cols
         card_h = cards[0].height() or 76
-        height = rows * card_h + max(0, rows - 1) * 8
-        sig = (id(cards[0]), len(cards), cols, card_w)
+        height = rows * card_h + max(0, rows - 1) * gap
+        visible = min(rows, 4)
+        view_h = visible * card_h + max(0, visible - 1) * gap
+        sig = (id(cards[0]), len(cards), cols, card_w, view_h)
         if sig == self._file_sig and self._file_host.height() == height:
             return
         self._file_sig = sig
@@ -2190,39 +2309,87 @@ class PageYun(QWidget):
             self._file_grid.setColumnStretch(col, 1 if col == cols else 0)
         for row in range(rows + 4):
             self._file_grid.setRowStretch(row, 0)
+        self._file_host.setMinimumHeight(height)
         self._file_host.setFixedHeight(height)
+        if scroll is not None:
+            scroll.setFixedHeight(view_h)
+            scroll.setVerticalScrollBarPolicy(
+                Qt.ScrollBarAsNeeded if rows > 4 else Qt.ScrollBarAlwaysOff
+            )
+            scroll.show()
+
+    def _self_member(self, me=None) -> dict:
+        me = me if isinstance(me, dict) else (getattr(self, "_me_info", None) or {})
+        return {
+            "label": str(me.get("name") or ""),
+            "avatar": me.get("avatar"),
+            "host": me.get("admin") is True,
+            "self": True,
+        }
+
+    def _is_self_member(self, dev: dict) -> bool:
+        if dev.get("self"):
+            return True
+        if self._admin:
+            return bool(dev.get("host"))
+        me = getattr(self, "_me_info", None) or {}
+        mine = str(me.get("avatar") or "")
+        theirs = str(dev.get("avatar") or "")
+        if mine and theirs and mine == theirs:
+            return True
+        name = str(me.get("name") or "")
+        return bool(name) and str(dev.get("label") or "") == name and not dev.get("host")
+
+    def _order_members(self, devices):
+        items = [dev for dev in (devices or []) if isinstance(dev, dict)]
+        own = [dev for dev in items if self._is_self_member(dev)]
+        others = [dev for dev in items if not self._is_self_member(dev)]
+        if not own:
+            me = getattr(self, "_me_info", None) or {}
+            if me.get("avatar") or me.get("name"):
+                own = [self._self_member(me)]
+        return own + others
 
     def _set_devices(self, devices):
         if not isinstance(devices, list):
             devices = []
         try:
             import json
-            key = json.dumps(devices, ensure_ascii=False, sort_keys=True)
+            key = ("ro" if self._members_readonly else "rw") + json.dumps(devices, ensure_ascii=False, sort_keys=True)
         except TypeError:
             key = None
         if key is not None and key == self._device_key:
             return
         self._device_key = key
-        self._clear_grid(self._device_grid)
-        self._devices = [self._device_card(dev) for dev in devices]
+        self._devices_data = devices
+        members = self._order_members(devices)
+        self._devices = [self._person_chip(dev) for dev in members]
+        self._paint_people(self._devices)
+        self._device_host.setFixedHeight(0)
         self._device_sig = None
-        self._reflow_devices()
 
-    def _device_card(self, dev: dict) -> QFrame:
+    def _person_chip(self, dev: dict) -> QFrame:
         card = QFrame()
-        card.setObjectName("YunDevice")
+        card.setObjectName("YunPerson")
         card.setStyleSheet(
-            "QFrame#YunDevice{background:#f8faf4;border:1px solid #e0e4d9;border-radius:10px;}"
+            "QFrame#YunPerson{background:#f8faf4;border:1px solid #c5d0c2;border-radius:8px;}"
         )
-        card.setFixedSize(52, 52)
+        card.setFixedSize(42, 42)
         label = str(dev.get("label") or "")
-        card.setToolTip(("本机 · " if dev.get("host") else "") + label)
+        if self._is_self_member(dev):
+            prefix = "本机 · "
+        elif dev.get("host"):
+            prefix = "主机 · "
+        else:
+            prefix = ""
+        card.setToolTip(prefix + label)
         grid = QGridLayout(card)
-        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setContentsMargins(2, 2, 2, 2)
         grid.setSpacing(0)
         avatar = _avatar(dev.get("avatar"), 36)
         grid.addWidget(avatar, 0, 0, Qt.AlignCenter)
-        if not dev.get("host"):
+        # 管理员仍可在头像上解除配对；本机/主机头像没有 ×。
+        if not self._members_readonly and not dev.get("host") and not dev.get("self") and dev.get("id"):
             button = _button("×", (
                 "QPushButton{background:#ffffff;color:#852c23;border:1px solid #e0e4d9;"
                 "border-radius:8px;padding:0;font-size:12px;font-weight:700;}"
@@ -2234,33 +2401,21 @@ class PageYun(QWidget):
             grid.addWidget(button, 0, 0, Qt.AlignTop | Qt.AlignRight)
         return card
 
-    def _reflow_devices(self):
-        cards = self._devices
-        if not cards:
-            self._device_host.setFixedHeight(0)
-            return
-        width = self._device_host.width()
-        if width < 40:
-            width = max(52, self.manage.width() - 32)
-        if width < 40:
-            width = max(52, self._body.width() - 40)
-        gap = 8
-        card_w = 52
-        cols = max(1, (width + gap) // (card_w + gap))
-        rows = (len(cards) + cols - 1) // cols
-        height = rows * 52 + max(0, rows - 1) * gap
-        sig = (id(cards[0]), len(cards), cols)
-        if sig == self._device_sig and self._device_host.height() == height:
-            return
-        self._device_sig = sig
-        while self._device_grid.count():
-            self._device_grid.takeAt(0)
-        for index, card in enumerate(cards):
-            self._device_grid.addWidget(card, index // cols, index % cols, Qt.AlignLeft | Qt.AlignTop)
-        for col in range(max(12, cols + 1)):
-            self._device_grid.setColumnStretch(col, 1 if col == cols else 0)
-        self._device_host.setFixedHeight(height)
+    def _paint_people(self, chips):
+        while self._people_row.count():
+            item = self._people_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._people_row.addStretch(1)
+        for chip in chips:
+            self._people_row.addWidget(chip, 0, Qt.AlignVCenter)
 
+    def _reflow_devices(self):
+        return
+
+    @_guarded
     def _open_item(self, item: dict):
         preview = str(item.get("preview") or "")
         name = str(item.get("name") or "")
@@ -2285,8 +2440,46 @@ class PageYun(QWidget):
             return
         self._show_viewer(item)
 
-    def _open_native(self, item: dict):
-        path = yun_host.local_file(int(item.get("id") or 0))
+    @_guarded
+    def _fetch_remote(self, item: dict, then: str):
+        """已加入对方的传输站时，预览和打开都要去对方取文件。
+        不能读本机收件箱：两边的条目编号会撞，会显示成本机另一份同编号的文件。"""
+        if self._fetching:
+            self._status("正在取预览，请稍候。")
+            return
+        self._fetching = True
+        self._status("正在从对方电脑取预览…")
+        item_id = int(item.get("id") or 0)
+        name = str(item.get("name") or "")
+        size = int(item.get("size") or 0)
+        created = int(item.get("created") or 0)
+
+        def run():
+            res = yun_host.fetch_preview(item_id, name, size, created)
+            return {"item": item, "res": res, "then": then}
+
+        self._submit(("rfetch", 0, False), run)
+
+    @_guarded
+    def _finish_fetch(self, info: dict):
+        self._fetching = False
+        self._status("")
+        if self._closing or not yun_host.remote_active():
+            return
+        item = info.get("item") or {}
+        res = info.get("res") or {}
+        if info.get("then") == "native":
+            self._open_native(item, res.get("path"))
+        else:
+            self._show_viewer(item, res)
+
+    @_guarded
+    def _open_native(self, item: dict, path=None):
+        if path is None and yun_host.remote_active() and item.get("kind") != "text":
+            self._fetch_remote(item, "native")
+            return
+        if path is None:
+            path = yun_host.local_file(int(item.get("id") or 0))
         if path is None:
             self._status(self._missing_file())
             return
@@ -2297,10 +2490,18 @@ class PageYun(QWidget):
             return
         self._status(f"已在电脑上打开“{item.get('name') or ''}”。")
 
-    def _show_viewer(self, item: dict):
+    @_guarded
+    def _show_viewer(self, item: dict, fetched=None):
         if self._viewer is not None:
-            return
+            if self._raise_viewer():
+                return
         preview = str(item.get("preview") or "")
+        remote = yun_host.remote_active() and item.get("kind") != "text"
+        fetchable = preview == "plain" or preview.startswith(("image/", "audio/", "video/"))
+        if remote and fetched is None and fetchable:
+            self._fetch_remote(item, "viewer")
+            return
+        fetched = fetched if isinstance(fetched, dict) else {}
         title = f"{item.get('sender') or ''} 的信息" if item.get("kind") == "text" else str(item.get("name") or "")
         dialog = QDialog(self)
         dialog.setWindowTitle(title or "文件传输站")
@@ -2327,10 +2528,16 @@ class PageYun(QWidget):
         truncated = False
         path = None
         if item.get("kind") != "text":
-            path = yun_host.local_file(int(item.get("id") or 0))
+            if remote:
+                path = fetched.get("path")
+            else:
+                path = yun_host.local_file(int(item.get("id") or 0))
         if item.get("kind") == "text" or preview in ("note", "plain"):
             if item.get("kind") == "text":
                 body = str(item.get("text") or "")
+            elif remote:
+                body = str(fetched.get("text") or "")
+                truncated = bool(fetched.get("truncated"))
             elif path is None:
                 body = ""
                 self._status(self._missing_file())
@@ -2344,8 +2551,12 @@ class PageYun(QWidget):
             text_box.setReadOnly(True)
             text_box.setMinimumHeight(220)
             box.addWidget(text_box, 1)
-        elif preview.startswith("image/") and path is not None:
-            pix = QPixmap(str(path))
+        elif preview.startswith("image/") and (path is not None or fetched.get("kind") == "bytes"):
+            if fetched.get("kind") == "bytes":
+                pix = QPixmap()
+                pix.loadFromData(fetched.get("data") or b"")
+            else:
+                pix = QPixmap(str(path))
             if pix.isNull():
                 box.addWidget(self._muted("此设备无法预览该格式，可下载原件后打开。"))
             else:
@@ -2357,7 +2568,7 @@ class PageYun(QWidget):
                 box.addWidget(image)
         elif (preview.startswith("audio/") or preview.startswith("video/")) and path is not None:
             self._add_player(dialog, box, path, preview.startswith("video/") and item.get("category") != "music")
-        elif path is None and item.get("kind") != "text":
+        elif path is None and item.get("kind") != "text" and not remote:
             box.addWidget(self._muted(self._missing_file()))
         else:
             info = f"{_CAT_NAME.get(item.get('category'), '')} · {_size_text(item.get('size'))}。下载后，可用设备上的关联应用打开。"
@@ -2384,7 +2595,7 @@ class PageYun(QWidget):
         buttons.addWidget(save)
         if path is not None and not preview.startswith("image/"):
             native = _button("用系统打开", _outline_css())
-            native.clicked.connect(lambda: self._open_native(item))
+            native.clicked.connect(lambda _=False, p=path: self._open_native(item, p))
             buttons.addWidget(native)
         if item.get("kind") == "text":
             remove = _button("删除信息", _outline_css())
@@ -2393,9 +2604,28 @@ class PageYun(QWidget):
         buttons.addStretch(1)
         box.addLayout(buttons)
         dialog.resize(640, 460 if text_box is not None else 360)
+        # 非模态：预览开着时截图等其它功能照常用（模态框会把遮罩的鼠标键盘全挡掉）。
+        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
         self._viewer = dialog
-        dialog.finished.connect(self._close_viewer)
-        dialog.exec_()
+        dialog.finished.connect(lambda _code=0, d=dialog: self._close_viewer(d))
+        dialog.destroyed.connect(lambda _obj=None, d=dialog: self._close_viewer(d))
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _raise_viewer(self) -> bool:
+        """已有预览窗就把它提到前面。窗口已被销毁则清掉引用，返回 False。"""
+        viewer = self._viewer
+        try:
+            if viewer.isMinimized():
+                viewer.showNormal()
+            viewer.show()
+            viewer.raise_()
+            viewer.activateWindow()
+            return True
+        except RuntimeError:
+            self._viewer = None
+            return False
 
     def _add_player(self, dialog, box, path: Path, video: bool):
         try:
@@ -2468,8 +2698,9 @@ class PageYun(QWidget):
         label.setStyleSheet("color:#526461;font-size:14px;")
         return label
 
-    def _close_viewer(self):
-        self._viewer = None
+    def _close_viewer(self, dialog=None):
+        if dialog is None or self._viewer is dialog:
+            self._viewer = None
 
     def _download_item(self, item: dict, parent=None):
         kind = item.get("kind")
@@ -2577,7 +2808,6 @@ class PageYun(QWidget):
         if value and self.draft.toPlainText() == value:
             self.draft.clear()
         self._note("已添加信息，点击该行可复制。")
-        self.note_search.clear()
         self.draft.setFocus()
         self._sync(reset=True)
 

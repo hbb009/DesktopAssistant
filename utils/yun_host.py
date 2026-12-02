@@ -9,8 +9,10 @@ import importlib.util
 import json
 import msvcrt
 import os
+import re
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -104,9 +106,18 @@ def remote_active() -> bool:
         return bool(_remote["origin"])
 
 
+def remote_endpoint():
+    """当前加入的对方主机 (host, port)。未加入时返回 ("", 0)。"""
+    with _remote_guard:
+        if not _remote["origin"]:
+            return "", 0
+        return str(_remote["host"] or ""), int(_remote["port"] or 0)
+
+
 def clear_remote() -> None:
     with _remote_guard:
         _remote.update(origin="", cookie="", host="", port=0)
+    cleanup_preview_files()
 
 
 def owned() -> bool:
@@ -278,6 +289,136 @@ def download_file(item_id: int, target_path) -> None:
         raise YunError("连接中断，请检查传输站是否在运行。") from exc
     finally:
         conn.close()
+
+
+def get_json_optional(path: str, timeout=20):
+    """对方是旧版程序、没有这个接口时返回 None，不当成错误。"""
+    status, raw = _exchange("GET", path, timeout=timeout)
+    if status in (403, 404, 405):
+        return None
+    return _as_json(status, raw)
+
+
+_PREVIEW_MEMORY_MAX = 64 * 1024 * 1024
+_preview_lock = threading.Lock()
+_preview_files = []
+
+
+def _preview_dir() -> Path:
+    folder = Path(tempfile.gettempdir()) / "da_yun_preview"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _safe_part(text: str, limit: int) -> str:
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(text or "")).strip(" .")
+    return text[:limit] or "file"
+
+
+def fetch_preview(item_id: int, name: str = "", size: int = 0, created: int = 0) -> dict:
+    """加入对方传输站后，从对方取预览。
+
+    返回 {"kind": "text", "text", "truncated"} / {"kind": "bytes", "data"} / {"kind": "file", "path"}。
+    文件存到临时目录，文件名带主机、端口、编号、时间和大小，不会和本机或别的主机撞名。
+    """
+    host, port, _origin, cookie = _target()
+    hdrs = {}
+    if cookie:
+        hdrs["Cookie"] = "yun_device=" + cookie
+    conn = http.client.HTTPConnection(host, port, timeout=30)
+    part = None
+    try:
+        conn.request("GET", f"/api/preview/{int(item_id)}", headers=hdrs)
+        resp = conn.getresponse()
+        if resp.status >= 400:
+            _as_json(resp.status, resp.read(8192))
+            raise YunError("取预览失败。")
+        ctype = (resp.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+        try:
+            length = int(resp.getheader("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if ctype == "application/json":
+            try:
+                value = json.loads(resp.read(512 * 1024).decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                raise YunError("对方返回的预览内容无法读取。")
+            if not isinstance(value, dict):
+                raise YunError("对方返回的预览内容无法读取。")
+            return {
+                "kind": "text",
+                "text": str(value.get("text") or ""),
+                "truncated": bool(value.get("truncated")),
+            }
+        if ctype.startswith("image/") and 0 < length <= _PREVIEW_MEMORY_MAX:
+            data = resp.read(length)
+            if len(data) != length:
+                raise YunError("连接中断，请检查传输站是否在运行。")
+            return {"kind": "bytes", "data": data}
+        stem = Path(str(name or "file"))
+        suffix = re.sub(r"[^0-9A-Za-z.]", "", stem.suffix)[:12]
+        leaf = _safe_part(stem.stem, 60) + suffix
+        dest = _preview_dir() / (
+            f"{_safe_part(host, 40)}_{int(port)}_{int(item_id)}_{int(created or 0)}_{int(size or 0)}_{leaf}"
+        )
+        if dest.is_file() and length and dest.stat().st_size == length:
+            _track_preview(dest)
+            return {"kind": "file", "path": dest}
+        part = dest.with_name(dest.name + ".part")
+        got = 0
+        with part.open("wb") as handle:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                handle.write(chunk)
+                got += len(chunk)
+        if length and got != length:
+            raise YunError("连接中断，请检查传输站是否在运行。")
+        os.replace(part, dest)
+        part = None
+        _track_preview(dest)
+        return {"kind": "file", "path": dest}
+    except YunError:
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        raise YunError("连接中断，请检查传输站是否在运行。") from exc
+    finally:
+        conn.close()
+        if part is not None:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+
+
+def _track_preview(path: Path) -> None:
+    with _preview_lock:
+        if path not in _preview_files:
+            _preview_files.append(path)
+
+
+def cleanup_preview_files() -> None:
+    """删掉本次从对方取来的临时预览文件。正被播放器占用的删不掉，留到下次。"""
+    with _preview_lock:
+        files = list(_preview_files)
+        _preview_files.clear()
+    keep = []
+    for path in files:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            keep.append(path)
+    if keep:
+        with _preview_lock:
+            _preview_files.extend(keep)
+    else:
+        try:
+            _preview_dir().rmdir()
+        except OSError:
+            pass
 
 
 def post_json(path: str, payload=None, timeout=20):

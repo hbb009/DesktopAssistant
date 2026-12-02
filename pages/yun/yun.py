@@ -387,6 +387,16 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem(403, '此操作需要在电脑上完成。')
         if path == '/api/me' and not post:
             return self.reply({'admin': self.server.admin, 'name': sender, 'avatar': avatar, 'url': self.st.url})
+        if path == '/api/members' and not post:
+            # 已配对的访客也能看：只给名字和头像，不含编号和令牌。
+            with self.st.db() as db:
+                rows = db.execute('SELECT label,avatar FROM devices WHERE last_seen>? ORDER BY id DESC',
+                                  (time.time()-PAIR_TIMEOUT,)).fetchall()
+            host = {'label':HOST_LABEL,'avatar':self.st.avatar,'host':True}
+            return self.reply([host, *({'label':r['label'],'avatar':r['avatar']} for r in rows)])
+        if path == '/api/invite':
+            # 已配对的访客也能取当前配对码（GET），或换码（POST）；手机扫码后房间密码照样要输。
+            return self.reply(self.st.invite(renew=post))
         if path == '/api/admin/invite':
             return self.reply(self.st.invite(renew=post))
         if path == '/api/admin/password' and post:

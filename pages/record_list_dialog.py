@@ -1,12 +1,15 @@
 # pages/record_list_dialog.py
 # 记录弹窗只有这一份：预处理文件、已下记录、速存记录卡都从这里打开。
-# 上半是记录列表（一行一条，右侧超出切掉，左侧序号只显示、不写入文件）。
+# 默认是记录列表（一行一条，右侧超出切掉，左侧序号只显示、不写入文件）。
+# 速存 F6 记录卡传入 text_mode=True，上半改为纯文本编辑，写回保留原编码和换行。
 # 下半是各处原来的功能按钮。用户拖过窗口后，尺寸和位置记在 user.txt 的 ui.record_dialogs。
 
 from __future__ import annotations
 
-from PyQt5.QtCore import QRect, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QKeySequence, QPalette
+import os
+
+from PyQt5.QtCore import QPoint, QRect, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QKeySequence, QPainter, QPalette, QTextCursor
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -15,6 +18,7 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPlainTextEdit,
     QPushButton,
     QStyle,
     QStyledItemDelegate,
@@ -134,6 +138,74 @@ def render_document(rows) -> str:
     if not lines:
         return ""
     return "\n".join(lines) + "\n"
+
+
+def count_record_lines(text: str, classify) -> int:
+    """按分类统计记录条数。空行和标题、分隔不计入，不改原文。"""
+    n = 0
+    fn = classify or (lambda _line: RECORD)
+    for raw in (text or "").splitlines():
+        s = (raw or "").strip()
+        if not s:
+            continue
+        try:
+            kind = fn(s) or RECORD
+        except Exception:
+            kind = RECORD
+        if kind == RECORD:
+            n += 1
+    return n
+
+
+def _detect_newline(data: bytes) -> str:
+    if b"\r\n" in data:
+        return "\r\n"
+    if b"\r" in data and b"\n" not in data:
+        return "\r"
+    return "\n"
+
+
+def _decode_bytes(data: bytes):
+    """返回 (text, encoding)。优先保留 BOM 的 utf-8-sig。"""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig"), "utf-8-sig"
+    for enc in ("utf-8", "gb18030"):
+        try:
+            return data.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    raise UnicodeDecodeError("utf-8", data, 0, 1, "unable to decode record file")
+
+
+def normalize_newlines(text: str) -> str:
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_text_preserved(path: str):
+    """读文本文件，返回 (text, encoding, newline)。text 统一为 \\n。"""
+    with open(path, "rb") as f:
+        data = f.read()
+    newline = _detect_newline(data)
+    text, encoding = _decode_bytes(data)
+    return normalize_newlines(text), encoding, newline
+
+
+def write_text_preserved(path: str, text: str, encoding: str = "utf-8", newline: str = "\n"):
+    """按原编码和换行原子写回。编辑器里的换行会换成原来的换行符。"""
+    body = normalize_newlines(text if text is not None else "")
+    if newline and newline != "\n":
+        body = body.replace("\n", newline)
+    enc = encoding or "utf-8"
+    data = body.encode(enc)
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def title_from_sender(owner, fallback: str) -> str:
@@ -513,6 +585,287 @@ class _RecordList(QListWidget):
         self.setCurrentRow(min(self.count() - 1, insert_at + len(rows) - 1))
 
 
+class _RecordTextGutter(QWidget):
+    """贴在文本框左侧留白里，把点击和拖选交给编辑器。"""
+
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.setObjectName("RecordTextGutter")
+        self._editor = editor
+        self._pressing = False
+        self._anchor_pos = None
+        self.setCursor(Qt.PointingHandCursor)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        try:
+            bg = QColor(tk("input_bg"))
+        except Exception:
+            bg = QColor("#ffffff")
+        painter.fillRect(event.rect(), bg)
+        try:
+            pen = QColor(tk("border"))
+        except Exception:
+            pen = QColor("#d0d5dd")
+        pen.setAlpha(120)
+        painter.setPen(pen)
+        x = self.width() - 1
+        painter.drawLine(x, 0, x, self.height())
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            event.ignore()
+            return
+        self._pressing = True
+        self._anchor_pos = self._editor.doc_pos_at_gutter_y(event.pos().y())
+        self._editor.select_from_gutter(self._anchor_pos, self._anchor_pos)
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._pressing and event.buttons() & Qt.LeftButton and self._anchor_pos is not None:
+            end_pos = self._editor.doc_pos_at_gutter_y(event.pos().y())
+            self._editor.select_from_gutter(self._anchor_pos, end_pos)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._pressing = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class _RecordTextEdit(QPlainTextEdit):
+    """F6 记录卡文本框：字号加大、不换行、左侧留白可点选整行。"""
+
+    _FONT_PX = 15  # 原来 13，加大 2 号
+    _GUTTER = 26
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("RecordTextView")
+        font = QFont(self.font())
+        font.setPixelSize(self._FONT_PX)
+        self.setFont(font)
+        self.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setTabChangesFocus(False)
+        self.setViewportMargins(self._GUTTER, 0, 0, 0)
+        self.setStyleSheet(
+            f"QPlainTextEdit#RecordTextView{{background:{tk('input_bg')};color:{tk('text')};"
+            f"border:1px solid {tk('border')};border-radius:6px;padding:6px 8px;"
+            f"font-size:{self._FONT_PX}px;}}"
+        )
+        self._press_active = False
+        self._drag_started = False
+        self._line_selected = False
+        self._click_pos = None
+        self._press_global = None
+        self._locking_hscroll = False
+        self._gutter = _RecordTextGutter(self)
+        self.updateRequest.connect(self._update_gutter)
+        bar = self.horizontalScrollBar()
+        bar.valueChanged.connect(self._lock_hscroll)
+        bar.rangeChanged.connect(self._lock_hscroll)
+        self._lock_hscroll()
+
+    def gutter_widget(self):
+        return self._gutter
+
+    def _lock_hscroll(self, *args):
+        if self._locking_hscroll:
+            return
+        self._locking_hscroll = True
+        try:
+            bar = self.horizontalScrollBar()
+            if bar is None:
+                return
+            if bar.maximum() != 0:
+                bar.setMaximum(0)
+            if bar.value() != 0:
+                bar.setValue(0)
+        finally:
+            self._locking_hscroll = False
+
+    def _update_gutter(self, rect, dy):
+        if dy:
+            self._gutter.scroll(0, dy)
+        else:
+            self._gutter.update(0, rect.y(), self._gutter.width(), rect.height())
+        if rect.contains(self.viewport().rect()):
+            self._layout_gutter()
+
+    def _layout_gutter(self):
+        self.setViewportMargins(self._GUTTER, 0, 0, 0)
+        cr = self.contentsRect()
+        self._gutter.setGeometry(QRect(cr.left(), cr.top(), self._GUTTER, cr.height()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_gutter()
+        self._lock_hscroll()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._layout_gutter()
+        self._lock_hscroll()
+
+    def doc_pos_at_gutter_y(self, y: int) -> int:
+        """把左侧栏的纵向位置映射到文档光标。"""
+        global_pt = self._gutter.mapToGlobal(QPoint(0, int(y)))
+        vpos = self.viewport().mapFromGlobal(global_pt)
+        return self.cursorForPosition(QPoint(0, vpos.y())).position()
+
+    def select_from_gutter(self, anchor_pos: int, end_pos: int):
+        """按左侧栏点击或拖选，选中一个或多个完整逻辑行。"""
+        self._click_pos = int(anchor_pos)
+        cur = self.textCursor()
+        cur.setPosition(max(0, int(anchor_pos)))
+        cur.movePosition(QTextCursor.StartOfBlock)
+        a0 = cur.position()
+        cur.movePosition(QTextCursor.EndOfBlock)
+        a1 = cur.position()
+        cur.setPosition(max(0, int(end_pos)))
+        cur.movePosition(QTextCursor.StartOfBlock)
+        b0 = cur.position()
+        cur.movePosition(QTextCursor.EndOfBlock)
+        b1 = cur.position()
+        lo, hi = min(a0, b0), max(a1, b1)
+        cur.setPosition(lo)
+        cur.setPosition(hi, QTextCursor.KeepAnchor)
+        self.setTextCursor(cur)
+        self._line_selected = True
+        self._lock_hscroll()
+
+    def _global_pos(self, event):
+        if hasattr(event, "globalPos"):
+            return event.globalPos()
+        return event.globalPosition().toPoint()
+
+    def _viewport_pos(self, event):
+        return self.viewport().mapFromGlobal(self._global_pos(event))
+
+    def _select_logical_line(self, doc_pos: int):
+        cursor = self.textCursor()
+        cursor.setPosition(max(0, int(doc_pos)))
+        cursor.movePosition(QTextCursor.StartOfBlock)
+        cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+        self.setTextCursor(cursor)
+        self._line_selected = True
+        self._lock_hscroll()
+
+    def _collapse_to_click(self):
+        cursor = self.textCursor()
+        pos = self._click_pos
+        if pos is None:
+            pos = cursor.position()
+        cursor.setPosition(pos)
+        self.setTextCursor(cursor)
+        self._line_selected = False
+        self._lock_hscroll()
+
+    def _is_plain_left(self, event):
+        return event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
+
+    def mousePressEvent(self, event):
+        if not self._is_plain_left(event):
+            self._press_active = False
+            self._line_selected = False
+            super().mousePressEvent(event)
+            self._lock_hscroll()
+            return
+        vpos = self._viewport_pos(event)
+        cursor = self.cursorForPosition(vpos)
+        self._click_pos = cursor.position()
+        self._press_global = self._global_pos(event)
+        self._press_active = True
+        self._drag_started = False
+        self._select_logical_line(self._click_pos)
+        self.viewport().grabMouse()
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self._press_active and event.buttons() & Qt.LeftButton:
+            app = QApplication.instance()
+            dist = app.startDragDistance() if app is not None else 6
+            if (
+                not self._drag_started
+                and self._press_global is not None
+                and (self._global_pos(event) - self._press_global).manhattanLength() > dist
+            ):
+                self._drag_started = True
+                self._line_selected = False
+            if self._drag_started:
+                cur = self.textCursor()
+                cur.setPosition(self._click_pos if self._click_pos is not None else 0)
+                cur.setPosition(self.cursorForPosition(self._viewport_pos(event)).position(), QTextCursor.KeepAnchor)
+                self.setTextCursor(cur)
+            self._lock_hscroll()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._press_active and event.button() == Qt.LeftButton:
+            self._press_active = False
+            if self.viewport().mouseGrabber() is self.viewport():
+                self.viewport().releaseMouse()
+            elif self.mouseGrabber() is self:
+                self.releaseMouse()
+            if not self._drag_started and self._click_pos is not None:
+                self._select_logical_line(self._click_pos)
+            event.accept()
+            return
+        self._press_active = False
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        """双击仍按词选中，不占用整行选择。"""
+        if self.viewport().mouseGrabber() is self.viewport():
+            self.viewport().releaseMouse()
+        if self.mouseGrabber() is self:
+            self.releaseMouse()
+        self._press_active = False
+        self._drag_started = False
+        self._line_selected = False
+        super().mouseDoubleClickEvent(event)
+        self._lock_hscroll()
+
+    def _would_replace_line(self, event) -> bool:
+        if event.matches(QKeySequence.Copy) or event.matches(QKeySequence.Cut):
+            return False
+        if event.matches(QKeySequence.Paste) or event.matches(QKeySequence.SelectAll):
+            return False
+        if event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            return False
+        key = event.key()
+        if key in (Qt.Key_Backspace, Qt.Key_Delete):
+            return False
+        if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab):
+            return True
+        text = event.text() or ""
+        return bool(text) and text.isprintable()
+
+    def keyPressEvent(self, event):
+        if self._line_selected and self._would_replace_line(event):
+            self._collapse_to_click()
+        elif self._line_selected:
+            if not event.matches(QKeySequence.Copy):
+                self._line_selected = False
+        super().keyPressEvent(event)
+        self._lock_hscroll()
+
+    def hideEvent(self, event):
+        if self.viewport().mouseGrabber() is self.viewport():
+            self.viewport().releaseMouse()
+        if self.mouseGrabber() is self:
+            self.releaseMouse()
+        self._press_active = False
+        super().hideEvent(event)
+
+
 class RecordListDialog(QDialog):
     """记录弹窗。title 用按钮名。default_size 已是原来的宽高再加 40×300。"""
 
@@ -529,6 +882,7 @@ class RecordListDialog(QDialog):
         size_key: str,
         classify,
         hint: str = "",
+        text_mode: bool = False,
     ):
         super().__init__(parent)
         self._size_key = size_key or ""
@@ -541,6 +895,11 @@ class RecordListDialog(QDialog):
         self._applied_pos = None
         self._did_show = False
         self._extra_widget = None
+        self._text_mode = bool(text_mode)
+        self._encoding = "utf-8"
+        self._newline = "\n"
+        self._editor = None
+        self._list = None
 
         self.setWindowTitle((title or "").strip() or "记录")
         self.setAttribute(Qt.WA_QuitOnClose, False)
@@ -559,9 +918,14 @@ class RecordListDialog(QDialog):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
 
-        self._list = _RecordList(self)
-        self._list.setObjectName("RecordListView")
-        root.addWidget(self._list, 1)
+        if self._text_mode:
+            self._editor = _RecordTextEdit(self)
+            self._editor.textChanged.connect(self._on_editor_changed)
+            root.addWidget(self._editor, 1)
+        else:
+            self._list = _RecordList(self)
+            self._list.setObjectName("RecordListView")
+            root.addWidget(self._list, 1)
 
         bottom = QWidget(self)
         bottom.setObjectName("RecordDialogBar")
@@ -600,27 +964,92 @@ class RecordListDialog(QDialog):
         if not self.signalsBlocked():
             self.textChanged.emit()
 
+    def _on_editor_changed(self):
+        if not self.signalsBlocked():
+            self.textChanged.emit()
+
     def text(self) -> str:
+        if self._text_mode:
+            return self._editor.toPlainText()
         return self._list.document_text()
 
     def toPlainText(self) -> str:
         return self.text()
 
     def setPlainText(self, text: str):
+        if self._text_mode:
+            raw = text or ""
+            if "\r\n" in raw:
+                self._newline = "\r\n"
+            elif "\r" in raw and "\n" not in raw:
+                self._newline = "\r"
+            self._editor.setPlainText(normalize_newlines(raw))
+            return
         self._list.rebuild(text or "", self._classify)
         if not self.signalsBlocked():
             self.textChanged.emit()
+
+    def load_from_path(self, path: str) -> bool:
+        """按原编码读入。失败返回 False，不改当前内容和格式。"""
+        if not path or not os.path.isfile(path):
+            return False
+        try:
+            text, encoding, newline = read_text_preserved(path)
+        except Exception:
+            log.exception("记录文件读取失败 path=%s", path)
+            return False
+        self._encoding = encoding
+        self._newline = newline
+        if self._text_mode:
+            self._editor.setPlainText(text)
+        else:
+            self.setPlainText(text)
+        return True
+
+    def save_to_path(self, path: str, text: str = None):
+        """按打开时记下的编码和换行写回。"""
+        if not path:
+            raise ValueError("path is empty")
+        body = self.toPlainText() if text is None else text
+        write_text_preserved(path, body, self._encoding, self._newline)
 
     def set_count_text(self, text: str):
         self._total.set_count_text(text or "")
 
     def count_records(self) -> int:
+        if self._text_mode:
+            return count_record_lines(self.toPlainText(), self._classify)
         return self._list.count_records()
 
     def reveal(self, marker: str):
-        self._list.reveal(marker)
+        if not self._text_mode:
+            self._list.reveal(marker)
+            return
+        marker = marker or ""
+        if not marker:
+            return
+        text = self._editor.toPlainText()
+        pos = 0
+        for line in text.splitlines(keepends=True):
+            if marker in line:
+                cursor = self._editor.textCursor()
+                cursor.setPosition(pos)
+                cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+                self._editor.setTextCursor(cursor)
+                self._editor.ensureCursorVisible()
+                return
+            pos += len(line)
 
     def scroll_to_end(self):
+        if self._text_mode:
+            cursor = self._editor.textCursor()
+            cursor.movePosition(QTextCursor.End)
+            self._editor.setTextCursor(cursor)
+            self._editor.ensureCursorVisible()
+            bar = self._editor.verticalScrollBar()
+            if bar is not None:
+                bar.setValue(bar.maximum())
+            return
         count = self._list.count()
         if count <= 0:
             return

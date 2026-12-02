@@ -3106,16 +3106,12 @@ class PageFastSave(QWidget):
             minimum_size=(520, 420),
             size_key="fast_card",
             classify=classify_fast_card,
+            text_mode=True,
         )
         preview = dlg
-        read_ok = True
-        try:
-            with open(filepath, "r", encoding="utf-8") as f:
-                content = f.read()
-        except Exception:
-            read_ok = False
-            content = ""
-        preview.setPlainText(content)
+        read_ok = preview.load_from_path(filepath)
+        if not read_ok:
+            preview.setPlainText("")
 
         def _sync_count(*_args):
             dlg.set_count_text(f"共 {dlg.count_records()} 条")
@@ -3135,12 +3131,7 @@ class PageFastSave(QWidget):
 
         def _do_save(path, text):
             try:
-                tmp = path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    f.write(text)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, path)
+                preview.save_to_path(path, text)
                 return True
             except Exception as e:
                 log.exception("运行记录保存失败 path=%s", path)
@@ -3221,8 +3212,7 @@ class PageFastSave(QWidget):
                 return
             # 刷新预览与卡片
             try:
-                with open(filepath, "r", encoding="utf-8") as f:
-                    preview.setPlainText(f.read())
+                preview.load_from_path(filepath)
             except Exception:
                 pass
             self._refresh_record_cards()

@@ -45,12 +45,13 @@ textarea,input{border:1px solid var(--line);border-radius:9px;padding:10px;color
 #noteStatus{margin:8px 0 12px;min-height:18px}
 #noteRows{display:flex;flex-direction:column;justify-content:flex-start;gap:5px;min-height:264px;max-height:min(65vh,640px);overflow:auto;scrollbar-color:#a1b29c #f4f6ee}#noteRows .note-spacer{flex:1 0 auto;min-height:0}
 .note-row{display:flex;min-width:0;align-items:stretch;border-radius:6px}
-.note-copy,.note-details{border:0;color:inherit;background:transparent;min-height:29px}
+.note-copy,.note-delete{border:0;color:inherit;background:transparent;min-height:29px}
 .note-copy{display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding:3px 8px;text-align:left;font-size:14px;line-height:20px}
 .note-copy .pixel-avatar{width:24px;height:24px;flex:0 0 24px;border-radius:4px}
 .note-line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.note-details{padding:0 9px;border-left:1px solid var(--line);color:var(--muted);letter-spacing:1px}
-.note-copy:hover,.note-details:hover{background:#e9efe3}
+.note-delete{margin:3px 6px 3px 0;padding:0 10px;border:1px solid #e0e4d9;border-radius:6px;background:#fff;color:#852c23;font-size:12px;font-weight:600;flex:0 0 auto;align-self:center}
+.note-copy:hover{background:#e9efe3}
+.note-delete:hover{background:#fff1ec;border-color:#e7b2aa}
 .note-copy.copied{background:#c4f2d9;color:#174e39}
 .note-row :focus-visible{outline:2px solid #587653;outline-offset:-2px}
 #noteMore{margin-top:10px;color:var(--ink)}
@@ -68,7 +69,7 @@ textarea,input{border:1px solid var(--line);border-radius:9px;padding:10px;color
 #devices .device button{position:absolute;top:2px;right:2px;width:16px;height:16px;margin:0;padding:0;border-radius:8px;font-size:12px;line-height:14px;color:#852c23}
 .service-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px}
 .service-footer p,.devices-empty{margin:0;color:var(--muted);font-size:13px}
-@media(pointer:coarse){.note-copy,.note-details{min-height:36px}.note-details{min-width:40px}}
+@media(pointer:coarse){.note-copy,.note-delete{min-height:36px}.note-delete{min-width:44px}}
 .inbox>button{margin-top:12px}details{margin-top:30px;font-size:14px}details p{margin-bottom:10px}.device{display:flex;gap:15px;align-items:center;margin:8px 0}.gate{max-width:460px;margin:25px auto}.gate form{display:grid;gap:10px;margin-top:18px}.sr{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden}
 dialog{width:min(680px,92vw);border:1px solid var(--line);color:var(--ink);border-radius:16px;padding:20px;max-height:85vh}dialog::backdrop{background:#162c2b80}dialog h2{overflow-wrap:anywhere}#viewImage{max-width:100%;max-height:60vh;object-fit:contain;display:block;margin:16px auto}#fullText{width:100%;height:40vh;margin:14px 0;resize:vertical}#copyMsg:empty{display:none}
 @media(max-width:800px){.band{grid-template-columns:1fr 1fr}.pairbody{gap:9px}canvas{width:112px;height:112px}main{padding-top:27px}}

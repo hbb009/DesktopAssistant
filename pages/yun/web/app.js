@@ -269,11 +269,23 @@ function noteRow(item) {
   button.append(avatar,el('span','note-line',item.text.slice(0,500).replace(/[\r\n]+/g,' ')));
   button.title = item.sender + ' · 点击复制整条信息';
   button.setAttribute('aria-label','复制来自' + item.sender + '的信息：' + item.excerpt);
-  const details = control('···', () => view(item));
-  details.className = 'note-details';
-  details.title = '查看全文、下载或删除';
-  details.setAttribute('aria-label','更多操作：' + item.excerpt.slice(0,60));
-  row.append(button, details);
+  const title = (item.text || item.excerpt || '这一条').replace(/\s+/g,' ');
+  const remove = control('删除', async () => {
+    if (!confirm('删除“' + title.slice(0,100) + '”？\n文字将从所有设备的共享收件箱删除。')) return;
+    remove.disabled = true;
+    try {
+      await api('delete/' + item.id, {});
+      by('noteStatus').textContent = '已删除这条信息。';
+      await listKind('text');
+    } catch (err) {
+      by('noteStatus').textContent = err.message;
+      remove.disabled = false;
+    }
+  });
+  remove.className = 'note-delete';
+  remove.title = '删除这条信息';
+  remove.setAttribute('aria-label','删除来自' + item.sender + '的信息');
+  row.append(button, remove);
   return row;
 }
 async function listKind(kind, append=false, pollOnly=false) {
