@@ -73,10 +73,10 @@ _CATEGORIES = (
 _CAT_NAME = dict(_CATEGORIES)
 _AVATAR_GROUPS = ("水果", "角色", "动物", "物品")
 _AVATAR_NAMES = (
-    "苹果 梨 橙子 柠檬 香蕉 葡萄 西瓜 草莓 菠萝 樱桃 水蜜桃 猕猴桃 牛油果 椰子 芒果 李子 火龙果 杨桃 石榴 蓝莓",
-    "骑士 魔法师 宇航员 海盗 厨师 侦探 忍者 画家 园丁 飞行员 国王 弓箭手 潜水员 机器人 幽灵 小丑 消防员 探险家 精灵 乐手",
+    "苹果 梨 橙子 柠檬 香蕉 葡萄 西瓜 草莓 菠萝 樱桃 水蜜桃 猕猴桃 牛油果 椰子 芒果 哈密瓜 龙头 星星 番茄 蓝莓",
+    "击剑手 魔法师 宇航员 海盗旗 厨师 侦探 忍者 画家 农夫 飞行员 国王 弓箭 潜水面镜 机器人 幽灵 小丑 消防员 攀岩者 精灵 歌手",
     "小猫 小狗 兔子 棕熊 熊猫 狐狸 青蛙 企鹅 考拉 狮子 奶牛 小鹿 老鼠 小猪 老虎 鲸鱼 大象 灰狼 猫头鹰 乌龟",
-    "相机 手柄 红皮书 钥匙 茶杯 台灯 火箭 收音机 沙漏 雨伞 背包 电视 指南针 药水瓶 铅笔 闹钟 礼盒 帆船 耳机 掌机",
+    "相机 手柄 红皮书 钥匙 茶杯 灯泡 火箭 收音机 沙漏 雨伞 背包 电视 指南针 试管 铅笔 闹钟 礼盒 帆船 耳机 摇杆",
 )
 _AVATAR_NAMES = tuple(tuple(line.split()) for line in _AVATAR_NAMES)
 _OFFICE = re.compile(r"\.(docx|xlsx|pptx|odt|ods|odp)$", re.I)
@@ -159,16 +159,16 @@ def _avatar_pixmap(seed, size: int) -> QPixmap:
         painter = QPainter(pix)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor("#778679"))
-        scale = size / 16
-        painter.drawRect(int(6 * scale), int(3 * scale), max(1, int(4 * scale)), max(1, int(4 * scale)))
-        painter.drawRect(int(4 * scale), int(9 * scale), max(1, int(8 * scale)), max(1, int(4 * scale)))
+        scale = size / 48
+        painter.drawRect(int(18 * scale), int(9 * scale), max(1, int(12 * scale)), max(1, int(12 * scale)))
+        painter.drawRect(int(12 * scale), int(27 * scale), max(1, int(24 * scale)), max(1, int(12 * scale)))
         painter.end()
         return pix
     row, col = divmod(slot, 20)
-    chip = atlas.copy(col * 16, row * 16, 16, 16)
+    chip = atlas.copy(col * 48, row * 48, 48, 48)
     if chip.isNull():
         return _avatar_pixmap("", size)
-    return chip.scaled(size, size, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+    return chip.scaled(size, size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
 
 
 def _avatar(seed, size: int) -> QLabel:
@@ -218,7 +218,7 @@ def _outline_css() -> str:
         "QPushButton{background:#ffffff;color:#192c2c;border:1px solid #d4dcd4;"
         "border-radius:8px;padding:8px 15px;font-size:14px;font-weight:600;}"
         "QPushButton:hover{border-color:#758a7d;}"
-        "QPushButton:disabled{color:#8aa099;}"
+        "QPushButton:disabled{color:#8aa099;background:#e8ede4;border-color:#d4dcd4;}"
     )
 
 
@@ -433,6 +433,9 @@ class PageYun(QWidget):
         self._drop_hot = False
         self._viewer = None
         self._me_info = {}
+        self._local_identity = {}
+        self._remote_misses = 0
+        self._leave_notice = ""
         self._renewing = False
         self._fetching = False
         self._guest_view = False
@@ -622,6 +625,10 @@ class PageYun(QWidget):
         self.edit_room_pw.editingFinished.connect(self._password_edited)
         head.addWidget(self.btn_create, 0, Qt.AlignVCenter)
         head.addWidget(self.btn_exit_room, 0, Qt.AlignVCenter)
+        self.lbl_host_state = QLabel("")
+        self.lbl_host_state.setStyleSheet("color:#526461;background:transparent;font-size:12px;")
+        self.lbl_host_state.hide()
+        head.addWidget(self.lbl_host_state, 0, Qt.AlignVCenter)
         head.addStretch(1)
         head.addWidget(self.chk_no_pw, 0, Qt.AlignVCenter)
         head.addWidget(self.edit_room_pw, 0, Qt.AlignVCenter)
@@ -932,16 +939,19 @@ class PageYun(QWidget):
         self.edit_nick.setStyleSheet(self._field_css())
         self.btn_random_nick = _button("随机名", _outline_css())
         self.btn_random_nick.clicked.connect(self._random_nick)
+        self.btn_random_avatar = _button("随机头像", _outline_css())
+        self.btn_random_avatar.clicked.connect(self._random_avatar)
         self.edit_nick.editingFinished.connect(self._nick_edited)
         head.addWidget(self.edit_nick, 1)
         head.addWidget(self.btn_random_nick, 0, Qt.AlignVCenter)
+        head.addWidget(self.btn_random_avatar, 0, Qt.AlignVCenter)
         self._device_host = QWidget()
         self._device_host.setStyleSheet("background:transparent;")
         self._device_grid = QGridLayout(self._device_host)
         self._device_grid.setContentsMargins(0, 0, 0, 0)
         self._device_grid.setHorizontalSpacing(8)
         self._device_grid.setVerticalSpacing(8)
-        self.btn_folder = _button("数据", _outline_css())
+        self.btn_folder = _button("本机数据", _outline_css())
         self.btn_folder.clicked.connect(self._open_folder)
         self.btn_stop = _button("停止传输站", _outline_css())
         self.btn_stop.clicked.connect(self._stop_station)
@@ -974,6 +984,7 @@ class PageYun(QWidget):
             "QLineEdit{background:white;color:#192c2c;border:1px solid #d4dcd4;"
             "border-radius:9px;padding:8px 10px;font-size:14px;}"
             "QLineEdit:focus{border:2px solid #8ba684;}"
+            "QLineEdit:disabled{background:#e8ede4;color:#8aa099;}"
         )
 
     def _chip_css(self, on: bool) -> str:
@@ -1015,7 +1026,6 @@ class PageYun(QWidget):
         self.lbl_connection.setText(connection)
         self.manage.show()
         self.pair.show()
-        self.btn_folder.hide()
         if connection == "正在连接":
             self.who_name.setText("正在连接…")
         self.btn_start.setEnabled(not self._booting)
@@ -1155,10 +1165,23 @@ class PageYun(QWidget):
         self._show_gate("正在连接传输站…", "正在连接")
         self._submit("boot", yun_host.ensure)
 
+    def _already_hosting(self) -> bool:
+        """本机已经创建过主机房间（正在广播，或已作为主机在线）。"""
+        if yun_host.remote_active():
+            return False
+        if self._announcing:
+            return True
+        return bool(self._want_announce and self._online and self._admin)
+
     def _create_host(self):
         if self._closing or self._booting or self._uploading or self._joining:
             return
+        if self._already_hosting():
+            self._say("本机已是主机，不必再次创建。")
+            self._set_create_button()
+            return
         self._want_announce = True
+        self._set_create_button()
         if yun_host.remote_active():
             if not _confirm(self, "创建主机", "创建后会离开对方的传输站，改由本机接收文件。", "创建"):
                 self._want_announce = False
@@ -1202,10 +1225,26 @@ class PageYun(QWidget):
             self._push_announce()
 
     def _nick_edited(self):
+        name = self._display_name()
+        ident = self._ensure_local_identity()
+        ident["name"] = name
+        self._local_identity = ident
+        if yun_host.remote_active():
+            self._push_remote_profile()
         if self._announcing:
             self._push_announce()
         else:
             self._refresh_hosts()
+
+    def _push_remote_profile(self):
+        ident = self._ensure_local_identity()
+        name = ident.get("name") or self._display_name()
+        avatar = ident.get("avatar") or ""
+
+        def run():
+            return yun_host.update_profile(name=name, avatar=avatar or None)
+
+        self._submit(("profile", 0, False), run)
 
     def _password_edited(self):
         if self._announcing:
@@ -1214,7 +1253,7 @@ class PageYun(QWidget):
     def _random_nick(self):
         import random
         try:
-            from utils.gamemeet_net import JUBAO_XIANPEN_NAMES
+            from utils.jubao_names import JUBAO_XIANPEN_NAMES
             names = [str(item) for item in JUBAO_XIANPEN_NAMES if str(item).strip()]
         except ImportError:
             names = []
@@ -1224,6 +1263,32 @@ class PageYun(QWidget):
         pool = [item for item in names if item != cur] or names
         self.edit_nick.setText(random.choice(pool))
         self._nick_edited()
+
+    def _random_avatar(self):
+        import random
+        ident = self._ensure_local_identity()
+        current = _avatar_slot(ident.get("avatar"))
+        pool = [slot for slot in range(80) if slot != current]
+        if not pool:
+            pool = list(range(80))
+        seed = "%08x" % random.choice(pool)
+        try:
+            yun_host.set_local_avatar(seed)
+        except yun_host.YunError as exc:
+            self._say(exc.message or "头像未能更换。")
+            return
+        ident = dict(ident)
+        ident["avatar"] = seed
+        ident["self"] = True
+        if not ident.get("name"):
+            ident["name"] = self._display_name()
+        self._local_identity = ident
+        self._device_key = None
+        self._set_devices(getattr(self, "_devices_data", None) or [])
+        if yun_host.remote_active():
+            self._push_remote_profile()
+        elif self._online and self._admin:
+            self._submit(("profile", 0, False), lambda: yun_host.update_profile(avatar=seed))
 
     def _push_announce(self):
         try:
@@ -1286,14 +1351,18 @@ class PageYun(QWidget):
         }
 
     def _set_create_button(self):
-        if self._announcing:
+        if self._already_hosting() or (self._want_announce and not yun_host.remote_active() and (self._booting or self._online)):
             self.btn_create.setText("已创建")
             self.btn_create.setEnabled(False)
-            self.btn_exit_room.show()
+            self.btn_exit_room.setVisible(self._announcing)
+            self.lbl_host_state.setText("本机已是主机")
+            self.lbl_host_state.setVisible(True)
             return
         self.btn_create.setText("创建")
         self.btn_create.setEnabled(not self._booting and not self._joining)
         self.btn_exit_room.hide()
+        self.lbl_host_state.clear()
+        self.lbl_host_state.hide()
 
     def _refresh_hosts(self):
         if self._closing:
@@ -1475,23 +1544,44 @@ class PageYun(QWidget):
         self._clear_station_views()
         self._set_create_button()
         self.lbl_connection.setText("正在加入")
+        avatar = str((self._ensure_local_identity() or {}).get("avatar") or "")
         self._submit(
             ("join", 1 if stopped_local else 0, False),
-            lambda: yun_host.join_remote(link, name, password),
+            lambda: yun_host.join_remote(link, name, password, avatar=avatar),
         )
 
     def _leave_remote(self):
         if not yun_host.remote_active():
             return
+        self._depart_remote()
+        self._boot()
+
+    def _auto_leave_remote(self, message: str):
+        """对方主机无响应时离开，恢复未加入时的界面。"""
+        if not yun_host.remote_active() or self._closing:
+            return
+        self._leave_notice = message
+        self._depart_remote()
+        self._say(message)
+        self.who_name.setText(message)
+        self.lbl_connection.setText("已离开")
+        if not self._closing:
+            self._boot()
+
+    def _depart_remote(self):
         yun_host.clear_remote()
+        self._remote_misses = 0
+        self._guest_view = False
+        self._joining = False
         self._stop_announce()
         self._online = False
         self._admin = False
         self._stopped = False
         self._clear_station_views()
         self._host_key = None
+        self._set_members_readonly(False)
+        self._set_create_button()
         self._refresh_hosts()
-        self._boot()
 
     def _finish_join(self, me: dict):
         self._joining = False
@@ -1645,7 +1735,9 @@ class PageYun(QWidget):
         token = ("sync", job, "")
 
         def run():
-            me = yun_host.get_json("/api/me")
+            # 已加入对方时心跳要快，对方关机不要卡在 20 秒超时里。
+            me_timeout = 3 if yun_host.remote_active() else 20
+            me = yun_host.get_json("/api/me", timeout=me_timeout)
             admin = bool(isinstance(me, dict) and me.get("admin"))
             invite = {}
             devices = None
@@ -1856,11 +1948,19 @@ class PageYun(QWidget):
             self._status(f"已在电脑上打开“{item.get('name') or ''}”。")
         elif name == "stop":
             self._mark_stopped()
+        elif name == "profile":
+            if value:
+                self._sync(reset=False, known=True)
 
     def _fail(self, name, token, error: str):
         if name == "sync":
             job = token[1] if isinstance(token, tuple) else 0
             if job != self._sync_job:
+                return
+            if yun_host.remote_active():
+                self._remote_misses = getattr(self, "_remote_misses", 0) + 1
+                if self._remote_misses >= 2:
+                    self._auto_leave_remote("对方已关闭，已自动离开")
                 return
             self._online = False
             self._show_gate(error, "连接中断 · 正在重试")
@@ -1891,6 +1991,10 @@ class PageYun(QWidget):
                 self._say(error)
         elif name == "renew":
             self._renewing = False
+        elif name == "profile":
+            text = error or ""
+            if text and "找不到" not in text:
+                self._say(text)
         elif name == "join":
             self._joining = False
             self._set_create_button()
@@ -1919,12 +2023,21 @@ class PageYun(QWidget):
         if not info.get("ok"):
             self._online = False
             self._show_gate(info.get("message") or "传输站没有启动。", "等待连接")
+            notice = self._leave_notice
+            if notice:
+                self._leave_notice = ""
+                self._say(notice)
             return
         self._online = True
         self._show_home()
-        extra = info.get("message") or ""
-        if extra and extra != "已连接":
-            self._say(extra)
+        notice = self._leave_notice
+        if notice:
+            self._leave_notice = ""
+            self._say(notice)
+        else:
+            extra = info.get("message") or ""
+            if extra and extra != "已连接":
+                self._say(extra)
         self._sync(reset=True)
 
     @_guarded
@@ -1936,6 +2049,7 @@ class PageYun(QWidget):
         append_kind = mark if isinstance(mark, str) else ""
         if job != self._sync_job:
             return
+        self._remote_misses = 0
         if payload.get("me"):
             self._apply_me(payload["me"])
         if payload.get("invite"):
@@ -1944,14 +2058,13 @@ class PageYun(QWidget):
             self._set_devices(payload.get("devices") or [])
         if self._guest_view and not self._admin and not append_kind:
             members = payload.get("members")
-            invite_ok = bool(payload.get("invite"))
-            self.pair.setVisible(invite_ok)
-            self.manage.setVisible(invite_ok)
+            self.pair.setVisible(True)
+            self.manage.setVisible(True)
             if isinstance(members, list):
                 self._set_devices(members)
-            elif not invite_ok and payload.get("me") and not getattr(self, "_old_host_noted", False):
+            elif not payload.get("invite") and payload.get("me") and not getattr(self, "_old_host_noted", False):
                 self._old_host_noted = True
-                log.info("对方传输站是旧版，没有角色列表和邀请码接口，这两张卡先不显示")
+                log.info("对方传输站是旧版，没有角色列表和邀请码接口；右侧主机控件冻结，本机头像仍显示")
         if append_kind in ("", "file"):
             self._take_list("file", payload.get("files"), append_kind == "file")
         if append_kind in ("", "text"):
@@ -1993,20 +2106,17 @@ class PageYun(QWidget):
         if self._admin:
             self._guest_view = False
             self._set_members_readonly(False)
-            self.pair.setVisible(True)
-            self.manage.setVisible(True)
-        elif not self._guest_view:
-            # 访客：二维码和角色列表要等对方的接口有数据才显示（见 _apply_sync）。
+        else:
             self._guest_view = True
             self._set_members_readonly(True)
-            self.pair.hide()
-            self.manage.hide()
-        self.btn_folder.setVisible(self._admin)
+        self.pair.setVisible(True)
+        self.manage.setVisible(True)
         self._set_create_button()
         self._refresh_hosts()
         self._me_info = me
+        self._remember_local_identity(me)
         if self._admin:
-            self.who_name.setText("文件存于本机")
+            self.who_name.setText("文件存于「本机数据」")
         else:
             self.who_name.setText("文件在对方电脑")
         # 至少先画出本机头像；完整角色列表由 _set_devices 补上。
@@ -2020,10 +2130,23 @@ class PageYun(QWidget):
             self.lbl_addr.setText("")
 
     def _set_members_readonly(self, on: bool):
-        """访客看到的角色卡：只读，没有昵称、解除配对和停止传输站。"""
+        """访客仍看到与主机相同的右侧结构；仅主机能用的控件冻结（禁用+变灰），不隐藏。"""
         self._members_readonly = bool(on)
-        for widget in (self.edit_nick, self.btn_random_nick, self.btn_folder, self.btn_stop, self.lbl_transport):
-            widget.setVisible(not on)
+        tip = "加入对方主机时不可用" if on else ""
+        self.edit_nick.setVisible(True)
+        self.btn_random_nick.setVisible(True)
+        self.btn_random_avatar.setVisible(True)
+        self.edit_nick.setEnabled(True)
+        self.btn_random_nick.setEnabled(True)
+        self.btn_random_avatar.setEnabled(True)
+        self.edit_nick.setToolTip("")
+        self.btn_random_nick.setToolTip("")
+        self.btn_random_avatar.setToolTip("换一个本机头像，已加入的房间会同步")
+        for widget in (self.btn_folder, self.btn_stop):
+            widget.setVisible(True)
+            widget.setEnabled(not on)
+            widget.setToolTip(tip if on else "")
+        self.lbl_transport.setVisible(True)
         self.lbl_members.hide()
         self._device_host.hide()
 
@@ -2318,23 +2441,55 @@ class PageYun(QWidget):
             )
             scroll.show()
 
+    def _remember_local_identity(self, me: dict):
+        """本机头像以本地站点资料为准。加入对方后远程会另发一个头像，不能覆盖西瓜。"""
+        if yun_host.remote_active():
+            return
+        if not isinstance(me, dict):
+            return
+        avatar = str(me.get("avatar") or "")
+        name = str(me.get("name") or "") or self._display_name()
+        if not avatar:
+            avatar = str((yun_host.local_profile() or {}).get("avatar") or "")
+        if avatar or name:
+            self._local_identity = {"name": name, "avatar": avatar, "self": True}
+
+    def _ensure_local_identity(self) -> dict:
+        ident = getattr(self, "_local_identity", None) or {}
+        if ident.get("avatar"):
+            return ident
+        avatar = str((yun_host.local_profile() or {}).get("avatar") or "")
+        name = ident.get("name") or self._display_name()
+        if avatar or name:
+            ident = {"name": name, "avatar": avatar, "self": True}
+            self._local_identity = ident
+        return ident
+
     def _self_member(self, me=None) -> dict:
+        ident = self._ensure_local_identity()
         me = me if isinstance(me, dict) else (getattr(self, "_me_info", None) or {})
         return {
-            "label": str(me.get("name") or ""),
-            "avatar": me.get("avatar"),
-            "host": me.get("admin") is True,
+            "label": str(ident.get("name") or me.get("name") or self._display_name() or ""),
+            "avatar": ident.get("avatar") or me.get("avatar"),
+            "host": (not yun_host.remote_active()) and (me.get("admin") is True),
             "self": True,
         }
 
     def _is_self_member(self, dev: dict) -> bool:
         if dev.get("self"):
             return True
-        if self._admin:
+        ident = getattr(self, "_local_identity", None) or {}
+        mine = str(ident.get("avatar") or "")
+        theirs = str(dev.get("avatar") or "")
+        if mine and theirs and mine == theirs:
+            return True
+        my_name = str(ident.get("name") or "")
+        if my_name and str(dev.get("label") or "") == my_name and not dev.get("host"):
+            return True
+        if self._admin and not yun_host.remote_active():
             return bool(dev.get("host"))
         me = getattr(self, "_me_info", None) or {}
         mine = str(me.get("avatar") or "")
-        theirs = str(dev.get("avatar") or "")
         if mine and theirs and mine == theirs:
             return True
         name = str(me.get("name") or "")
@@ -2342,12 +2497,11 @@ class PageYun(QWidget):
 
     def _order_members(self, devices):
         items = [dev for dev in (devices or []) if isinstance(dev, dict)]
-        own = [dev for dev in items if self._is_self_member(dev)]
         others = [dev for dev in items if not self._is_self_member(dev)]
-        if not own:
-            me = getattr(self, "_me_info", None) or {}
-            if me.get("avatar") or me.get("name"):
-                own = [self._self_member(me)]
+        self_chip = self._self_member()
+        if self_chip.get("avatar") or self_chip.get("label"):
+            return [self_chip] + others
+        own = [dev for dev in items if self._is_self_member(dev)]
         return own + others
 
     def _set_devices(self, devices):

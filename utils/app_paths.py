@@ -1179,7 +1179,6 @@ def _convert_pre_download_json_to_txt(src: str, dst_txt: str) -> bool:
 
 
 _LEGACY_USERDATA_RENAMES = {
-    "gamemeet_history.json": "gamemeet_history.txt",
     "prompts_editor.json": "prompts_editor.txt",
     "prompts_history.jsonl": "prompts_history.txt",
     "voice_clone_history.jsonl": "voice_clone_history.txt",
@@ -1197,7 +1196,7 @@ def legacy_userdata_entries(source):
     for item in items:
         name = item.name.casefold()
         if item.is_file() and (
-            name in ("user.txt", "downloaded.txt", "gamemeet_history.txt")
+            name in ("user.txt", "downloaded.txt")
             or name in _LEGACY_USERDATA_RENAMES
             or _is_user_record_filename(name)
         ):

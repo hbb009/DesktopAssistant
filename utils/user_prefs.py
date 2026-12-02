@@ -35,7 +35,7 @@ DEFAULT_SIDE_ORDER = (
     "@hdr:assistant",
     "boot", "paste", "img_proc", "video_proc", "voice", "auk", "points", "ratio", "prompt", "text_edit",
     "@hdr:tool",
-    "ollama", "yun", "tz_fx", "sub_usage", "disk_analysis", "gamemeet",
+    "ollama", "yun", "tz_fx", "sub_usage", "disk_analysis",
 )
 
 # 本程序 user.txt 必须具备的顶层段（至少命中这些才算「像本程序配置」）
@@ -399,7 +399,7 @@ def default_prefs() -> Dict[str, Any]:
             "gallery": False,
             "auto_process": False,
             "whitelist_enabled": False,
-            # 侧栏剪贴板归属："" | paste | gamebrain | gamemeet（互斥，默认无）
+            # 侧栏剪贴板归属："" | paste | gamebrain（互斥，默认无；旧值 gamemeet 读档时回落 paste）
             "clipboard_owner": "",
             # 静默复制（全局 F7，把前台选中文字推入归属页）总开关；关=注销 F7
             "silent_copy": True,

@@ -280,6 +280,175 @@ class _MainThreadCall:
         return box.get("result")
 
 
+
+_TEXT_CLIPBOARD_FORMATS = frozenset({
+    1,       # CF_TEXT
+    7,       # CF_OEMTEXT
+    13,      # CF_UNICODETEXT
+    16,      # CF_LOCALE（Windows 随文字自动附带）
+    0x0081,  # CF_DSPTEXT
+})
+
+_CF_STANDARD_NAMES = {
+    1: "CF_TEXT",
+    2: "CF_BITMAP",
+    3: "CF_METAFILEPICT",
+    4: "CF_SYLK",
+    5: "CF_DIF",
+    6: "CF_TIFF",
+    7: "CF_OEMTEXT",
+    8: "CF_DIB",
+    9: "CF_PALETTE",
+    10: "CF_PENDATA",
+    11: "CF_RIFF",
+    12: "CF_WAVE",
+    13: "CF_UNICODETEXT",
+    14: "CF_ENHMETAFILE",
+    15: "CF_HDROP",
+    16: "CF_LOCALE",
+    17: "CF_DIBV5",
+    0x0080: "CF_OWNERDISPLAY",
+    0x0081: "CF_DSPTEXT",
+    0x0082: "CF_DSPBITMAP",
+    0x0083: "CF_DSPMETAFILEPICT",
+    0x008E: "CF_DSPENHMETAFILE",
+}
+
+_kernel32 = ct.WinDLL("kernel32", use_last_error=True)
+_GlobalSize = _kernel32.GlobalSize
+_GlobalSize.argtypes = (ct.c_void_p,)
+_GlobalSize.restype = ct.c_size_t
+
+
+def _clipboard_format_name(clipboard, kind):
+    name = _CF_STANDARD_NAMES.get(kind)
+    if name:
+        return name
+    try:
+        registered = clipboard.GetClipboardFormatName(kind)
+    except Exception:
+        registered = ""
+    return registered or ("CF_%s" % kind)
+
+
+# These standard formats are GDI objects, not HGLOBAL blocks. GlobalSize() on
+# them can corrupt the heap, so the log only records the type name.
+_GDI_CLIPBOARD_FORMATS = frozenset({
+    2,       # CF_BITMAP
+    3,       # CF_METAFILEPICT
+    9,       # CF_PALETTE
+    14,      # CF_ENHMETAFILE
+    0x0080,  # CF_OWNERDISPLAY
+    0x0082,  # CF_DSPBITMAP
+    0x0083,  # CF_DSPMETAFILEPICT
+    0x008E,  # CF_DSPENHMETAFILE
+})
+
+
+def _clipboard_format_probe(clipboard, kind):
+    """返回 (类型名, 长度)，不取出、不记录剪贴板内容。"""
+    if kind in _GDI_CLIPBOARD_FORMATS:
+        return "gdi", -1
+    try:
+        handle = int(clipboard.GetClipboardDataHandle(kind) or 0)
+    except Exception:
+        handle = 0
+    if not handle:
+        return "empty", 0
+    try:
+        size = int(_GlobalSize(ct.c_void_p(handle)))
+    except Exception:
+        size = -1
+    return "handle", size
+
+
+def _clipboard_formats_log(clipboard, formats):
+    if not formats:
+        return "(empty)"
+    parts = []
+    for kind in formats:
+        typ, length = _clipboard_format_probe(clipboard, kind)
+        parts.append("%s/%s type=%s len=%s" % (
+            kind, _clipboard_format_name(clipboard, kind), typ, length))
+    return ", ".join(parts)
+
+
+def _is_text_only_clipboard(formats):
+    return all(kind in _TEXT_CLIPBOARD_FORMATS for kind in formats)
+
+
+def _iter_clipboard_formats(clipboard):
+    formats = []
+    kind = clipboard.EnumClipboardFormats(0)
+    while kind:
+        formats.append(kind)
+        kind = clipboard.EnumClipboardFormats(kind)
+    return formats
+
+
+def snapshot_clipboard_text(clipboard, log):
+    """在已打开的剪贴板里检查格式。
+
+    仅有文字（及 CF_LOCALE 等附属格式）时返回 (sequence, text)，
+    text 只含 CF_UNICODETEXT；否则返回 None，表示应走浏览器另存为。
+    只往日志写格式编号、名称、类型和长度，不写内容。
+    """
+    formats = _iter_clipboard_formats(clipboard)
+    desc = _clipboard_formats_log(clipboard, formats)
+    edp = clipboard.RegisterClipboardFormat("EnterpriseDataProtectionId")
+    if edp in formats:
+        log.info("速存图片：剪贴板格式 [%s] route=save-as reason=EnterpriseDataProtectionId", desc)
+        log.info("速存图片：剪贴板带 EnterpriseDataProtectionId，使用浏览器另存为")
+        return None
+    if not _is_text_only_clipboard(formats):
+        log.info("速存图片：剪贴板格式 [%s] route=save-as", desc)
+        return None
+    text = ""
+    if clipboard.IsClipboardFormatAvailable(clipboard.CF_UNICODETEXT):
+        try:
+            data = clipboard.GetClipboardData(clipboard.CF_UNICODETEXT)
+        except clipboard.error as exc:
+            if getattr(exc, "funcname", "") != "GetClipboardData" or exc.winerror != 0:
+                raise
+            log.info("速存图片：剪贴板格式 [%s] route=save-as reason=text-unreadable", desc)
+            return None
+        if data is None:
+            text = ""
+        elif not isinstance(data, str):
+            log.info(
+                "速存图片：剪贴板格式 [%s] route=save-as reason=text-type=%s",
+                desc, type(data).__name__)
+            return None
+        else:
+            text = data
+    log.info(
+        "速存图片：剪贴板格式 [%s] route=text type=str text_len=%d",
+        desc, len(text))
+    return clipboard.GetClipboardSequenceNumber(), text
+
+
+def restore_clipboard_text(clipboard, text, log):
+    """在已打开的剪贴板里清空，并只写回 CF_UNICODETEXT。
+
+    记录还原开始和结果。失败只记日志并返回 False，不向外抛出。
+    """
+    if text is None:
+        text = ""
+    text_len = len(text) if isinstance(text, str) else -1
+    log.info("速存图片：开始还原剪贴板 route=text text_len=%s", text_len)
+    try:
+        if not isinstance(text, str):
+            raise TypeError("clipboard restore expects str, got %s" % type(text).__name__)
+        clipboard.EmptyClipboard()
+        if text:
+            clipboard.SetClipboardData(clipboard.CF_UNICODETEXT, text)
+        log.info("速存图片：还原剪贴板完成 ok=True route=text text_len=%d", len(text))
+        return True
+    except Exception:
+        log.exception("速存图片：还原剪贴板失败 route=text text_len=%s", text_len)
+        return False
+
+
 class _CopyImageMenu:
     def __init__(self, user32, gui, process, pythoncom, log, main_call=None):
         import win32api
@@ -325,7 +494,10 @@ class _CopyImageMenu:
         self._input.keybd_event(key, 0, 2, 0)
 
     def _clipboard_snapshot(self):
-        """备份剪贴板。实际读取在 Qt 主线程执行；被占用时在本线程里重试。"""
+        """备份剪贴板中的纯文字。实际读取在 Qt 主线程执行；被占用时在本线程里重试。
+
+        只有文字时返回 (序号, 文本)；含图片、文件或其他格式时返回 None，改走另存为。
+        """
         deadline = time.monotonic() + 0.4
         while True:
             try:
@@ -340,41 +512,12 @@ class _CopyImageMenu:
         clipboard = self._clipboard
         clipboard.OpenClipboard()
         try:
-            formats = []
-            kind = clipboard.EnumClipboardFormats(0)
-            while kind:
-                formats.append(kind)
-                kind = clipboard.EnumClipboardFormats(kind)
-            # Keep this OLE-owned format and its original provider intact. It
-            # can be advertised even when GetClipboardData returns a null handle.
-            if clipboard.RegisterClipboardFormat("EnterpriseDataProtectionId") in formats:
-                self._log.info("速存图片：剪贴板带 EnterpriseDataProtectionId，使用浏览器另存为")
-                return None
-            values = []
-            for kind in formats:
-                if kind == clipboard.CF_BITMAP and any(dib in formats for dib in (clipboard.CF_DIB, clipboard.CF_DIBV5)):
-                    continue  # Windows synthesizes the bitmap from the restored DIB.
-                if kind in (clipboard.CF_DIB, clipboard.CF_DIBV5, clipboard.CF_HDROP):
-                    data = clipboard.GetGlobalMemory(clipboard.GetClipboardDataHandle(kind))
-                elif kind >= 0xC000 or kind in (1, 7, 13, 16):
-                    try:
-                        data = clipboard.GetClipboardData(kind)
-                    except clipboard.error as exc:
-                        if exc.funcname != "GetClipboardData" or exc.winerror != 0:
-                            raise
-                        self._log.info("速存图片：剪贴板格式 %d 无可读数据，改用浏览器另存为", kind)
-                        return None
-                else:
-                    return None
-                values.append((kind, data))
-            if any(not isinstance(data, (str, bytes)) for _, data in values):
-                return None
-            return clipboard.GetClipboardSequenceNumber(), values
+            return snapshot_clipboard_text(clipboard, self._log)
         finally:
             clipboard.CloseClipboard()
 
     def _read_and_restore(self, browser_pid, sequence, saved, owner):
-        """读取浏览器放进剪贴板的地址并还原原内容。读写都在 Qt 主线程执行。"""
+        """读取浏览器放进剪贴板的地址并还原原文字。读写都在 Qt 主线程执行。"""
         return self._main_call.call(
             lambda: self._read_and_restore_once(browser_pid, sequence, saved, owner))
 
@@ -390,9 +533,7 @@ class _CopyImageMenu:
             if not clipboard.IsClipboardFormatAvailable(clipboard.CF_UNICODETEXT):
                 return None
             address = clipboard.GetClipboardData(clipboard.CF_UNICODETEXT).strip()
-            clipboard.EmptyClipboard()
-            for kind, data in saved:
-                clipboard.SetClipboardData(kind, data)
+            restore_clipboard_text(clipboard, saved if isinstance(saved, str) else "", self._log)
             return address if address.lower().startswith(("http://", "https://")) else ""
         finally:
             clipboard.CloseClipboard()

@@ -189,19 +189,22 @@ function fileCard(item) {
   head.append(el('span','type-label',categoryNames[item.category]), el('span','file-size',sizeText(item.size)));
   const name = el('div','file-name',title);
   name.title = title + '\n' + item.sender + ' · ' + time;
+  const openText = item.category === 'image' ? '预览' : (item.category === 'music' || item.category === 'video' ? '播放' : '打开');
   const actions = el('div','card-actions','');
   let open;
   if (item.preview === 'application/pdf') {
-    open = el('a','','打开');
+    open = el('a','',openText);
     open.href = '/api/preview/' + item.id;
     open.target = '_blank';
     open.rel = 'noopener';
   } else {
-    open = control('打开', () => view(item));
+    open = control(openText, () => view(item));
   }
+  open.className = 'card-action';
   const download = el('a','','↓');
   download.href = '/api/download/' + item.id;
   download.download = isNote ? '文字-' + item.id + '.txt' : item.name;
+  download.className = 'card-action icon download';
   const remove = control('×', async () => {
     const warning = isNote ? '文字将从所有设备的共享收件箱删除。' : '电脑存储的这一份文件也会删除。';
     if (!confirm('删除“' + title.slice(0,100) + '”？\n' + warning)) return;
@@ -215,14 +218,15 @@ function fileCard(item) {
       remove.disabled = false;
     }
   });
-  const labels = ['打开', '下载', '删除'];
-  [open,download,remove].forEach((action, index) => {
-    action.className = 'card-action' + (index ? ' icon' : '');
-    const label = labels[index] + ' ' + title.slice(0,100);
-    action.setAttribute('aria-label', label);
-    action.title = label;
-    actions.append(action);
-  });
+  remove.className = 'card-action icon delete';
+  open.setAttribute('aria-label', openText + ' ' + title.slice(0,100));
+  open.title = openText + ' ' + title.slice(0,100);
+  download.setAttribute('aria-label', '下载 ' + title.slice(0,100));
+  download.title = '下载 ' + title.slice(0,100);
+  remove.setAttribute('aria-label', '删除 ' + title.slice(0,100));
+  remove.title = '删除 ' + title.slice(0,100);
+  head.append(remove);
+  actions.append(open, download);
   card.append(head,name,actions);
   return card;
 }
@@ -414,30 +418,32 @@ for(const type of ['dragover','dragleave','drop']) drop.addEventListener(type,ru
   if(type==='drop') await sendFiles(Array.from(e.dataTransfer.files));
 }));
 const avatarNames = [
-  '苹果 梨 橙子 柠檬 香蕉 葡萄 西瓜 草莓 菠萝 樱桃 水蜜桃 猕猴桃 牛油果 椰子 芒果 李子 火龙果 杨桃 石榴 蓝莓',
-  '骑士 魔法师 宇航员 海盗 厨师 侦探 忍者 画家 园丁 飞行员 国王 弓箭手 潜水员 机器人 幽灵 小丑 消防员 探险家 精灵 乐手',
+  '苹果 梨 橙子 柠檬 香蕉 葡萄 西瓜 草莓 菠萝 樱桃 水蜜桃 猕猴桃 牛油果 椰子 芒果 哈密瓜 龙头 星星 番茄 蓝莓',
+  '击剑手 魔法师 宇航员 海盗旗 厨师 侦探 忍者 画家 农夫 飞行员 国王 弓箭 潜水面镜 机器人 幽灵 小丑 消防员 攀岩者 精灵 歌手',
   '小猫 小狗 兔子 棕熊 熊猫 狐狸 青蛙 企鹅 考拉 狮子 奶牛 小鹿 老鼠 小猪 老虎 鲸鱼 大象 灰狼 猫头鹰 乌龟',
-  '相机 手柄 红皮书 钥匙 茶杯 台灯 火箭 收音机 沙漏 雨伞 背包 电视 指南针 药水瓶 铅笔 闹钟 礼盒 帆船 耳机 掌机'
+  '相机 手柄 红皮书 钥匙 茶杯 灯泡 火箭 收音机 沙漏 雨伞 背包 电视 指南针 试管 铅笔 闹钟 礼盒 帆船 耳机 摇杆'
 ].map(group => group.split(' '));
 const avatarGroups = ['水果','角色','动物','物品'];
 const avatarAtlas = new Image();
-avatarAtlas.src = '/avatars.png';
+avatarAtlas.src = '/avatars.png?v=48';
 function pixelAvatar(seed) {
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 16;
+  canvas.width = canvas.height = 48;
   canvas.className = 'pixel-avatar';
   canvas.setAttribute('aria-hidden','true');
   const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   if (!seed) {
     canvas.title = '历史设备';
-    ctx.fillStyle = '#e7eadd'; ctx.fillRect(0,0,16,16);
-    ctx.fillStyle = '#778679'; ctx.fillRect(6,3,4,4); ctx.fillRect(4,9,8,4);
+    ctx.fillStyle = '#e7eadd'; ctx.fillRect(0,0,48,48);
+    ctx.fillStyle = '#778679'; ctx.fillRect(18,9,12,12); ctx.fillRect(12,27,24,12);
     return canvas;
   }
   const slot = parseInt(seed,16) % 80;
   const row = Math.floor(slot/20), col = slot%20;
   canvas.title = avatarGroups[row] + ' · ' + avatarNames[row][col];
-  const paint = () => ctx.drawImage(avatarAtlas,col*16,row*16,16,16,0,0,16,16);
+  const paint = () => ctx.drawImage(avatarAtlas,col*48,row*48,48,48,0,0,48,48);
   if (avatarAtlas.complete && avatarAtlas.naturalWidth) paint();
   else avatarAtlas.addEventListener('load',paint,{once:true});
   return canvas;

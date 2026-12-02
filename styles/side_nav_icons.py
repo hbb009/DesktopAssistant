@@ -85,7 +85,6 @@ _NAV_COLORS = {
     "voice":     ("#8B5CF6", "#6D28D9"),   # 紫 · 语音录入（已拆出语音克隆 → 用扬声器声波图标）
     "auk":       ("#F97316", "#C2410C"),   # 橙 · 音频处理（AUK / CosVoice3）
     "text_edit": ("#A3E635", "#84CC16"),   # 黄绿 · 文本编辑
-    "gamemeet":  ("#2DD4BF", "#0F766E"),  # teal - game meeting
     "digital_human":("#E879F9", "#C026D3"),  # 品红 · 数字人
     "prompt":    ("#38BDF8", "#0284C7"),   # 天蓝 · 提示词
     "points":    ("#F59E0B", "#D97706"),   # 琥珀 · 积分
@@ -289,16 +288,6 @@ def _draw_voice_clone(p, s):
     p.setBrush(Qt.NoBrush)
     p.drawArc(QRectF(s * 0.48, s * 0.30, s * 0.28, s * 0.40), -70 * 16, 140 * 16)
     p.drawArc(QRectF(s * 0.54, s * 0.38, s * 0.22, s * 0.24), -55 * 16, 110 * 16)
-
-
-def _draw_gamemeet(p, s):
-    """Two chat bubbles: game meeting"""
-    _w(p)
-    p.drawRoundedRect(QRectF(s * 0.18, s * 0.28, s * 0.38, s * 0.30), s * 0.08, s * 0.08)
-    p.drawRoundedRect(QRectF(s * 0.44, s * 0.46, s * 0.38, s * 0.30), s * 0.08, s * 0.08)
-    p.setBrush(QBrush(QColor(255, 255, 255, 220)))
-    p.drawEllipse(QRectF(s * 0.28, s * 0.18, s * 0.12, s * 0.12))
-    p.drawEllipse(QRectF(s * 0.60, s * 0.70, s * 0.12, s * 0.12))
 
 
 def _draw_digital_human(p, s):
@@ -570,7 +559,6 @@ _DRAWERS = {
     "voice": _draw_voice_clone,
     "auk": _draw_auk,
     "text_edit": _draw_text_edit,
-    "gamemeet": _draw_gamemeet,
     "digital_human": _draw_digital_human,
     "prompt": _draw_prompt,
     "points": _draw_points,

@@ -46,9 +46,10 @@ _PASTE_CLIP_HISTORY_MAX = 100
 
 # ── 页面集合：当前主程序包含的全部页面 ───────────────────────────────────
 # 像素画板、游戏助手、游戏大脑已拆到 D:\Back\v9.19\other，接线见各目录「从主程序拆出的接线.py」。
+# 小会议已拆到 D:\Back\v9.20\小会议，接线见该目录「从主程序拆出的接线.txt」。
 _PAGES_MAIN = {
     "overview", "fast", "download",
-    "boot", "paste", "img_proc", "video_proc", "voice", "auk", "text_edit", "gamemeet", "prompt", "points", "sub_usage", "shot", "region_rec",
+    "boot", "paste", "img_proc", "video_proc", "voice", "auk", "text_edit", "prompt", "points", "sub_usage", "shot", "region_rec",
     "ratio", "disk_analysis", "tz_fx", "ollama", "yun",
     "about",
 }
@@ -70,7 +71,7 @@ _SIDE_SECTION_MAP = {
     "fast": "pinned", "download": "pinned",
     "shot": "pinned", "region_rec": "pinned",
     "boot": "assistant", "paste": "assistant", "img_proc": "assistant", "video_proc": "assistant", "points": "assistant", "sub_usage": "assistant",
-    "voice": "assistant", "auk": "assistant", "gamemeet": "assistant", "prompt": "assistant", "ollama": "assistant", "yun": "assistant",
+    "voice": "assistant", "auk": "assistant", "prompt": "assistant", "ollama": "assistant", "yun": "assistant",
     "ratio": "assistant",
     "text_edit": "tool", "tz_fx": "tool", "disk_analysis": "tool",
 }
@@ -81,7 +82,7 @@ _NAV_BTN_ATTR = {
     "boot": "btn_boot", "paste": "btn_paste", "img_proc": "btn_img_proc",
     "video_proc": "btn_video_proc",
     "voice": "btn_voice", "auk": "btn_auk", "text_edit": "btn_text_edit",
-    "gamemeet": "btn_gamemeet", "prompt": "btn_prompt",
+    "prompt": "btn_prompt",
     "points": "btn_points", "sub_usage": "btn_sub_usage", "shot": "btn_shot", "region_rec": "btn_region_rec",
     "ratio": "btn_ratio", "disk_analysis": "btn_disk_analysis", "tz_fx": "btn_tz_fx",
     "ollama": "btn_ollama", "yun": "btn_yun",
@@ -98,7 +99,6 @@ _PAGE_LOADERS = {
     "voice": ("pages.page_voice_input", "PageVoiceInput", "page_voice"),
     "auk": ("pages.page_auk", "PageAudioProcess", "page_auk"),
     "text_edit": ("pages.page_text_editor", "PageTextEditor", "page_text_editor"),
-    "gamemeet": ("pages.page_gamemeet", "PageGameMeet", "page_gamemeet"),
     "prompt": ("pages.page_prompt_editor", "PagePromptEditor", "page_prompt"),
     "points": ("pages.page_points_calc", "PagePointsCalc", "page_points"),
     "sub_usage": ("pages.page_sub_usage", "PageSubUsage", "page_sub_usage"),
@@ -211,7 +211,7 @@ _DEFAULT_SECTION_TITLES = {
 # 与按钮一起参与拖拽占位计算，只是分项名本身不可被拖拽。
 _SIDE_SECTIONS = [
     ("pinned",    None,                  ["download", "fast", "shot", "region_rec"]),
-    ("assistant", "助手 · 主手脚",          ["boot", "paste", "img_proc", "video_proc", "voice", "auk", "points", "sub_usage", "gamemeet", "ratio", "prompt", "ollama", "yun"]),
+    ("assistant", "助手 · 主手脚",          ["boot", "paste", "img_proc", "video_proc", "voice", "auk", "points", "sub_usage", "ratio", "prompt", "ollama", "yun"]),
     ("tool",      "工具 · 小偏门",          ["text_edit", "tz_fx", "disk_analysis"]),
 ]
 
@@ -1503,7 +1503,7 @@ class SidePreDlSlot(QAbstractButton):
 
 
 
-# 侧栏三枚剪贴板归属图标（粘贴 / 游戏大脑 / 游戏会议）点亮时统一用速存绿（= tk("ok")）
+# 侧栏剪贴板归属图标（粘贴 / 游戏大脑）点亮时统一用速存绿（= tk("ok")）
 _CLIP_OWNER_ON_COLOR = "#22C55E"
 
 
@@ -1834,7 +1834,6 @@ class MainWindow(QWidget):
         self.btn_voice        = _nav("voice", "语音录入") if self._page_enabled("voice") else None
         self.btn_auk          = _nav("auk", "音频处理") if self._page_enabled("auk") else None
         self.btn_text_edit    = _nav("text_edit", "文本编辑") if self._page_enabled("text_edit") else None
-        self.btn_gamemeet   = _nav("gamemeet", "小会议") if self._page_enabled("gamemeet") else None
         self.btn_prompt       = _nav("prompt", "提示词") if self._page_enabled("prompt") else None
         self.btn_points       = _nav("points", "积分计算") if self._page_enabled("points") else None
         self.btn_sub_usage    = _nav("sub_usage", "订阅用量") if self._page_enabled("sub_usage") else None
@@ -1858,7 +1857,6 @@ class MainWindow(QWidget):
                 getattr(self, "btn_video_proc", None),
                 getattr(self, "btn_voice", None), getattr(self, "btn_auk", None),
                 getattr(self, "btn_text_edit", None),
-                getattr(self, "btn_gamemeet", None),
                 getattr(self, "btn_prompt", None),
                 getattr(self, "btn_ollama", None),
                 getattr(self, "btn_yun", None),
@@ -1903,7 +1901,7 @@ class MainWindow(QWidget):
         # 「区域录屏」状态圆标：录制中圆心红点，结束后消失（空心圆保留）
         self.led_region_rec = SideRecordDot(parent=self.side_wrap) if self._page_enabled("region_rec") else None
 
-        # 侧栏剪贴板归属：粘贴助手 / 游戏大脑 / 游戏会议（互斥，默认无）
+        # 侧栏剪贴板归属：粘贴助手 / 游戏大脑（互斥，默认无）
         self._clipboard_owner = ""
         self.clip_owner_paste = (
             SideClipboardOwnerSlot(parent=self.side_wrap, owner_key="paste", on_color=_CLIP_OWNER_ON_COLOR)
@@ -1913,14 +1911,9 @@ class MainWindow(QWidget):
             SideClipboardOwnerSlot(parent=self.side_wrap, owner_key="gamebrain", on_color=_CLIP_OWNER_ON_COLOR)
             if self._page_enabled("gamebrain") else None
         )
-        self.clip_owner_gamemeet = (
-            SideClipboardOwnerSlot(parent=self.side_wrap, owner_key="gamemeet", on_color=_CLIP_OWNER_ON_COLOR)
-            if self._page_enabled("gamemeet") else None
-        )
         for _slot, _tip in (
             (self.clip_owner_paste, "将复制的文本和 F7 选区记入粘贴助手的剪贴板"),
             (self.clip_owner_gamebrain, "剪贴板归属：游戏大脑"),
-            (self.clip_owner_gamemeet, "剪贴板归属：小会议"),
         ):
             if _slot is not None:
                 _slot.setToolTip(_tip)
@@ -1947,11 +1940,10 @@ class MainWindow(QWidget):
             self.btn_download.setProperty("hasPreBadge", True)
             self.btn_download.style().unpolish(self.btn_download)
             self.btn_download.style().polish(self.btn_download)
-        # 粘贴/游戏大脑/游戏会议：右侧给剪贴板归属开关留空
+        # 粘贴/游戏大脑：右侧给剪贴板归属开关留空
         for _b in (
             getattr(self, "btn_paste", None),
             getattr(self, "btn_gamebrain", None),
-            getattr(self, "btn_gamemeet", None),
         ):
             if _b is not None:
                 _b.setProperty("hasClipOwner", True)
@@ -2309,7 +2301,7 @@ class MainWindow(QWidget):
                 self.led_shot.setChecked(page.checkbox_enable.isChecked())
             except Exception:
                 log.exception("同步截图侧栏开关失败")
-        elif key in ("paste", "gamebrain", "gamemeet"):
+        elif key in ("paste", "gamebrain"):
             # 页面晚建：按当前归属立刻下发（粘贴页可能已在热键预建）
             try:
                 self._apply_clipboard_owner_to_pages(sync_now=False)
@@ -2367,10 +2359,6 @@ class MainWindow(QWidget):
                 voice = getattr(self, "page_voice", None)
                 if voice is not None:
                     voice.set_goto_editor_callback(self._goto_text_editor)
-            elif key == "gamemeet":
-                cb = getattr(page, "set_prefs_dirty_callback", None)
-                if callable(cb):
-                    cb(self._schedule_save_user_prefs)
             elif key == "prompt":
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
@@ -2513,8 +2501,6 @@ class MainWindow(QWidget):
                 page.apply_settings(prefs.get("text_editor") or {})
                 if hasattr(page, "apply_check_dup_settings"):
                     page.apply_check_dup_settings(prefs.get("fast_save") or {})
-            elif key == "gamemeet":
-                page.apply_settings(prefs.get("gamemeet") or {})
 
             elif key == "prompt" and hasattr(page, "apply_settings"):
                 page.apply_settings(
@@ -2558,7 +2544,7 @@ class MainWindow(QWidget):
             elif key == "auk" and hasattr(page, "on_enter"):
                 # 音频处理：进页时刷新 AUK / CosVoice3 两个子页
                 page.on_enter()
-            elif key in ("gamemeet", "prompt", "tz_fx", "ollama", "yun", "region_rec", "overview", "boot"):
+            elif key in ("prompt", "tz_fx", "ollama", "yun", "region_rec", "overview", "boot"):
                 if hasattr(page, "on_enter"):
                     page.on_enter()
             elif key == "paste":
@@ -2712,14 +2698,7 @@ class MainWindow(QWidget):
             pass
 
     def _should_hold_page(self) -> bool:
-        """当前是否应按住不切：助手分区（含游戏会议）在前台时，后台任务/热键不得跳页。"""
-        try:
-            w = self.stack.currentWidget()
-            # 游戏会议：强制按住（即使 idle 映射漏配也不被预下载/热键抢走）
-            if w is getattr(self, "page_gamemeet", None):
-                return True
-        except Exception:
-            pass
+        """当前是否应按住不切：助手分区在前台时，后台任务/热键不得跳页。"""
         idle = getattr(self, "_clock_idle", None)
         try:
             return bool(idle is not None and idle.should_hold_page())
@@ -2867,7 +2846,6 @@ class MainWindow(QWidget):
         if w is getattr(self, "page_voice",        None): return "语音录入"
         if w is getattr(self, "page_auk",          None): return "音频处理"
         if w is getattr(self, "page_text_editor",  None): return "文本编辑"
-        if w is getattr(self, "page_gamemeet",   None): return "小会议"
         if w is getattr(self, "page_points",       None): return "积分计算"
         if w is getattr(self, "page_sub_usage",    None): return "订阅用量"
         if w is getattr(self, "page_shot",         None): return "截图工具"
@@ -3816,7 +3794,7 @@ class MainWindow(QWidget):
         self._pre_dl_try_schedule()
 
 
-    # ── 侧栏剪贴板归属（粘贴 / 游戏大脑 / 游戏会议互斥）────────────
+    # ── 侧栏剪贴板归属（粘贴 / 游戏大脑互斥）────────────
     def get_clipboard_owner(self) -> str:
         return str(getattr(self, "_clipboard_owner", "") or "")
 
@@ -3827,56 +3805,32 @@ class MainWindow(QWidget):
         if getattr(self, "_assist_watch_lock", False):
             return
         key = str(key or "").strip()
-        if key not in ("paste", "gamebrain", "gamemeet"):
+        if key not in ("paste", "gamebrain"):
             return
-        # 加入别人会议时：仅冻结「游戏会议」图标，其它两个仍可点
-        if key == "gamemeet":
-            slot = getattr(self, "clip_owner_gamemeet", None)
-            if slot is not None and getattr(slot, "isFrozen", lambda: False)():
-                return
         cur = self.get_clipboard_owner()
         # 点已亮的 → 熄灭（无归属）；点其它 → 切过去
         nxt = "" if cur == key else key
         self.set_clipboard_owner(nxt, persist=True)
 
-    def set_gamemeet_clipboard_slot_frozen(self, frozen: bool):
-        """加入者无法同步公共区：冻结侧栏「游戏会议」复制图标；不影响粘贴/大脑。"""
-        frozen = bool(frozen)
-        slot = getattr(self, "clip_owner_gamemeet", None)
-        if slot is not None and hasattr(slot, "setFrozen"):
-            try:
-                slot.setFrozen(frozen)
-            except Exception:
-                log.exception("冻结游戏会议剪贴板图标失败")
-        if frozen and self.get_clipboard_owner() == "gamemeet":
-            # 熄灭归属，方便立刻改用粘贴助手/游戏大脑
-            self.set_clipboard_owner("", persist=True, sync_now=True)
-
     def set_clipboard_owner(self, key: str, *, persist: bool = True, sync_now: bool = True):
         """设置剪贴板归属页。key 为空表示无人占用。"""
         key = str(key or "").strip()
-        if key not in ("", "paste", "gamebrain", "gamemeet"):
+        if key not in ("", "paste", "gamebrain"):
             key = ""
         if key and getattr(self, "_assist_watch_lock", False):
             key = ""
         # 对应页面未启用则回落为空
         if key and not self._page_enabled(key):
             key = ""
-        # 加入别人会议时不允许把归属设到游戏会议
-        if key == "gamemeet":
-            slot = getattr(self, "clip_owner_gamemeet", None)
-            if slot is not None and getattr(slot, "isFrozen", lambda: False)():
-                key = ""
         prev = self.get_clipboard_owner()
         self._clipboard_owner = key
         if prev == "paste" and key != "paste":
             self._clipboard_auto_timer.stop()
             self._clipboard_auto_pending.clear()
-        # 刷新三枚图标勾选态
+        # 刷新图标勾选态
         for slot, k in (
             (getattr(self, "clip_owner_paste", None), "paste"),
             (getattr(self, "clip_owner_gamebrain", None), "gamebrain"),
-            (getattr(self, "clip_owner_gamemeet", None), "gamemeet"),
         ):
             if slot is not None:
                 try:
@@ -3900,7 +3854,7 @@ class MainWindow(QWidget):
             log.info("剪贴板归属 %r → %r", prev or "(无)", key or "(无)")
 
     def set_assist_watch_lock(self, locked: bool):
-        """辅助粘贴查看系统剪贴板：强制关掉三个归属，关掉后再按打开前恢复。"""
+        """辅助粘贴查看系统剪贴板：强制关掉各个归属，关掉后再按打开前恢复。"""
         locked = bool(locked)
         if locked:
             if not getattr(self, "_assist_watch_lock", False):
@@ -3923,7 +3877,6 @@ class MainWindow(QWidget):
         for slot in (
             getattr(self, "clip_owner_paste", None),
             getattr(self, "clip_owner_gamebrain", None),
-            getattr(self, "clip_owner_gamemeet", None),
         ):
             if slot is None or not hasattr(slot, "setWatchLocked"):
                 continue
@@ -3941,12 +3894,6 @@ class MainWindow(QWidget):
                 brain.set_clipboard_capture_enabled(owner == "gamebrain", sync_now=sync_now)
             except Exception:
                 log.exception("下发游戏大脑剪贴板归属失败")
-        meet = getattr(self, "page_gamemeet", None)
-        if meet is not None and hasattr(meet, "_sync_host_clipboard_watch"):
-            try:
-                meet._sync_host_clipboard_watch()
-            except Exception:
-                log.exception("同步游戏会议剪贴板监听失败")
 
     # ── F7「静默复制」：按侧栏复制归属推送前台选区 ─────────────────
     def is_silent_copy_enabled(self) -> bool:
@@ -4007,12 +3954,6 @@ class MainWindow(QWidget):
                 brain.begin_clip_ignore()
             except Exception:
                 pass
-        meet = getattr(self, "page_gamemeet", None)
-        if meet is not None and hasattr(meet, "begin_clip_suppress"):
-            try:
-                meet.begin_clip_suppress()
-            except Exception:
-                pass
 
     def _end_f7_sel_suppress(self):
         self._f7_sel_suppress = max(0, int(getattr(self, "_f7_sel_suppress", 0) or 0) - 1)
@@ -4026,12 +3967,6 @@ class MainWindow(QWidget):
         if brain is not None and hasattr(brain, "end_clip_ignore"):
             try:
                 brain.end_clip_ignore()
-            except Exception:
-                pass
-        meet = getattr(self, "page_gamemeet", None)
-        if meet is not None and hasattr(meet, "end_clip_suppress"):
-            try:
-                meet.end_clip_suppress()
             except Exception:
                 pass
 
@@ -4052,11 +3987,6 @@ class MainWindow(QWidget):
                 if page is not None and hasattr(page, "_notify"):
                     page._notify("info", text)
                     return
-            if owner == "gamemeet":
-                page = getattr(self, "page_gamemeet", None)
-                if page is not None and hasattr(page, "_notify"):
-                    page._notify(text, error=False)
-                    return
         except Exception:
             log.exception("F7 页内提示失败 owner=%s", owner)
 
@@ -4070,26 +4000,8 @@ class MainWindow(QWidget):
         if not owner:
             # 无归属：静默（无处做页内提示）
             return
-        if owner not in ("paste", "gamebrain", "gamemeet"):
+        if owner not in ("paste", "gamebrain"):
             return
-        # 游戏会议加入者冻结时归属应已清空；仍防守
-        if owner == "gamemeet":
-            slot = getattr(self, "clip_owner_gamemeet", None)
-            if slot is not None and getattr(slot, "isFrozen", lambda: False)():
-                self._tip_clipboard_owner_page(owner, "加入者无法推送到公共区")
-                return
-            meet = getattr(self, "page_gamemeet", None)
-            if meet is not None:
-                role = str(getattr(meet, "_role", "") or "")
-                if role == "client":
-                    self._tip_clipboard_owner_page(owner, "加入者无法推送到公共区")
-                    return
-                if role != "host" or not getattr(meet, "_host", None):
-                    self._tip_clipboard_owner_page(owner, "小会议推送需本机主持会议")
-                    return
-                if hasattr(meet, "_page_in_foreground") and not meet._page_in_foreground():
-                    self._tip_clipboard_owner_page(owner, "请先切到「小会议」页再按 F7")
-                    return
         self._f7_sel_owner_snap = owner
         try:
             self._sel_capture.start()
@@ -4129,7 +4041,10 @@ class MainWindow(QWidget):
         prefs = prefs if isinstance(prefs, dict) else (getattr(self, "_user_prefs", None) or {})
         ca = prefs.get("clipboard_auto") if isinstance(prefs.get("clipboard_auto"), dict) else {}
         raw = str((ca or {}).get("clipboard_owner") or "").strip()
-        if raw not in ("", "paste", "gamebrain", "gamemeet"):
+        if raw == "gamemeet":
+            # 小会议已下架：旧设置里的归属回落到粘贴助手
+            raw = "paste"
+        if raw not in ("", "paste", "gamebrain"):
             raw = ""
         self.set_clipboard_owner(raw, persist=persist, sync_now=False)
 
@@ -4403,7 +4318,6 @@ class MainWindow(QWidget):
             getattr(self, "led_region_rec", None),
             getattr(self, "clip_owner_paste", None),
             getattr(self, "clip_owner_gamebrain", None),
-            getattr(self, "clip_owner_gamemeet", None),
         ):
             if led is None:
                 continue
@@ -4462,7 +4376,6 @@ class MainWindow(QWidget):
             getattr(self, "download_side_prog", None),
             getattr(self, "clip_owner_paste", None),
             getattr(self, "clip_owner_gamebrain", None),
-            getattr(self, "clip_owner_gamemeet", None),
         ):
             if w is not None:
                 yield w
@@ -4532,7 +4445,6 @@ class MainWindow(QWidget):
             (getattr(self, "download_side_prog", None), getattr(self, "btn_download", None)),
             (getattr(self, "clip_owner_paste", None), getattr(self, "btn_paste", None)),
             (getattr(self, "clip_owner_gamebrain", None), getattr(self, "btn_gamebrain", None)),
-            (getattr(self, "clip_owner_gamemeet", None), getattr(self, "btn_gamemeet", None)),
         ):
             if overlay is None or btn is None:
                 continue
@@ -4594,7 +4506,6 @@ class MainWindow(QWidget):
         for slot, btn in (
             (getattr(self, "clip_owner_paste", None), getattr(self, "btn_paste", None)),
             (getattr(self, "clip_owner_gamebrain", None), getattr(self, "btn_gamebrain", None)),
-            (getattr(self, "clip_owner_gamemeet", None), getattr(self, "btn_gamemeet", None)),
         ):
             if slot is None or btn is None:
                 continue
@@ -5154,7 +5065,6 @@ class MainWindow(QWidget):
             getattr(self, "page_voice", None),    # 语音录入（录音 + 转写结果）
             getattr(self, "page_auk", None),     # 音频处理（AUK / CosVoice3）
             getattr(self, "page_text_editor", None),  # 文本编辑
-            getattr(self, "page_gamemeet", None),   # 游戏会议
             getattr(self, "page_douyin", None),   # PageVideo：内含抖音/B站/YouTube
             getattr(self, "page_audio", None),
             getattr(self, "page_gallery", None),
@@ -5458,14 +5368,8 @@ class MainWindow(QWidget):
                 prefs["voice_clone"].update(cos.export_settings())
         except Exception:
             log.exception("导出语音克隆设置失败")
-        try:
-            page = getattr(self, "page_gamemeet", None)
-            if page is not None:
-                if not isinstance(prefs.get("gamemeet"), dict):
-                    prefs["gamemeet"] = {}
-                prefs["gamemeet"].update(page.export_settings())
-        except Exception:
-            log.exception("save gamemeet settings failed")
+        # 小会议已下架：存盘时顺手丢掉旧设置里的 gamemeet 段（归档里留有副本）
+        prefs.pop("gamemeet", None)
         try:
             if not isinstance(prefs.get("clipboard_auto"), dict):
                 prefs["clipboard_auto"] = {}
@@ -5857,12 +5761,6 @@ class MainWindow(QWidget):
                     te.apply_check_dup_settings(prefs.get("fast_save") or {})
             except Exception:
                 log.exception("restore text editor settings failed")
-            try:
-                page = getattr(self, "page_gamemeet", None)
-                if page is not None:
-                    page.apply_settings(prefs.get("gamemeet") or {})
-            except Exception:
-                log.exception("restore gamemeet settings failed")
             # 侧栏自动下载开关已移除，忽略 clipboard_auto.video/gallery
             try:
                 page = getattr(self, "page_douyin", None)
@@ -7329,7 +7227,6 @@ class MainWindow(QWidget):
             (getattr(self, "page_voice", None), "voice_input"),
             (getattr(self, "page_auk", None), "voice_clone"),  # 音频处理 · CosVoice3
             (getattr(self, "page_text_editor", None), "text_editor"),
-            (getattr(self, "page_gamemeet", None), "gamemeet"),
             (getattr(self, "page_douyin", None), "video"),  # PageVideo 容器
             (getattr(self, "page_audio", None), "audio"),
             (getattr(self, "page_prompt", None), "prompt_editor"),
@@ -7523,10 +7420,8 @@ class MainWindow(QWidget):
         parent = parent or self
         ollama = getattr(self, "page_ollama", None)
         agent = getattr(ollama, "agent_panel", None)
-        meeting = getattr(self, "page_gamemeet", None)
-        if (self._is_any_download_busy() or (agent and (agent.busy or agent.after))
-                or getattr(meeting, "_role", None)):
-            message_box_warn(parent, "导入本地数据", "请先停止下载、Agent 任务或当前会议，再导入备份。")
+        if self._is_any_download_busy() or (agent and (agent.busy or agent.after)):
+            message_box_warn(parent, "导入本地数据", "请先停止下载或 Agent 任务，再导入备份。")
             return
         path, _ = QFileDialog.getOpenFileName(
             parent, "导入本地数据", "", "ZIP 文件 (*.zip);;所有文件 (*.*)"
@@ -7542,7 +7437,7 @@ class MainWindow(QWidget):
             )
             if reply != QMessageBox.Yes:
                 return
-            if self._is_any_download_busy() or (agent and (agent.busy or agent.after)) or getattr(meeting, "_role", None):
+            if self._is_any_download_busy() or (agent and (agent.busy or agent.after)):
                 message_box_warn(parent, "导入本地数据", "后台任务仍在运行，请停止后重试。")
                 return
             self._prefs_timer.stop()

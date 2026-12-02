@@ -43,7 +43,7 @@ PAGE_IDLE_MS = {
 }
 
 # 侧栏分区：后台自动切页（预下载开跑、批处理混链切视频/图集、下完回速存、热键切截图/录屏）时按住。
-# 含「游戏会议」等助手页：在本页时其它功能不得自动跳走。用户自己点侧栏 / 顶栏仍可离开。
+# 含各助手页：在本页时其它功能不得自动跳走。用户自己点侧栏 / 顶栏仍可离开。
 # 电子钟空闲跳转不走这条（且 IDLE_JUMP_ENABLED 现为 False）。
 HOLD_PAGE_SECTIONS = frozenset({"assistant"})  # 助手 · 主手脚
 
@@ -58,7 +58,6 @@ _PAGE_ATTR = {
     "voice": "page_voice",
     "auk": "page_auk",
     "text_edit": "page_text_editor",
-    "gamemeet": "page_gamemeet",
     "prompt": "page_prompt",
     "points": "page_points",
     "sub_usage": "page_sub_usage",

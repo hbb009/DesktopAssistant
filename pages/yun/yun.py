@@ -33,12 +33,27 @@ MAX_FILE = 16 * 1024**3
 PAIR_TIMEOUT = 15 * 60
 AVATAR_COUNT = 80
 HOST_LABEL = 'Windows 电脑'
+AVATAR_RE = re.compile(r'^[0-9a-fA-F]{1,16}$')
 
 
 def available_avatar(used):
     free = sorted(set(range(AVATAR_COUNT)) - used)
     slot = secrets.choice(free) if free else secrets.randbelow(AVATAR_COUNT)
     return f'{slot + AVATAR_COUNT * secrets.randbelow(2**32 // AVATAR_COUNT):08x}'
+
+
+def normalize_avatar(value):
+    """合法头像种子（对应 80 个图集格）或 None。"""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not AVATAR_RE.fullmatch(text):
+        return None
+    try:
+        int(text, 16) % AVATAR_COUNT
+    except ValueError:
+        return None
+    return text.lower()
 
 
 class Problem(Exception):
@@ -248,22 +263,44 @@ class Station:
             return False
         return secrets.compare_digest(left, right)
 
-    def pair(self, ticket, label, password=''):
+    def pair(self, ticket, label, password='', avatar=''):
         with self.lock:
             if not self._password_matches(password):
                 raise Problem(403, '房间密码不正确。')
             if time.time() >= self.expires or not secrets.compare_digest(digest(ticket), digest(self.ticket)):
                 raise Problem(403, '配对码已失效，请重新扫描电脑上的二维码。')
             token = secrets.token_urlsafe(32)
+            chosen = normalize_avatar(avatar)
             with self.db() as db:
                 db.execute('BEGIN IMMEDIATE')
-                used = {int(self.avatar,16) % AVATAR_COUNT}
-                used.update(int(r[0],16) % AVATAR_COUNT for r in db.execute(
-                    'SELECT avatar FROM devices WHERE last_seen>?', (time.time()-PAIR_TIMEOUT,)))
+                if not chosen:
+                    used = {int(self.avatar,16) % AVATAR_COUNT}
+                    used.update(int(r[0],16) % AVATAR_COUNT for r in db.execute(
+                        'SELECT avatar FROM devices WHERE last_seen>?', (time.time()-PAIR_TIMEOUT,)))
+                    chosen = available_avatar(used)
                 db.execute('INSERT INTO devices(token,label,avatar,last_seen) VALUES (?,?,?,?)',
-                           (digest(token), label, available_avatar(used), time.time()))
+                           (digest(token), label, chosen, time.time()))
             self.expires = 0
         return token
+
+    def update_device(self, token_digest, name=None, avatar=None):
+        """访客只能改自己这一条设备资料。"""
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT label,avatar FROM devices WHERE token=? AND last_seen>?',
+                             (token_digest, time.time()-PAIR_TIMEOUT)).fetchone()
+            if not row:
+                raise Problem(401, '配对已失效，请重新扫描电脑上的二维码。')
+            label = name if name is not None else row['label']
+            seed = avatar if avatar is not None else row['avatar']
+            db.execute('UPDATE devices SET label=?,avatar=?,last_seen=? WHERE token=?',
+                       (label, seed, time.time(), token_digest))
+        return label, seed
+
+    def set_host_avatar(self, avatar):
+        with self.db() as db:
+            db.execute('UPDATE station_profile SET avatar=? WHERE id=1', (avatar,))
+        self.avatar = avatar
 
 
 class Server(ThreadingHTTPServer):
@@ -326,6 +363,7 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def device(self):
+        self.device_token = None
         if self.server.admin:
             return HOST_LABEL, self.st.avatar
         cookies = SimpleCookie()
@@ -342,6 +380,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute('UPDATE devices SET last_seen=? WHERE token=?',(now,token))
             if row:
                 self.next_stream_check = time.monotonic()+30
+                self.device_token = token
                 return row['label'], row['avatar']
             raise Problem(401, '配对已失效，请重新扫描电脑上的二维码。')
         raise Problem(401, '请用此设备扫描电脑上的配对二维码。')
@@ -377,7 +416,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(400, '请输入设备名称。')
             if not isinstance(password, str):
                 raise Problem(400, '房间密码不正确。')
-            token = self.st.pair(ticket, label.strip()[:40], password)
+            raw_avatar = data.get('avatar', '')
+            if raw_avatar not in ('', None) and not isinstance(raw_avatar, str):
+                raise Problem(400, '头像无效。')
+            token = self.st.pair(ticket, label.strip()[:40], password, raw_avatar or '')
             cookie = f'yun_device={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000'
             if self.server.origin.startswith('https:'):
                 cookie += '; Secure'
@@ -387,6 +429,30 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem(403, '此操作需要在电脑上完成。')
         if path == '/api/me' and not post:
             return self.reply({'admin': self.server.admin, 'name': sender, 'avatar': avatar, 'url': self.st.url})
+        if path == '/api/profile' and post:
+            data = self.payload()
+            new_name = data.get('name')
+            new_avatar = data.get('avatar')
+            if new_name is not None:
+                if not isinstance(new_name, str) or not new_name.strip() or len(new_name.strip()) > 40:
+                    raise Problem(400, '名称需为 1 至 40 个字符。')
+                new_name = new_name.strip()[:40]
+            if new_avatar is not None:
+                norm = normalize_avatar(new_avatar)
+                if not norm:
+                    raise Problem(400, '头像无效。')
+                new_avatar = norm
+            if new_name is None and new_avatar is None:
+                raise Problem(400, '没有要更新的资料。')
+            # 访客只能改自己；主机改的是本站头像（名称仍为 Windows 电脑）。
+            if self.server.admin:
+                if new_avatar is not None:
+                    self.st.set_host_avatar(new_avatar)
+                return self.reply({'admin': True, 'name': HOST_LABEL, 'avatar': self.st.avatar})
+            if not getattr(self, 'device_token', None):
+                raise Problem(401, '请用此设备扫描电脑上的配对二维码。')
+            label, seed = self.st.update_device(self.device_token, new_name, new_avatar)
+            return self.reply({'admin': False, 'name': label, 'avatar': seed})
         if path == '/api/members' and not post:
             # 已配对的访客也能看：只给名字和头像，不含编号和令牌。
             with self.st.db() as db:
@@ -497,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
                     VALUES ('text','文字',?,?,?,?,?)""", (body,len(body.encode()),sender,avatar,int(time.time())))
             return self.reply({}, 201)
         if path == '/api/upload' and post:
-            return self.upload(sender)
+            return self.upload(sender, avatar)
         match = re.fullmatch(r'/api/delete/(\d{1,18})', path)
         if match and post:
             self.st.delete(int(match[1]))
@@ -507,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.retrieve(*match.groups())
         raise Problem(404, '找不到此项目。')
 
-    def upload(self, sender):
+    def upload(self, sender, avatar=''):
         size = self.length(MAX_FILE)
         name = filename(unquote(self.headers.get('X-Filename','')))
         if size + 32*1024**2 > shutil.disk_usage(self.st.root).free:
@@ -532,9 +598,9 @@ class Handler(BaseHTTPRequestHandler):
                 mime = image_type(file.read(16))
             dest.parent.mkdir(parents=True, exist_ok=False)
             with self.st.db() as db:
-                item = db.execute("""INSERT INTO items(kind,name,path,size,mime,sender,created,ready)
-                    VALUES ('file',?,?,?,?,?,?,0)""", (name,str(dest.relative_to(self.st.root)),
-                    size,mime,sender,int(time.time()))).lastrowid
+                item = db.execute("""INSERT INTO items(kind,name,path,size,mime,sender,sender_avatar,created,ready)
+                    VALUES ('file',?,?,?,?,?,?,?,0)""", (name,str(dest.relative_to(self.st.root)),
+                    size,mime,sender,avatar or '',int(time.time()))).lastrowid
             temp.replace(dest)
             with self.st.db() as db:
                 db.execute('UPDATE items SET ready=1 WHERE id=?', (item,))

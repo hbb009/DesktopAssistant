@@ -211,14 +211,18 @@ def get_json(path: str, timeout=20):
     return _as_json(status, raw)
 
 
-def join_remote(text: str, name: str, password: str = "") -> dict:
+def join_remote(text: str, name: str, password: str = "", avatar: str = "") -> dict:
     """用邀请地址加入对方的传输站。成功后，本模块的请求都发往对方。"""
     origin, ticket, host, port = parse_invite(text)
     label = (name or "").strip()[:40]
     if not label:
         raise YunError("请填写这台电脑的名称。")
+    payload = {"ticket": ticket, "name": label, "password": password or ""}
+    seed = (avatar or "").strip()
+    if seed:
+        payload["avatar"] = seed
     body = json.dumps(
-        {"ticket": ticket, "name": label, "password": password or ""},
+        payload,
         ensure_ascii=False,
     ).encode("utf-8")
     status, raw, headers = _exchange_with_headers(
@@ -431,12 +435,87 @@ def post_json(path: str, payload=None, timeout=20):
     return _as_json(status, raw)
 
 
+def update_profile(name=None, avatar=None, timeout=20):
+    """向当前主机更新自己的名称/头像。旧版没有此接口时返回 None，不报错。"""
+    payload = {}
+    if name is not None:
+        payload["name"] = name
+    if avatar is not None:
+        payload["avatar"] = avatar
+    if not payload:
+        return None
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    status, raw = _exchange(
+        "POST",
+        "/api/profile",
+        body=body,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": str(len(body)),
+        },
+        timeout=timeout,
+    )
+    if status in (403, 404, 405):
+        return None
+    return _as_json(status, raw)
+
+
 def _alive(timeout=0.3) -> bool:
+    """本机 8765 上是否已有传输站（始终查 127.0.0.1，不跟远程会话走）。"""
     try:
-        me = get_json("/api/me", timeout=timeout)
+        status, raw, _headers = _open(
+            "GET", "/api/me", timeout=timeout,
+            target=("127.0.0.1", PORT, LOCAL, ""),
+        )
+        me = _as_json(status, raw)
     except YunError:
         return False
     return isinstance(me, dict) and me.get("admin") is True
+
+
+def local_profile() -> dict:
+    """本机收件箱里的站点头像。不访问远程主机，也不依赖 8765 是否在跑。"""
+    db_path = data_dir() / "收件箱.sqlite3"
+    avatar = ""
+    if db_path.is_file():
+        db = None
+        try:
+            db = sqlite3.connect(str(db_path), timeout=2)
+            db.execute("PRAGMA query_only=ON")
+            row = db.execute("SELECT avatar FROM station_profile WHERE id=1").fetchone()
+            if row and row[0]:
+                avatar = str(row[0])
+        except sqlite3.Error:
+            log.exception("读取本机头像失败")
+        finally:
+            if db is not None:
+                db.close()
+    return {"avatar": avatar}
+
+
+def set_local_avatar(avatar: str) -> str:
+    """写入本机站点头像。若本程序拉起的传输站在跑，同时更新内存中的资料。"""
+    seed = (avatar or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{1,16}", seed):
+        raise YunError("头像无效。")
+    db_path = data_dir() / "收件箱.sqlite3"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(str(db_path), timeout=5)
+    try:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS station_profile ("
+            "id INTEGER PRIMARY KEY CHECK(id=1), avatar TEXT NOT NULL)"
+        )
+        db.execute("INSERT OR IGNORE INTO station_profile VALUES (1,?)", (seed,))
+        db.execute("UPDATE station_profile SET avatar=? WHERE id=1", (seed,))
+        db.commit()
+    finally:
+        db.close()
+    with _guard:
+        station = _state.get("station")
+        if station is not None:
+            station.avatar = seed
+    return seed
 
 
 def _watch(station, servers, handle, mod):
