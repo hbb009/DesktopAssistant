@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#f6f6ef"><title>文件传输站</title><link rel="stylesheet" href="/style.css"><script defer src="/qr.js"></script><script defer src="/app.js"></script></head>
+<body>
+<main>
+<p id="connection" role="status">正在连接</p>
+<section id="gate" hidden class="card gate"><h1>连接传输站</h1><p id="gateInfo">扫描 Windows 电脑上的二维码，即可连接。</p><form id="joinForm" hidden><label for="deviceName">这台设备的名称</label><input id="deviceName" required maxlength="40" autocomplete="off"><label for="roomPassword">房间密码</label><input id="roomPassword" maxlength="32" autocomplete="off" placeholder="没有就留空"><button class="primary">连接电脑</button></form></section>
+<div id="home" hidden>
+<div class="title"><div><h1>文件传输站<span>.</span></h1><p id="who"></p></div><button id="folder" class="outline" hidden>打开文件目录 ↗</button></div>
+<div class="band" id="roleBand"><section id="manage" hidden aria-labelledby="manageTitle"><h2 id="manageTitle">设备</h2><div id="devices"></div><div class="service-footer"><button id="stop" class="outline">停止传输站</button><p id="transport">15 分钟无操作会断开</p></div></section></div>
+<div class="band"><div class="stack"><section class="card send" id="sender"><div class="cardtop"><h2>输入</h2></div>
+<div id="filePane"><div class="drop" id="drop"><span class="uploadMark" aria-hidden="true">↑</span><strong>选择文件或图片</strong><span>支持多选，也可以拖到这里</span><input id="picker" type="file" multiple hidden><button type="button" id="pick" class="primary">选择文件</button></div></div>
+<progress id="bar" max="100" value="0" hidden></progress><div id="feedback" role="status"></div>
+<form id="textPane" class="note-composer"><div class="note-entry"><textarea id="draft" rows="1" placeholder="输入或粘贴一条信息…" maxlength="64000"></textarea><div class="note-actions"><button class="primary" id="sendText" type="submit">添加</button></div></div></form></section></div>
+<aside id="pairCard" hidden><div class="cardtop"><h2>连接设备</h2><span class="dot" aria-hidden="true"></span></div><div class="pairbody"><div class="qr"><canvas id="code" width="180" height="180" aria-label="配对二维码"></canvas></div><div><button id="renew" class="link">换码</button></div></div><div class="pairfoot"><span id="addr"></span><span id="ttl"></span></div></aside></div>
+<section id="meetPane"><h2>共享文本</h2><textarea id="meetDoc" placeholder="共享文本…" maxlength="64000"></textarea></section>
+<div class="stack"><div id="filesPage"><section class="inbox"><div class="listhead"><h2>文件箱</h2><input type="search" id="search" placeholder="搜索文件名" aria-label="搜索文件名"></div>
+<div id="filters" class="filters" role="group" aria-label="按文件类型筛选"></div>
+<div id="inboxStatus" role="status"></div><div id="rows" class="file-grid"></div><button id="more" class="outline" hidden>显示更早的文件</button></section></div>
+<section id="notesPage"><div class="note-board"><div class="listhead"><h2>信息箱</h2><input type="search" id="noteSearch" placeholder="搜索信息" aria-label="搜索信息"></div>
+<p id="noteStatus" role="status">点击任意一条即可复制全文。</p><div id="noteRows"></div><button id="noteMore" class="outline" hidden>显示更早的信息</button></div></section></div>
+</div></main>
+<dialog id="viewer"><div class="cardtop"><h2 id="viewTitle"></h2><button id="close" class="outline">关闭</button></div>
+<img id="viewImage" hidden alt="图片预览"><audio id="viewAudio" controls preload="metadata" hidden></audio><video id="viewVideo" controls playsinline preload="metadata" hidden></video>
+<textarea id="fullText" readonly hidden aria-label="文字内容"></textarea><p id="fileInfo" hidden></p><button id="copy" class="primary" hidden>复制全文</button><a id="save" class="primary" hidden>下载原件</a><button id="deleteNote" class="outline" hidden>删除信息</button><p id="copyMsg" role="status"></p></dialog>
+</body></html>

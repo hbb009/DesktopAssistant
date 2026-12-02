@@ -4,17 +4,18 @@ from __future__ import annotations
 import os
 import uuid
 
-from PyQt5.QtCore import Qt, QEvent, QSize, QUrl, QFileInfo, QPoint, QRect, QRectF, QMimeData, QTimer
+from PyQt5.QtCore import Qt, QEvent, QSize, QUrl, QFileInfo, QPoint, QRect, QRectF, QMimeData, QTimer, QThread, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QFont, QFontMetrics, QPixmap, QDrag, QPainter, QColor, QCursor, QPen
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QSizePolicy, QFrame, QFileDialog, QInputDialog,
     QFileIconProvider, QMessageBox, QAbstractButton, QScrollBar,
-    QGraphicsOpacityEffect,
+    QGraphicsOpacityEffect, QDialog, QDialogButtonBox, QListWidget, QListWidgetItem,
 )
 
 from styles.style_all import (
     apply_transparent_surface, apply_medium_button, apply_mini_button,
+    apply_primary_button,
     make_card, install_card_title, theme, tk,
     CARD_TITLE_BODY_GAP, CARD_BOTTOM_GAP,
     message_box_warn,
@@ -23,6 +24,7 @@ from styles.file_drop import FileDropPlaceholder
 from utils.flow_layout import FlowLayout
 from utils.logger import get_logger
 from utils import boot_desk
+from utils import boot_capture
 
 log = get_logger(__name__)
 
@@ -348,6 +350,73 @@ class _AppTile(_BootItem):
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
 
+
+class _OpenFoldersThread(QThread):
+    """后台枚举已打开的资源管理器目录，避免 COM 调用卡住界面。"""
+    ready = pyqtSignal(list)
+    failed = pyqtSignal(str)
+
+    def run(self):
+        try:
+            items = boot_capture.list_open_explorer_folders()
+        except Exception as exc:
+            log.exception("枚举已打开目录失败")
+            self.failed.emit(str(exc) or "无法读取资源管理器。")
+            return
+        self.ready.emit(items)
+
+
+class _RecordDirsDialog(QDialog):
+    """勾选要记入「目录」的已打开文件夹，默认全选。"""
+
+    def __init__(self, items, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("记录当前目录")
+        self.setModal(True)
+        self.setMinimumWidth(480)
+        self.resize(560, 360)
+        hint = QLabel("下面是已经打开、但还没记入「目录」的文件夹。取消勾选的不会添加。")
+        hint.setWordWrap(True)
+        self._list = QListWidget()
+        self._list.setWordWrap(True)
+        for item in items:
+            name = str(item.get("name") or "")
+            path = str(item.get("path") or "")
+            row = QListWidgetItem("%s\n%s" % (name, path))
+            row.setFlags(row.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            row.setCheckState(Qt.Checked)
+            row.setData(Qt.UserRole, path)
+            row.setToolTip(path)
+            self._list.addItem(row)
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        box.button(QDialogButtonBox.Ok).setText("添加")
+        box.button(QDialogButtonBox.Cancel).setText("取消")
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(8)
+        lay.addWidget(hint)
+        lay.addWidget(self._list, 1)
+        lay.addWidget(box)
+
+    def selected_paths(self) -> list:
+        out = []
+        seen = set()
+        for i in range(self._list.count()):
+            row = self._list.item(i)
+            if row is None or row.checkState() != Qt.Checked:
+                continue
+            path = str(row.data(Qt.UserRole) or "").strip()
+            if not path:
+                continue
+            key = os.path.normcase(os.path.abspath(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(os.path.abspath(path))
+        return out
+
+
 class PageBoot(QWidget):
     def __init__(self):
         super().__init__()
@@ -361,6 +430,7 @@ class PageBoot(QWidget):
         self._sel_undo = []  # 空白误清掉的多选，点「恢复选中」前暂时留着
         self._reorder_rebuild_kind = ""
         self._reorder_rebuild_queued = False
+        self._record_dirs_thread = None
 
         lay = QVBoxLayout(self)
         # ContentRoot 已经有内边距。这里再加一层，会比其它页松一圈。
@@ -404,6 +474,7 @@ class PageBoot(QWidget):
         cols.setSpacing(6)
         self.card_dirs = self._make_section(
             "BootDirs", "目录", self._add_dir, lambda: self._open_group("dirs"), "dirs",
+            on_record=self._record_current_dirs,
         )
         self.card_sites = self._make_section(
             "BootSites", "网站", self._add_site, lambda: self._open_group("sites"), "sites",
@@ -520,7 +591,7 @@ class PageBoot(QWidget):
 
     # ── 外观 ──────────────────────────────────────────────────
 
-    def _make_section(self, object_name: str, title: str, on_add, on_open, kind: str, flow: bool = False) -> dict:
+    def _make_section(self, object_name: str, title: str, on_add, on_open, kind: str, flow: bool = False, on_record=None) -> dict:
         card = make_card(object_name)
         card.setProperty("bootSection", kind)
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -544,6 +615,11 @@ class PageBoot(QWidget):
         bar.addStretch(1)
         bar.addWidget(btn_add, 0, Qt.AlignVCenter)
         bar.addWidget(btn_open, 0, Qt.AlignVCenter)
+        btn_record = None
+        if on_record is not None:
+            btn_record = apply_primary_button(QPushButton("记录当前"))
+            btn_record.clicked.connect(on_record)
+            bar.addWidget(btn_record, 0, Qt.AlignVCenter)
         head_lay.addLayout(bar)
         scroll = QScrollArea()
         scroll_name = object_name + "Scroll"
@@ -572,7 +648,7 @@ class PageBoot(QWidget):
             drop = FileDropPlaceholder("boot", description)
             lay.addWidget(drop, 1)
         lay.addWidget(scroll, 1)
-        return {"card": card, "box": box, "host": host, "scroll": scroll, "drop": drop}
+        return {"card": card, "box": box, "host": host, "scroll": scroll, "drop": drop, "btn_record": btn_record}
 
     @staticmethod
     def _label_qss(color: str) -> str:
@@ -814,6 +890,57 @@ class PageBoot(QWidget):
             return
         added, skipped = self._take_dirs([path])
         self._report_added("目录", added, skipped)
+
+    def _record_current_dirs(self):
+        thread = self._record_dirs_thread
+        if thread is not None and thread.isRunning():
+            return
+        btn = (self.card_dirs or {}).get("btn_record")
+        if btn is not None:
+            btn.setEnabled(False)
+        thread = _OpenFoldersThread(self)
+        self._record_dirs_thread = thread
+        thread.ready.connect(self._on_open_folders_ready)
+        thread.failed.connect(self._on_open_folders_failed)
+        thread.finished.connect(self._on_record_dirs_thread_finished)
+        thread.start()
+
+    def _on_record_dirs_thread_finished(self):
+        btn = (self.card_dirs or {}).get("btn_record")
+        if btn is not None:
+            btn.setEnabled(True)
+
+    def _on_open_folders_failed(self, message: str):
+        self._set_status("读已打开的目录失败：%s" % message, ok=False)
+
+    def _on_open_folders_ready(self, items):
+        seen = {os.path.normcase(os.path.abspath(x.get("path") or "")) for x in self._dirs}
+        fresh = []
+        for item in items or []:
+            path = str(item.get("path") or "").strip()
+            if not path or not os.path.isdir(path):
+                continue
+            key = os.path.normcase(os.path.abspath(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            name = str(item.get("name") or "").strip() or os.path.basename(path) or path
+            fresh.append({"name": name, "path": os.path.abspath(path)})
+        if not fresh:
+            self._set_status("没有新的。", warn=True)
+            return
+        dialog = _RecordDirsDialog(fresh, self)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        paths = dialog.selected_paths()
+        if not paths:
+            self._set_status("没有选择要添加的目录。", warn=True)
+            return
+        added, skipped = self._take_dirs(paths)
+        if added:
+            self._report_added("目录", added, skipped)
+        else:
+            self._set_status("没有新的。", warn=True)
 
     def _add_site(self):
         raw, ok = QInputDialog.getText(self, "添加网站", "网址：")

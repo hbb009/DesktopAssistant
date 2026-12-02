@@ -1,6 +1,6 @@
 # pages/page_yun.py
-# 文件传输站。界面按 D:\Yun\web 来：纸色底、文件色块、绿色配对卡。
-# 收件箱仍在 D:\Yun\数据。本页只连本机管理端，不改 Yun 源码。
+# 文件传输站。界面按 pages/yun/web 来：纸色底、文件色块、绿色配对卡。
+# 收件箱在公共保存目录下的 yunData。本页只连本机管理端。
 
 from __future__ import annotations
 

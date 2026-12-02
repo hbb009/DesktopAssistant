@@ -1,5 +1,5 @@
 # utils/yun_host.py
-# 桌面助手里的「文件传输站」接 D:\Yun，不搬数据、不改 Yun 源码。
+# 桌面助手里的「文件传输站」：程序在 pages/yun，收件数据在公共保存目录下的 yunData。
 # 8765 上已经有传输站就直接用；没有才在本进程里拉起，关程序时只停自己拉起的那一份。
 
 from __future__ import annotations
@@ -20,11 +20,20 @@ from utils.logger import get_logger
 
 log = get_logger(__name__)
 
-YUN_DIR = Path(r"D:\Yun")
-DATA_DIR = YUN_DIR / "数据"
+YUN_DIR = Path(__file__).resolve().parents[1] / "pages" / "yun"
 PORT = 8765
 LOCAL = f"http://127.0.0.1:{PORT}"
 MAX_FILE = 16 * 1024 ** 3
+
+
+def data_dir() -> Path:
+    """公共保存目录下的 yunData。跟随用户在系统总览里改过的公共保存路径。"""
+    from utils.app_paths import public_save_base
+    root = Path(public_save_base())
+    d = root / "yunData"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
 
 _guard = threading.Lock()
 _boot_lock = threading.Lock()
@@ -52,12 +61,12 @@ def _load():
         return _mod
     script = YUN_DIR / "yun.py"
     if not script.is_file():
-        raise YunError("没有找到 D:\\Yun。")
+        raise YunError("没有找到传输站程序文件。")
     sys.path.insert(0, str(YUN_DIR))
     try:
         spec = importlib.util.spec_from_file_location("desktop_assistant_yun", script)
         if spec is None or spec.loader is None:
-            raise YunError("D:\\Yun\\yun.py 无法加载。")
+            raise YunError("传输站程序无法加载。")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
     except YunError:
@@ -330,8 +339,8 @@ def _release_failed(handle, servers, started=()):
 
 def _start_locked() -> dict:
     mod = _load()
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    handle = (DATA_DIR / "station.lock").open("a+b")
+    root = data_dir()
+    handle = (root / "station.lock").open("a+b")
     handle.seek(0)
     try:
         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
@@ -359,7 +368,7 @@ def _start_locked() -> dict:
             srv.origin = origin
             srv.authority = urlsplit(origin).netloc
             servers.append(srv)
-        station = mod.Station(DATA_DIR.resolve(), url)
+        station = mod.Station(root.resolve(), url)
         for srv in servers:
             srv.station = station
             threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -472,7 +481,8 @@ def upload(path: Path, on_progress=None) -> dict:
 
 def local_file(item_id: int):
     """收件箱里这份文件的本机路径。不在数据目录里的不返回。"""
-    db_path = DATA_DIR / "收件箱.sqlite3"
+    root = data_dir()
+    db_path = root / "收件箱.sqlite3"
     if not db_path.is_file():
         return None
     try:
@@ -493,8 +503,8 @@ def local_file(item_id: int):
         db.close()
     if not row or not row[0]:
         return None
-    files = (DATA_DIR / "文件").resolve()
-    target = (DATA_DIR / row[0]).resolve()
+    files = (root / "文件").resolve()
+    target = (root / row[0]).resolve()
     if files != target and files not in target.parents:
         return None
     if not target.is_file():
