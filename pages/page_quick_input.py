@@ -3,6 +3,7 @@ from pathlib import Path
 from string import punctuation
 from time import monotonic
 from uuid import uuid4
+from types import SimpleNamespace
 
 from PyQt5.QtCore import QEvent, QObject, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence
@@ -12,7 +13,9 @@ from PyQt5.QtWidgets import (
     QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 
-from styles.style_all import tk
+from styles.style_all import tk, theme
+from styles.glass_window import DragBar, TitleStrip, _apply_backdrop
+from PyQt5.QtGui import QColor, QPainter, QPen
 from utils.app_paths import resource_path, userdata_dir
 from utils.quick_input import InputEngine, is_word_list_text, read_word_list, word_import_notice
 
@@ -279,6 +282,28 @@ class WordListDrop(QFrame):
         self.update()
 
 
+class WordDialog(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.is_light_theme = not theme.is_dark
+        self.blur = False
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.blur = _apply_backdrop(int(self.winId()))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        tint = QColor("#edf2f8" if self.is_light_theme else "#20252c")
+        tint.setAlpha(205 if self.blur else 255)
+        p.setBrush(tint)
+        p.setPen(QPen(QColor(128, 137, 152, 100)))
+        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 16, 16)
+
+
 class PageQuickInput(QWidget):
     append_requested = pyqtSignal(str)
     external_choice = pyqtSignal(str)
@@ -294,6 +319,7 @@ class PageQuickInput(QWidget):
         self.prediction_selected = False
         self.is_prediction = False
         self.external_target = None
+        self.direct_preview = None
         self.setting_preedit = False
         self.symbol_target = None
         self.phrase_tail = []
@@ -305,9 +331,8 @@ class PageQuickInput(QWidget):
         compose = QWidget()
         top = QVBoxLayout(compose)
         top.setContentsMargins(0, 0, 0, 0)
-        toolbar = QGridLayout()
-        toolbar.setColumnStretch(0, 1)
-        toolbar.setColumnStretch(2, 1)
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(6)
         self.toolbar = toolbar
         self.toolbar_group = QWidget()
         switches_row = QHBoxLayout(self.toolbar_group)
@@ -315,7 +340,8 @@ class PageQuickInput(QWidget):
         switches_row.setSpacing(3)
         self.system_switch = QCheckBox("关闭")
         self.system_switch.setFocusPolicy(Qt.NoFocus)
-        toolbar.addWidget(self.system_switch, 0, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        toolbar.addWidget(self.system_switch)
+        toolbar.addStretch(1)
         self.transfer_button = action = button("转文本编辑", self.send_text)
         action.setStyleSheet("QPushButton { padding: 3px 5px; min-width: 0; }")
         switches_row.addWidget(action)
@@ -337,7 +363,8 @@ class PageQuickInput(QWidget):
         self.right_shift_tap = False
         self.temp_english.toggled.connect(self._english_changed)
         self.width_toggle.setToolTip("符号：开启全角，关闭半角。Tab 切换")
-        toolbar.addWidget(self.toolbar_group, 0, 1, Qt.AlignCenter)
+        toolbar.addWidget(self.toolbar_group)
+        toolbar.addStretch(1)
         self.speed = QLabel("0 字/分")
         self.speed.setToolTip("本段已上屏字数 ÷ 连续输入时长；停输 5 秒清零")
         self.stats_group = QWidget()
@@ -358,8 +385,8 @@ class PageQuickInput(QWidget):
         action.ensurePolished()
         side = action.sizeHint().height()
         add_word.setFixedSize(side, side)
-        add_word.setToolTip("添加常用词")
-        add_word.setAccessibleName("添加常用词")
+        add_word.setToolTip("词库 · 添加、导入或修改词条")
+        add_word.setAccessibleName("词库")
         add_word.setStyleSheet("""
             QToolButton { background: #1d4ed8; color: white; border: 1px solid #739bfa;
                           border-radius: 5px; padding: 0; font-size: 16px; }
@@ -367,8 +394,7 @@ class PageQuickInput(QWidget):
             QToolButton:pressed { background: #193fa9; }
         """)
         stats.addWidget(add_word)
-        toolbar.addWidget(self.stats_group, 0, 2, Qt.AlignRight)
-        self.stats_wrapped = False
+        toolbar.addWidget(self.stats_group, 0, Qt.AlignRight | Qt.AlignVCenter)
         self.idle_timer = QTimer(self)
         self.idle_timer.setTimerType(Qt.PreciseTimer)
         self.idle_timer.setSingleShot(True)
@@ -503,19 +529,17 @@ class PageQuickInput(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if not hasattr(self, "stats_group"):
+        compact = event.size().width() < 790
+        if getattr(self, "_compact", None) == compact:
             return
-        side = max(self.system_switch.sizeHint().width(), self.stats_group.sizeHint().width())
-        required = self.toolbar_group.sizeHint().width() + 2 * (side + self.toolbar.horizontalSpacing())
-        wrapped = event.size().width() < required
-        if self.stats_wrapped != wrapped:
-            self.stats_wrapped = wrapped
-            self.toolbar.removeWidget(self.stats_group)
-            if wrapped:
-                self.toolbar.addWidget(self.stats_group, 1, 0, 1, 3, Qt.AlignRight)
-            else:
-                self.toolbar.addWidget(self.stats_group, 0, 2, Qt.AlignRight)
-        self.toolbar.setColumnMinimumWidth(2, self.system_switch.minimumSizeHint().width() if wrapped else 0)
+        self._compact = compact
+        self.toolbar_group.setStyleSheet(
+            "QWidget {font-size:13px;}" if compact else "")
+        self.transfer_button.setText("转文本" if compact else "转文本编辑")
+        self.transfer_button.setToolTip("转文本编辑")
+        self.stats_group.setStyleSheet("QLabel {font-size:13px;}" if compact else "")
+        for label, sample in ((self.count, "999999 字"), (self.speed, "9999 字/分")):
+            label.setMinimumWidth(label.fontMetrics().horizontalAdvance(sample) + 2)
 
     def reset_speed(self):
         self.phrase_tail = []
@@ -564,6 +588,11 @@ class PageQuickInput(QWidget):
             self.setting_preedit = False
         self.render()
 
+    def preview_composition(self, code="", words=(), offset=0):
+        # 只镜像候选浮窗，不把外部拼写送入页面的编辑器或词库。
+        self.direct_preview = SimpleNamespace(code=code, words=words, offset=offset) if code else None
+        self.render()
+
     def show_external(self, target, code, words, *, prediction=False, symbol=None):
         self.external_target = target
         self.code = code
@@ -581,7 +610,7 @@ class PageQuickInput(QWidget):
             self.refresh("")
 
     def render(self):
-        source = self.word_entry_preview if self.word_entry_preview is not None else self
+        source = self.word_entry_preview or self.direct_preview or self
         self.status.setText(source.code or ("联想" if self.is_prediction else "智能拼写"))
         self.visible_count = 0
         self.shortcut_count = 0
@@ -618,8 +647,8 @@ class PageQuickInput(QWidget):
             if row == 0:
                 self.shortcut_count += 1
         self.strip.setFixedHeight(34 + min(row, 2)*29)
-        self.prev.setEnabled(source.offset > 0)
-        self.next.setEnabled(source.offset + self.visible_count < len(source.words))
+        self.prev.setEnabled(source.offset > 0 and self.direct_preview is None)
+        self.next.setEnabled(self.direct_preview is None and source.offset + self.visible_count < len(source.words))
         self.update_similar()
 
     def turn(self, step):
@@ -645,7 +674,7 @@ class PageQuickInput(QWidget):
 
     def update_similar(self):
         self.alternatives.clear()
-        if self.word_entry_preview is None and self.symbol_target:
+        if self.word_entry_preview is None and self.direct_preview is None and self.symbol_target:
             key, original, _, _ = self.symbol_target
             variants = (key, chr(ord(key) + 0xFEE0), *SYMBOL_CHOICES.get(key, ()))
             for symbol in dict.fromkeys(variants):
@@ -654,7 +683,7 @@ class PageQuickInput(QWidget):
                     item = QListWidgetItem(f"{width} {symbol}", self.alternatives)
                     item.setData(Qt.UserRole, symbol)
             return
-        source = self.word_entry_preview if self.word_entry_preview is not None else self
+        source = self.word_entry_preview or self.direct_preview or self
         char = (source.words[source.offset] if source.code and source.words
                 else (self.words[self.offset][:1] if self.external_target and self.words
                       else "" if self.external_target else self.editor.textCursor().selectedText()))
@@ -741,6 +770,8 @@ class PageQuickInput(QWidget):
         self.refresh("", predictions)
 
     def choose(self, slot):
+        if self.direct_preview is not None:
+            return
         index = self.offset + slot
         if 0 <= slot < self.visible_count and index < len(self.words):
             if self.external_target:
@@ -770,29 +801,47 @@ class PageQuickInput(QWidget):
         # Keep the visible candidate snapshot until the next composition.
 
     def add_word_dialog(self):
-        dialog = QDialog(self)
+        dialog = WordDialog(self)
         dialog.setWindowTitle("词库")
-        layout = QVBoxLayout(dialog)
         dialog.setObjectName("QuickWordDialog")
-        dialog.setMinimumWidth(480)
-        dialog.setStyleSheet(
-            f"QDialog#QuickWordDialog {{background:{tk('panel')}; color:{tk('text')};}}"
-            f"QGroupBox {{background:{tk('panel_2')};color:{tk('text_strong')};"
-            f"border:1px solid {tk('border')};border-radius:6px;margin-top:9px;padding:10px 6px 4px;}}"
-            f"QGroupBox::title {{subcontrol-origin:margin;left:10px;padding:0 4px;}}"
-            f"QLabel {{background:transparent;color:{tk('text')};}}"
-            f"QLineEdit {{background:{tk('input_bg')};color:{tk('text')};border:1px solid {tk('border')};"
-            f"border-radius:4px;padding:4px;selection-background-color:{tk('sel_bg')};}}"
-            f"QLineEdit:focus {{border-color:{tk('accent')};}}"
-            f"QLineEdit:disabled {{color:{tk('text_dim')};background:{tk('input_bg_ro')};}}"
-            f"QPushButton {{background:{tk('panel_2')};color:{tk('text')};border:1px solid {tk('border')};"
-            f"border-radius:4px;padding:4px 8px;min-width:0;}}"
-            f"QPushButton:hover {{background:{tk('sel_bg')};color:{tk('sel_text')};}}"
-            f"QPushButton:disabled {{color:{tk('text_dim')};}}"
-            f"QFrame#WordListDrop {{background:{tk('input_bg')};border:1px dashed {tk('accent')};"
-            f"border-radius:8px;}}"
-            f"QFrame#WordListDrop[dropping=\"true\"] {{border:1px solid {tk('accent')};}}"
-            f"QLabel#WordListPath {{color:{tk('text_dim')};}}")
+        dialog.setMinimumWidth(520)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 8, 18, 15)
+        layout.setSpacing(9)
+        header = DragBar(dialog)
+        row = QHBoxLayout(header)
+        row.setContentsMargins(3, 0, 0, 0)
+        title = QLabel("词库")
+        title.setObjectName("WordTitle")
+        title.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(title, 1)
+        row.addWidget(TitleStrip(dialog))
+        layout.addWidget(header)
+        light = dialog.is_light_theme
+        face = "rgba(255,255,255,155)" if light else "rgba(255,255,255,17)"
+        edge = "rgba(45,55,75,40)" if light else "rgba(255,255,255,35)"
+        field_bg = "rgba(255,255,255,205)" if light else "rgba(0,0,0,44)"
+        dialog.setStyleSheet(f"""
+            QDialog#QuickWordDialog, QLabel, DragBar, TitleStrip {{background:transparent;}}
+            QLabel, QGroupBox, QPushButton, QLineEdit {{color:{tk('text_strong')};font-size:14px;}}
+            QLabel#WordTitle {{font-size:20px;font-weight:600;}}
+            QGroupBox {{background:{face};border:1px solid {edge};border-radius:13px;
+                        margin:0;padding:28px 6px 3px;font-weight:600;}}
+            QGroupBox::title {{subcontrol-origin:border;subcontrol-position:top left;
+                              left:15px;top:8px;background:transparent;}}
+            QLineEdit {{background:{field_bg};border:1px solid {edge};border-radius:8px;
+                        padding:5px 9px;min-height:19px;selection-background-color:#377ade;}}
+            QLineEdit:focus {{border-color:#549bff;}}
+            QLineEdit:disabled, QPushButton:disabled, QLabel#WordListPath {{color:{tk('text_mut')};}}
+            QPushButton {{background:{face};border:1px solid {edge};border-radius:14px;
+                          padding:4px 15px;min-height:20px;min-width:0;}}
+            QPushButton:hover {{background:rgba(100,150,230,65);}}
+            QPushButton[primary="true"]:enabled {{background:#1675e7;color:white;}}
+            QPushButton[primary="true"]:hover {{background:#318afa;}}
+            QPushButton:pressed {{background:#155bbe;}}
+            QFrame#WordListDrop {{background:{field_bg};border:1px dashed #669be8;border-radius:10px;}}
+            QFrame#WordListDrop[dropping="true"] {{background:rgba(60,135,255,45);border:1px solid #5095ff;}}
+        """)
         add_box, edit_box = QGroupBox("加新词"), QGroupBox("修改词条")
         file_box = QGroupBox("从文件加词")
         layout.addWidget(add_box)
@@ -962,8 +1011,15 @@ class PageQuickInput(QWidget):
         close = button("关闭", dialog.reject)
         for item in (add, modify, close):
             item.setAutoDefault(False)
-        add_form.addRow("", add)
-        edit_form.addRow("", modify)
+        for form, action in ((add_form, add), (edit_form, modify)):
+            form.setHorizontalSpacing(14)
+            form.setVerticalSpacing(7)
+            form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            action.setProperty("primary", True)
+            buttons = QHBoxLayout()
+            buttons.addStretch()
+            buttons.addWidget(action)
+            form.addRow(buttons)
         layout.addWidget(close, 0, Qt.AlignRight)
         for field in (term, original, replacement):
             field.candidates_changed.connect(show_candidates)
@@ -973,6 +1029,7 @@ class PageQuickInput(QWidget):
         lookup("")
         term.setFocus()
         accepted = dialog.exec_() == QDialog.Accepted
+        dialog.deleteLater()
         self.word_entry_preview = None
         self.render()
         if (accepted or changed) and self.code and not self.external_target:

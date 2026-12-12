@@ -236,28 +236,25 @@ class AnalogClock(QWidget):
 
 
 class _ClockGridHost(QWidget):
-    """世界时钟流式网格宿主：按宽度算总高度，供 QScrollArea 正确出竖向滚动。"""
+    """三列等宽，表盘随列宽收缩，文字不挤占相邻列。"""
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_clocks()
 
-    def hasHeightForWidth(self):
-        return True
-
-    def heightForWidth(self, w):
-        lay = self.layout()
-        if lay is not None and lay.hasHeightForWidth():
-            return lay.heightForWidth(w)
-        return super().heightForWidth(w)
-
-    def sizeHint(self):
-        w = max(self.width(), 320)
-        return QSize(w, self.heightForWidth(w))
-
-    def minimumSizeHint(self):
-        return QSize(0, 0)
+    def fit_clocks(self):
+        layout = self.layout()
+        if layout is None:
+            return
+        width = (self.width() - 2 * layout.horizontalSpacing()) // 3
+        diameter = max(80, min(_GRID_CLOCK_D, width - 10))
+        for i in range(layout.count()):
+            city = layout.itemAt(i).widget()
+            if city.clock.width() != diameter:
+                city.clock.set_diameter(diameter)
 
 
 # ══════════════════════════ 单个城市块 ══════════════════════════
 _GRID_CLOCK_D = 140
-_GRID_CLOCK_W = 164
 # 本页城市下拉高度；5 个按钮再矮 4px
 _TZ_CTRL_H = 32
 _TZ_BTN_H = _TZ_CTRL_H - 4
@@ -266,7 +263,7 @@ _HERO_CLOCK_D = _GRID_CLOCK_D + 32
 
 
 class CityClock(QWidget):
-    """网格钟：表盘；左下中文名+删除；右下两行（日期周 / 时段时刻）。"""
+    """城市名与删除按钮在表盘上方，日期和时间分两行。"""
     def __init__(
         self, city_name: str, flag: str, tz,
         on_remove=None, on_select=None, featured=False, diameter=None,
@@ -301,7 +298,8 @@ class CityClock(QWidget):
 
         if not self._featured:
             self.setCursor(Qt.ArrowCursor)
-            self.setFixedWidth(_GRID_CLOCK_W)
+            self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            lay.setSpacing(5)
             name_row = QHBoxLayout()
             name_row.setContentsMargins(0, 0, 0, 0)
             name_row.setSpacing(4)
@@ -384,7 +382,7 @@ class CityClock(QWidget):
         wd = _WEEKDAYS[local.weekday()].replace("周", "")
         date_s = f"{local.month}.{local.day} · {wd}"
         time_s = f"{self._period(local.hour)} · {local.strftime('%H:%M')}"
-        line = f"{date_s} · {time_s}"
+        line = f"{date_s}\n{time_s}"
         if self.footer_date is not None:
             self.footer_date.setText(line)
         elif self.footer is not None:
@@ -402,7 +400,7 @@ class CityClock(QWidget):
 # ══════════════════════════ 页面主体 ══════════════════════════
 class PageTimezoneFx(QWidget):
     # ===== 窗口高度 BUG 防护（与截图/速存/游戏辅助页同一套路）=====
-    # 本页工具行 + 时钟网格用了 FlowLayout，默认 hasHeightForWidth()=True。
+    # 本页工具行用了 FlowLayout，默认 hasHeightForWidth()=True。
     # Qt 会按当前窗口宽度把「推荐高度」一路抬到主窗口，拖一下就变高且缩不回去。
     # 切断整页 HFW；内部滚动/换行照常，只是不再绑架窗口高度。
     def hasHeightForWidth(self):
@@ -639,8 +637,13 @@ class PageTimezoneFx(QWidget):
         self.grid_host.setObjectName("TzClockGridHost")
         self.grid_host.setAttribute(Qt.WA_StyledBackground, True)
         self.grid_host.setStyleSheet("#TzClockGridHost{background:transparent;border:none;}")
-        # 最小窗 960 时视口宽 501px，三个 164px 小钟加两处 4px 间距共占 500px。
-        self.grid = FlowLayout(self.grid_host, h_spacing=4, v_spacing=12)
+        self.grid = QGridLayout(self.grid_host)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(4)
+        self.grid.setVerticalSpacing(12)
+        self.grid.setAlignment(Qt.AlignTop)
+        for column in range(3):
+            self.grid.setColumnStretch(column, 1)
         self.clock_scroll.setWidget(self.grid_host)
         box.addWidget(self.clock_scroll, 1)
 
@@ -858,8 +861,10 @@ class PageTimezoneFx(QWidget):
             if cc.city_name == hero:
                 cc.hide()
                 continue
-            self.grid.addWidget(cc)
+            idx = self.grid.count()
+            self.grid.addWidget(cc, idx // 3, idx % 3)
             cc.show()
+        self.grid_host.fit_clocks()
         self._refresh_add_combo()
 
     @staticmethod

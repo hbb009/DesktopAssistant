@@ -472,7 +472,7 @@ class PageOverview(QWidget):
 
         # 整页通栏左右两列（顶对齐）：
         # 左：功能与说明 → 热键占用 → 公共保存 → 白名单 → 环境信息
-        # 右：界面缩放 → 屏幕取色 → 看图器 → 文件阅读器 → 预下载/数据管理 → 模型 → 组件 → 资源监控
+        # 右：界面缩放 → 预下载 → 屏幕取色 → 看图器 → 文件阅读器 → 数据管理 → 模型 → 组件 → 资源监控
         left_wrap = QWidget()
         left_wrap.setObjectName("OverviewLeftCol")
         left_wrap.setMinimumWidth(0)

@@ -1306,6 +1306,13 @@ class PageYun(QWidget):
         scroll = getattr(self, "_scroll", None)
         if body is None or scroll is None:
             return
+        # 直接从内部布局取原始高度，避免反复放大，也避免换行时被外层布局压缩。
+        for panel in (self.files_page, self.notes_page):
+            layout = panel.layout()
+            base = max(layout.minimumSize().height(), layout.minimumHeightForWidth(panel.contentsRect().width()))
+            target = (base * 3 + 1) // 2 + 2 * panel.frameWidth()
+            if panel.minimumHeight() != target:
+                panel.setMinimumHeight(target)
         minimum = body.layout().minimumSize().height()
         if body.minimumHeight() != minimum:
             body.setMinimumHeight(minimum)

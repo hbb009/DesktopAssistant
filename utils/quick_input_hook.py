@@ -568,6 +568,7 @@ class KeyboardComposer(QObject):
         self.offset = 0
         self.swallowed = set()
         self.rect = self.anchor = None
+        self._paint_pending = False
         self.window = CandidateWindow(self._click_choose, self._click_turn)
         self.mouse_hook = None
         self.mouse_proc = HOOKPROC(self._on_mouse)
@@ -684,15 +685,23 @@ class KeyboardComposer(QObject):
         self._render()
 
     def _render(self):
+        # 浮窗和主页面共用同一份候选，连续输入只绘制最后一次状态。
+        if not self._paint_pending:
+            self._paint_pending = True
+            QTimer.singleShot(0, self._present_candidates)
+
+    def _present_candidates(self):
+        self._paint_pending = False
         if self.code:
-            QTimer.singleShot(0, lambda c=self.code, w=list(self.words), o=self.offset, r=self.rect:
-                              self.window.present(c, w, o, r) if self.code == c else None)
-        else:
-            QTimer.singleShot(0, self.window.hide)
+            self.window.present(self.code, self.words, self.offset, self.rect)
+            self.page.preview_composition(self.code, self.words, self.offset)
+        elif self.page.direct_preview is not None:
+            self.page.preview_composition()
 
     def _cancel(self):
         if self.code:
             self.window.hide()
+            self._render()
         self.code, self.words, self.offset = "", [], 0
         self.anchor = None
 

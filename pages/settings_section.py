@@ -416,12 +416,13 @@ class SettingsSection(QWidget):
         # 「界面缩放」总览 take 后改挂到右列列首；「公共保存」改挂到左列热键下方
         self._public_save_card = self._build_public_save_card()
         self._scale_card = self._build_scale_card()
+        self._pre_dl_card = self._build_pre_dl_card()
         self._settings_cards = [
             self._build_photo_viewer_card(),
             self._build_md_reader_card(),
             self._scale_card,
             self._public_save_card,
-            self._build_pre_dl_card(),
+            self._pre_dl_card,
             self._build_data_card(),
         ]
         for card in self._settings_cards:
@@ -497,6 +498,10 @@ class SettingsSection(QWidget):
             lay.removeWidget(self.left_panel)
             lay.removeWidget(self.right_panel)
         left_layout.addWidget(self.right_panel, 0, Qt.AlignTop)
+        # 总览右列第一个是界面缩放，预下载紧跟其后。
+        self.left_panel.layout().removeWidget(self._pre_dl_card)
+        self._settings_cards.remove(self._pre_dl_card)
+        right_layout.insertWidget(1, self._pre_dl_card, 0, Qt.AlignTop)
         right_layout.addWidget(self.left_panel, 0, Qt.AlignTop)
         self._installed_split = True
         # 壳控件不再占位（面板已重挂到外部列）

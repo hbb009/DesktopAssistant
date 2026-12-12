@@ -44,6 +44,7 @@ from styles.style_all import (
 )
 from utils.logger import get_logger
 
+from PyQt5 import sip
 from PyQt5.QtCore import (
     Qt, QTimer, QPoint, QRect, QRectF, QSize, QMimeData, QEvent, QPointF,
     QAbstractNativeEventFilter, QCoreApplication, QObject, pyqtSignal, pyqtProperty,
@@ -1768,7 +1769,10 @@ class _PasteHistoryFrameDelegate(QStyledItemDelegate):
 
     def eventFilter(self, obj, event):
         view = self._view
-        if view is not None and obj is view.viewport() and event is not None:
+        # Qt 拆除列表时，视口仍可能收到 Leave 等事件。
+        if view is None or sip.isdeleted(view):
+            return False
+        if obj is view.viewport() and event is not None:
             typ = event.type()
             if typ == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
                 idx = view.indexAt(event.pos())
@@ -1878,7 +1882,7 @@ class PagePaste(QWidget):
         box.setAccessibleName("剪贴板")
 
         controls = _transparent_bg(QWidget())
-        controls.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        controls.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         options = QVBoxLayout(controls)
         options.setContentsMargins(0, 0, 0, 0)
         options.setSpacing(3)
@@ -1890,10 +1894,20 @@ class PagePaste(QWidget):
         row.addWidget(self.whitelist_switch)
         row.addWidget(QLabel("白名单"), 1)
         options.addLayout(row)
-        hint = QLabel("开启后，匹配的链接会加入预下载。")
-        hint.setWordWrap(True)
+        hint = QLabel("开启：匹配的链接加入预下载。\n关闭：只记录，不加入预下载。")
         self.whitelist_switch.setAccessibleDescription(hint.text())
         options.addWidget(hint)
+        owner_row = QHBoxLayout()
+        owner_row.setSpacing(5)
+        owner_icon = QLabel()
+        owner_icon.setPixmap(_clipboard_icon(16, tk("ok")).pixmap(16, 16))
+        owner_row.addWidget(owner_icon)
+        owner_row.addWidget(QLabel("左侧菜单 · 剪贴板"), 1)
+        options.addLayout(owner_row)
+        owner_hint = QLabel("点亮：记录复制的文本和 F7 选区。\n灰色：不记录，白名单也不生效。")
+        options.addWidget(owner_hint)
+        for label in (hint, owner_hint):
+            label.setStyleSheet("background:transparent;border:none;font-size:12px;")
         options.addStretch()
 
         self.clipboard_history = QListView()
@@ -1921,9 +1935,10 @@ class PagePaste(QWidget):
         body = QHBoxLayout(box)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(6)
-        body.addWidget(controls, 1)
+        controls.setFixedWidth(max(218, options.sizeHint().width() + 4))
+        body.addWidget(controls)
         body.addWidget(divider)
-        body.addWidget(self.clipboard_history, 4)
+        body.addWidget(self.clipboard_history, 1)
         return box
 
     def _build_entry_panel(self) -> QWidget:
