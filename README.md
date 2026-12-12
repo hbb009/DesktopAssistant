@@ -1,4 +1,4 @@
-<img width="962" height="1032" alt="temp1" src="https://github.com/user-attachments/assets/573b4860-abed-4fb5-ae06-5fa19c7ab90f" />
+<img width="960" height="880" alt="剪贴板_20261212_粘贴_19" src="https://github.com/user-attachments/assets/d4ef402c-007c-4f21-ac8f-0511ed1957ff" />
 
 # 桌面助手 v9.21 · 给 AI 人的口袋瑞士军刀 🔧🧠
 
