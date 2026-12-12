@@ -1,5 +1,6 @@
 from math import ceil
 
+from styles.style_all import tk
 from PyQt5.QtCore import QRectF, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QGradient, QPainter, QPen, QPixmap, QRadialGradient
 from PyQt5.QtWidgets import QWidget
@@ -196,7 +197,7 @@ class SpaceMap(QWidget):
         ratio = self.devicePixelRatioF()
         self.cache = QPixmap(round(self.width() * ratio), round(self.height() * ratio))
         self.cache.setDevicePixelRatio(ratio)
-        self.cache.fill(QColor("#171717"))
+        self.cache.fill(QColor(tk("panel_deep")))
         self.regions.clear()
         self.positions.clear()
         self.buckets.clear()
@@ -210,7 +211,7 @@ class SpaceMap(QWidget):
                 folder, area = pending.pop()
                 self._draw_folder(p, folder, area, pending)
         else:
-            p.setPen(QColor("#cccccc"))
+            p.setPen(QColor(tk("text_mut")))
             p.drawText(self.rect(), Qt.AlignCenter, "扫描后显示空间分布" if not self.folder else "目录为空或文件大小为零")
         p.end()
 

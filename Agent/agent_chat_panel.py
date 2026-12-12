@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QTextBrowser,QDialog,QFileDialog,QComboBox)
 from Agent.agent_core.conversation import inventory,interpret,interpret_feedback
 from Agent.agent_core.dialogue import DIALOGUE, TASK, CONTINUE_TASK, SEARCH, generate, answer_search
+from Agent.agent_core.pair_edit import PAIR, FOLLOW, edit_intent, pair_candidate
 from Agent.agent_core.search import ASK_CLUES, search_intent, allows_search, with_subject
 from Agent.agent_core.image_prompts import DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, LANGUAGES, generate_prompts
 from Agent.agent_core.models import ModelConfig
@@ -138,18 +139,25 @@ class AgentChatPanel(AgentTaskPanel):
         self.composer.clear()
         self.preview.clear()
         self.feedback.clear()
-        self.directory.setText(self.host._article_dir())
-        self.refresh_history()
-
         saved_session = None
+        directory = self.host._article_dir()
         try:
             settings = json.loads((self.chat_root / 'settings.json').read_text(encoding='utf-8'))
-            directory = settings.get('directory')
-            if directory and Path(directory).is_dir():
-                self.directory.setText(directory)
+            saved_directory = settings.get('directory')
+            if saved_directory and Path(saved_directory).is_dir():
+                directory = saved_directory
             saved_session = settings.get('session')
         except (OSError, ValueError, AttributeError, TypeError):
             pass
+
+        # update_location persists the selection. Wait for session restoration
+        # before emitting any directory change or saving settings.
+        blocked = self.directory.blockSignals(True)
+        try:
+            self.directory.setText(directory)
+        finally:
+            self.directory.blockSignals(blocked)
+        self.refresh_history()
 
         restored = False
         if isinstance(saved_session, str) and re.fullmatch(r'[a-f0-9]{32}', saved_session):
@@ -426,6 +434,12 @@ class AgentChatPanel(AgentTaskPanel):
             def route(token,event):
                 from utils.ollama_chat import web_search
                 client=self.client_factory(config)
+                pair_text=text
+                if pending and pair_candidate(pending) and not retry_task and re.search(r'参考|改写|第一份|第二份', text):
+                    pair_text=pending+'\n补充：'+text
+                edit=edit_intent(pair_text, root, attachments, recent, config, token)
+                if edit:
+                    return edit
                 if direct:
                     return answer_search(text,direct['query'],history,config,client,token,attempt,web_search)
                 instruction=text
@@ -512,6 +526,11 @@ class AgentChatPanel(AgentTaskPanel):
         label=WORKFLOWS[intent['workflow']]
         count=len(intent['paths'])
         description=f'我来处理{label}。'+(f'本次读取 {count} 个文件。' if count else '')
+        if intent['mode']==PAIR:
+            reference,target=map(Path,intent['paths'])
+            description=f'以「{reference.name}」为参考，比较并改写「{target.name}」，差异说明和新稿会单独保存。'
+        elif intent['mode']==FOLLOW:
+            description='我会从上一版改写稿中取出第二段修改，并另存完整新稿。'
         if intent['options'].get('skill'): description+='已加载：'+str(intent['options']['skill'])+'。'
         if intent['workflow'] in ('fiction','outline'):
             description+=f"从第 {intent['options']['start_chapter']} 章开始，共 {intent['options']['chapters']} 章。"

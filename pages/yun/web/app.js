@@ -225,9 +225,22 @@ function fileCard(item) {
   download.title = '下载 ' + title.slice(0,100);
   remove.setAttribute('aria-label', '删除 ' + title.slice(0,100));
   remove.title = '删除 ' + title.slice(0,100);
-  head.append(remove);
-  actions.append(open, download);
-  card.append(head,name,actions);
+  open.textContent = item.category === 'image' ? '👁︎' : (openText === '播放' ? '▶' : '↗');
+  const content = el('div', 'file-content', '');
+  content.append(head);
+  if (item.category === 'image') {
+    const thumb = document.createElement('img');
+    thumb.className = 'file-thumb';
+    thumb.alt = '';
+    thumb.loading = 'lazy';
+    thumb.decoding = 'async';
+    thumb.onerror = () => thumb.remove();
+    thumb.src = '/api/thumbnail/' + item.id;
+    content.append(thumb);
+  }
+  content.append(name);
+  actions.append(remove, open, download);
+  card.append(content, actions);
   return card;
 }
 function legacyCopy(text) {
@@ -412,11 +425,16 @@ async function sendFiles(files) {
   } finally {uploading=false; by('pick').disabled=false; by('bar').hidden=true; by('picker').value='';}
 }
 by('picker').onchange=run(e=>sendFiles(Array.from(e.target.files)));
-const drop=by('drop');
-for(const type of ['dragover','dragleave','drop']) drop.addEventListener(type,run(async e=>{
-  e.preventDefault(); drop.classList.toggle('drag',type==='dragover');
-  if(type==='drop') await sendFiles(Array.from(e.dataTransfer.files));
-}));
+for (const type of ['dragenter', 'dragover', 'drop']) {
+  document.addEventListener(type, run(async event => {
+    const data = event.dataTransfer;
+    if (!data || !Array.from(data.types).includes('Files')) return;
+    event.preventDefault();
+    const ready = active && !uploading && !by('viewer').open;
+    data.dropEffect = ready ? 'copy' : 'none';
+    if (ready && type === 'drop') await sendFiles(Array.from(data.files));
+  }), true);
+}
 const avatarNames = [
   '苹果 梨 橙子 柠檬 香蕉 葡萄 西瓜 草莓 菠萝 樱桃 水蜜桃 猕猴桃 牛油果 椰子 芒果 哈密瓜 龙头 星星 番茄 蓝莓',
   '击剑手 魔法师 宇航员 海盗旗 厨师 侦探 忍者 画家 农夫 飞行员 国王 弓箭 潜水面镜 机器人 幽灵 小丑 消防员 攀岩者 精灵 歌手',
@@ -474,8 +492,8 @@ async function devices() {
 by('renew').onclick=run(()=>invitation(true));
 by('folder').onclick=run(()=>api('admin/folder',{}));
 by('stop').onclick=run(async()=>{
-  if(!confirm('停止传输站会断开所有设备。确认当前传输都已完成？')) return;
-  await api('admin/stop',{}); active=false; stopping=true; gate('传输站已停止。在电脑上运行 yun.py 可以重新启动。'); by('connection').textContent='已停止';
+  if(!confirm('停止中转站会断开所有设备。确认当前传输都已完成？')) return;
+  await api('admin/stop',{}); active=false; stopping=true; gate('中转站已停止。在电脑上运行 yun.py 可以重新启动。'); by('connection').textContent='已停止';
 });
 async function start(){
   let me;
@@ -498,7 +516,7 @@ async function pullDoc() {
   catch (err) {
     if (!docWarned && String(err.message || '').indexOf('找不到') >= 0) {
       docWarned = true;
-      msg('共享文本要等传输站重新打开才会生效。');
+      msg('写字板要等中转站重新打开才会生效。');
     }
     return;
   }
@@ -525,7 +543,7 @@ async function pushDoc() {
   catch (err) {
     if (!docWarned && String(err.message || '').indexOf('找不到') >= 0) {
       docWarned = true;
-      msg('共享文本要等传输站重新打开才会生效。');
+      msg('写字板要等中转站重新打开才会生效。');
     }
     clearTimeout(docTimer);
     docTimer = setTimeout(pushDoc, 2000);

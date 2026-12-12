@@ -1,0 +1,847 @@
+"""急速输入法（直接模式）：全局低级键盘钩子 + 光标检测 + 候选窗，结果用 SendInput 直接打到当前程序。
+
+开启后：前台程序有闪烁光标或可编辑输入框时，拦截字母组成拼音，弹出候选，
+空格/数字选词，回车上屏原字母，Esc 取消，退格修改；没有输入框时按键原样放行。
+"""
+import ctypes
+import os
+import logging
+from ctypes import wintypes
+
+from PyQt5.QtCore import QObject, QRectF, QSize, Qt, QTimer
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PyQt5.QtWidgets import QApplication, QWidget
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+oleacc = ctypes.WinDLL("oleacc")
+ole32 = ctypes.WinDLL("ole32")
+oleaut32 = ctypes.WinDLL("oleaut32")
+
+WH_KEYBOARD_LL = 13
+WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP = 0x100, 0x101, 0x104, 0x105
+LLKHF_INJECTED = 0x10
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x2, 0x4
+VK_BACK, VK_RETURN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_ESCAPE, VK_SPACE = 8, 13, 0x10, 0x11, 0x12, 0x1B, 0x20
+VK_PRIOR, VK_NEXT, VK_LWIN, VK_RWIN, VK_CAPITAL = 0x21, 0x22, 0x5B, 0x5C, 0x14
+# 美式键盘上的标点键 -> (不按 Shift, 按 Shift)
+PUNCT = {0xBA: (";", ":"), 0xBB: ("=", "+"), 0xBC: (",", "<"), 0xBD: ("-", "_"), 0xBE: (".", ">"),
+         0xBF: ("/", "?"), 0xC0: ("`", "~"), 0xDB: ("[", "{"), 0xDC: ("\\", "|"), 0xDD: ("]", "}"),
+         0xDE: ("'", '"')}
+SHIFT_DIGITS = dict(zip("1234567890", "!@#$%^&*()"))
+ULONG_PTR = ctypes.c_size_t
+
+
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+
+class VARIANT(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort),
+                ("r3", ctypes.c_ushort), ("val", ctypes.c_longlong), ("val2", ctypes.c_longlong)]
+
+
+HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+WINEVENTPROC = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+                                  wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+user32.SetWindowsHookExW.restype = wintypes.HHOOK
+user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+WH_MOUSE_LL = 14
+WM_MOUSE_DOWN = (0x0201, 0x0204, 0x0207, 0x020B)
+
+
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+
+user32.CallNextHookEx.restype = ctypes.c_ssize_t
+user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+user32.SetWinEventHook.restype = wintypes.HANDLE
+user32.SetWinEventHook.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, WINEVENTPROC,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.DWORD]
+user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.FindWindowExW.restype = wintypes.HWND
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.GetKeyboardLayoutList.argtypes = [ctypes.c_int, ctypes.POINTER(wintypes.HANDLE)]
+user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+user32.GetKeyboardLayout.restype = wintypes.HANDLE
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.MonitorFromRect.restype = wintypes.HANDLE
+user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetKeyState.restype = ctypes.c_short
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, wintypes.UINT]
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+oleacc.AccessibleObjectFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p,
+                                              ctypes.POINTER(ctypes.c_void_p)]
+oleaut32.VariantClear.argtypes = [ctypes.POINTER(VARIANT)]
+# {618736E0-3C3D-11CF-810C-00AA00389B71}
+IID_IAccessible = (ctypes.c_byte * 16).from_buffer_copy(
+    (0x618736E0).to_bytes(4, "little") + (0x3C3D).to_bytes(2, "little") + (0x11CF).to_bytes(2, "little")
+    + bytes([0x81, 0x0C, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]))
+OBJID_CLIENT = 0xFFFFFFFC
+VT_I4, VT_DISPATCH = 3, 9
+ROLE_TEXT, ROLE_DOCUMENT, ROLE_COMBOBOX = 42, 15, 46
+STATE_READONLY, STATE_PROTECTED, STATE_UNAVAILABLE = 0x40, 0x20000000, 0x1
+CHILDID_SELF = VARIANT(VT_I4, 0, 0, 0, 0, 0)
+
+
+def _method(ptr, index, *argtypes):
+    vtbl = ctypes.cast(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    return ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *argtypes)(vtbl[index])
+
+
+def _release(ptr):
+    if ptr:
+        vtbl = ctypes.cast(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])(ptr)
+
+
+def _acc_int(acc, index, child):
+    out = VARIANT()
+    try:
+        _method(acc, index, VARIANT, ctypes.POINTER(VARIANT))(acc, child, ctypes.byref(out))
+    except OSError:
+        return None
+    value = out.val & 0xFFFFFFFF if out.vt == VT_I4 else None
+    oleaut32.VariantClear(ctypes.byref(out))
+    return value
+
+
+def msaa_focus(hwnd):
+    """MSAA 找焦点元素：返回 (可编辑?, 是否密码框, (left, top, w, h) 或 None)。"""
+    acc = ctypes.c_void_p()
+    if oleacc.AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, ctypes.byref(IID_IAccessible),
+                                         ctypes.byref(acc)) != 0 or not acc.value:
+        return None
+    current, child = acc.value, VARIANT(VT_I4, 0, 0, 0, 0, 0)
+    owned = [current]
+    try:
+        for _ in range(12):  # 沿 accFocus 往下找到真正有焦点的元素
+            out = VARIANT()
+            try:
+                _method(current, 18, ctypes.POINTER(VARIANT))(current, ctypes.byref(out))
+            except OSError:
+                break
+            if out.vt == VT_DISPATCH and out.val:
+                nxt = ctypes.c_void_p()
+                try:
+                    _method(out.val, 0, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+                        out.val, ctypes.byref(IID_IAccessible), ctypes.byref(nxt))
+                except OSError:
+                    nxt = ctypes.c_void_p()
+                oleaut32.VariantClear(ctypes.byref(out))
+                if not nxt.value or nxt.value == current:
+                    _release(nxt.value)
+                    break
+                current = nxt.value
+                owned.append(current)
+                child = VARIANT(VT_I4, 0, 0, 0, 0, 0)
+                continue
+            if out.vt == VT_I4 and out.val:
+                child = VARIANT(VT_I4, 0, 0, 0, out.val & 0xFFFFFFFF, 0)
+            oleaut32.VariantClear(ctypes.byref(out))
+            break
+        role = _acc_int(current, 13, child)
+        state = _acc_int(current, 14, child) or 0
+        rect = None
+        l, t, w, h = (ctypes.c_long() for _ in range(4))
+        try:
+            _method(current, 22, *(ctypes.POINTER(ctypes.c_long),) * 4, VARIANT)(
+                current, ctypes.byref(l), ctypes.byref(t), ctypes.byref(w), ctypes.byref(h), child)
+            if w.value > 0 and h.value > 0:
+                rect = (l.value, t.value, w.value, h.value)
+        except OSError:
+            pass
+        editable = role in (ROLE_TEXT, ROLE_DOCUMENT, ROLE_COMBOBOX) and not state & (STATE_READONLY | STATE_UNAVAILABLE)
+        if role == ROLE_DOCUMENT and state & STATE_READONLY:
+            editable = False
+        return editable, bool(state & STATE_PROTECTED), rect, role, state
+    finally:
+        for ptr in owned:
+            _release(ptr)
+
+
+
+# ---- UI Automation（Chromium/Electron 程序：QQ、Codex、Grok Bot 等） --------------------
+def _guid(text):
+    import uuid
+    return (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+CLSID_CUIAutomation = _guid("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")
+IID_IUIAutomation = _guid("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+ole32.CoCreateInstance.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                   ctypes.POINTER(ctypes.c_void_p)]
+oleaut32.SafeArrayAccessData.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+oleaut32.SafeArrayUnaccessData.argtypes = [ctypes.c_void_p]
+_uia = None
+UIA_EDIT, UIA_COMBOBOX, UIA_DOCUMENT, UIA_GROUP, UIA_CUSTOM, UIA_PANE = 50004, 50003, 50030, 50026, 50025, 50033
+
+
+def _uia_client():
+    global _uia
+    if _uia is None:
+        ole32.CoInitializeEx(None, 2)
+        ptr = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(ctypes.byref(CLSID_CUIAutomation), None, 1,
+                                    ctypes.byref(IID_IUIAutomation), ctypes.byref(ptr))
+        _uia = ptr.value if hr == 0 and ptr.value else 0
+    return _uia
+
+
+def _uia_prop(element, prop):
+    out = VARIANT()
+    try:
+        if _method(element, 10, ctypes.c_int, ctypes.POINTER(VARIANT))(element, prop, ctypes.byref(out)) != 0:
+            return None
+    except OSError:
+        return None
+    try:
+        if out.vt == 3:  # VT_I4
+            return ctypes.c_int32(out.val & 0xFFFFFFFF).value
+        if out.vt == 11:  # VT_BOOL
+            return (out.val & 0xFFFF) != 0
+        if out.vt == 0x2005 and out.val:  # VT_ARRAY|VT_R8
+            data = ctypes.c_void_p()
+            if oleaut32.SafeArrayAccessData(ctypes.c_void_p(out.val), ctypes.byref(data)) == 0:
+                values = list((ctypes.c_double * 4).from_address(data.value))
+                oleaut32.SafeArrayUnaccessData(ctypes.c_void_p(out.val))
+                return values
+        return None
+    finally:
+        oleaut32.VariantClear(ctypes.byref(out))
+
+
+def uia_focus(pid):
+    """UIA 当前焦点元素：返回 (可编辑?, 密码框?, 屏幕矩形, 控件类型)；不属于 pid 时返回 None。"""
+    client = _uia_client()
+    if not client:
+        return None
+    element = ctypes.c_void_p()
+    try:
+        if _method(client, 8, ctypes.POINTER(ctypes.c_void_p))(client, ctypes.byref(element)) != 0 or not element.value:
+            return None
+    except OSError:
+        return None
+    try:
+        e = element.value
+        if _uia_prop(e, 30002) != pid:  # ProcessId
+            return None
+        kind = _uia_prop(e, 30003)
+        focused = _uia_prop(e, 30008)
+        password = bool(_uia_prop(e, 30019))
+        has_value = _uia_prop(e, 30043)
+        readonly = _uia_prop(e, 30046) if has_value else None
+        has_text = _uia_prop(e, 30040)
+        enabled = _uia_prop(e, 30010) is not False
+        if kind == UIA_EDIT:
+            editable = not readonly
+        elif kind == UIA_COMBOBOX:
+            editable = bool(has_value) and readonly is False
+        elif kind == UIA_DOCUMENT:
+            editable = bool(has_value) and readonly is False
+        elif kind in (UIA_GROUP, UIA_CUSTOM, UIA_PANE) or has_text:
+            # contenteditable（QQ 的 ProseMirror 编辑器等）：有焦点 + 文本模式，且没被标成只读
+            editable = bool(has_text) and focused is not False and readonly is not True and kind != UIA_PANE
+        else:
+            editable = False
+        box = _uia_prop(e, 30001)
+        rect = None
+        if box and box[2] > 0 and box[3] > 0:
+            rect = (int(box[0]), int(box[1]), int(box[0] + box[2]), int(box[1] + box[3]))
+        return editable and enabled, password, rect, kind
+    finally:
+        _release(element.value)
+
+def probe_caret(hwnd=None):
+    """检测前台程序是否有输入框：先看 Win32 闪烁光标，再看 MSAA/UIA 焦点元素。
+    返回 dict(editable, password, rect(屏幕坐标 left,top,right,bottom), source)。"""
+    hwnd = hwnd or user32.GetForegroundWindow()
+    result = {"editable": False, "password": False, "rect": None, "source": "", "hwnd": hwnd}
+    if not hwnd:
+        return result
+    # 前台窗口用 0（键盘焦点所在线程）：记事本等程序的输入框在另一个线程里。
+    tid = 0 if hwnd == user32.GetForegroundWindow() else user32.GetWindowThreadProcessId(hwnd, None)
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    focus = hwnd
+    if user32.GetGUIThreadInfo(tid, ctypes.byref(info)):
+        focus = info.hwndFocus or hwnd
+        if info.hwndCaret:
+            pt = wintypes.POINT(info.rcCaret.left, info.rcCaret.top)
+            user32.ClientToScreen(info.hwndCaret, ctypes.byref(pt))
+            height = max(info.rcCaret.bottom - info.rcCaret.top, 16)
+            result.update(editable=True, rect=(pt.x, pt.y, pt.x + 2, pt.y + height), source="caret")
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    found = None
+    if not info.hwndFocus:
+        return result
+    name = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(wintypes.HWND(focus), name, len(name))
+    if name.value.lower() == "edit" or name.value.lower().startswith("richedit"):
+        style = user32.GetWindowLongW(focus, -16)
+        if style & (0x20 | 0x800 | 0x08000000):  # ES_PASSWORD / ES_READONLY / WS_DISABLED
+            return {**result, "editable": False, "password": bool(style & 0x20)}
+        if result["editable"]:
+            return result
+    if not result["editable"]:
+        try:
+            found = uia_focus(pid.value)
+        except Exception:
+            found = None
+        if found:
+            editable, password, rect, kind = found
+            result["password"] = password
+            result["role"] = f"uia{kind}"
+            if editable:
+                result["editable"] = True
+                result["source"] = "uia"
+                if rect:
+                    # 多行编辑框：候选放在框的下沿附近
+                    result["rect"] = (rect[0], max(rect[1], rect[3] - 28), rect[2], rect[3])
+        if result["editable"] or result["password"]:
+            return result if not result["password"] else {**result, "editable": False}
+    # Chromium 的顶层窗口只给出 client；网页内容在 Chrome_RenderWidgetHostHWND 子窗口里。
+    render = user32.FindWindowExW(focus, None, "Chrome_RenderWidgetHostHWND", None)
+    if render and found is not None:
+        return result  # Chromium 以 UIA 为准；MSAA 的 accFocus 在网页里会误报（焦点不在输入框也返回 text）
+    try:
+        found = msaa_focus(render or focus)
+    except Exception:
+        found = None
+    if found:
+        editable, password, rect, role, state = found
+        result["password"] = password
+        if state & (STATE_READONLY | STATE_UNAVAILABLE):
+            result["editable"] = False
+        result["role"] = role
+        if editable and not result["editable"]:
+            result["editable"] = True
+            result["source"] = "msaa"
+            if rect:
+                result["rect"] = (rect[0], rect[1] + rect[3] - min(rect[3], 28), rect[0] + rect[2], rect[1] + rect[3])
+    if result["password"]:
+        result["editable"] = False
+    return result
+
+
+def send_text(text):
+    inputs = []
+    data = text.encode("utf-16-le")
+    for unit in (data[i:i + 2] for i in range(0, len(data), 2)):
+        code = int.from_bytes(unit, "little")
+        for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP):
+            item = INPUT(type=INPUT_KEYBOARD)
+            item.u.ki = KEYBDINPUT(0, code, flags, 0, 0)
+            inputs.append(item)
+    if inputs:
+        array = (INPUT * len(inputs))(*inputs)
+        return user32.SendInput(len(inputs), array, ctypes.sizeof(INPUT)) == len(inputs)
+    return True
+
+
+class EnglishLayout:
+    """仅请求切换已加载的美式布局。按线程记录原布局，不修改系统配置。"""
+    def __init__(self):
+        self.us = None
+        self.saved = {}
+
+    def start(self):
+        layouts = (wintypes.HANDLE * 64)()
+        count = user32.GetKeyboardLayoutList(len(layouts), layouts)
+        self.us = next((v for v in layouts[:count] if v and v & 0xffffffff == 0x04090409), None)
+        if not self.us:
+            raise RuntimeError("未找到 ENG 美式键盘，请先在 Windows 中添加英语（美国）键盘。")
+
+    @staticmethod
+    def target():
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return None
+        info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+        hwnd = info.hwndFocus if user32.GetGUIThreadInfo(0, ctypes.byref(info)) else None
+        hwnd = hwnd or fg
+        pid = wintypes.DWORD()
+        tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if tid and fg == user32.GetForegroundWindow():
+            return (tid, pid.value), hwnd, user32.GetKeyboardLayout(tid)
+
+    def ensure(self):
+        target = self.target()
+        if not target or not self.us:
+            return False
+        key, hwnd, current = target
+        if current == self.us:
+            if key in self.saved:
+                self.saved[key] = (hwnd, self.saved[key][1])
+            return True
+        if current and user32.PostMessageW(hwnd, 0x0050, 0, self.us):
+            self.saved[key] = (hwnd, self.saved.get(key, (None, current))[1])
+        return False
+
+    def restore(self):
+        for key, (hwnd, layout) in self.saved.items():
+            pid = wintypes.DWORD()
+            tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if key == (tid, pid.value) and user32.GetKeyboardLayout(tid) in (self.us, layout):
+                user32.PostMessageW(hwnd, 0x0050, 0, layout)
+        self.saved.clear()
+        self.us = None
+
+
+class CandidateWindow(QWidget):
+    """与原 TSF 输入法 candidate_bubble.h 同款的候选泡泡：圆角白底、每个候选一个圆角小框、
+    「1 词」标签、超过 9 个时末尾有 − / + 翻页框；颜色取主题的 panel/panel_2/text/border/sel_bg/sel_text。
+    不显示拼音字母，与原来在其它程序里的样子一致。"""
+
+    def __init__(self, choose=None, turn=None):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+                         | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setMouseTracking(True)
+        self.choose, self.turn = choose, turn
+        self.labels, self.boxes, self.count = [], [], 0
+        self.hover = self.pressed = -1
+        self.scale = 1.0
+
+    def colors(self):
+        default = ["#ffffff", "#f8faf4", "#192c2c", "#d4dcd4", "#e6f2d1", "#34514b"]
+        try:
+            from styles.style_all import tk
+            return [QColor(tk(k)) for k in ("panel", "panel_2", "text", "border", "sel_bg", "sel_text")]
+        except Exception:
+            return [QColor(c) for c in default]
+
+    def px(self, n):
+        return n * self.scale
+
+    def present(self, code, words, offset, rect):
+        fg = user32.GetForegroundWindow()
+        dpi = user32.GetDpiForWindow(fg) or 96
+        if not self.isVisible():
+            self.show()
+            hwnd = int(self.winId())
+            style = user32.GetWindowLongW(hwnd, -20)
+            user32.SetWindowLongW(hwnd, -20, style | 0x08000000 | 0x80)  # NOACTIVATE | TOOLWINDOW
+        ratio = self.devicePixelRatioF() or 1.0
+        self.scale = dpi / 96 / ratio  # 原版按前台窗口 DPI 缩放；换成 Qt 逻辑像素
+        self.font_ = QFont("Microsoft YaHei UI")
+        self.font_.setPixelSize(max(1, round(self.px(14))))
+        metrics = QFontMetrics(self.font_)
+        self.labels = [f"{i + 1} {w}" for i, w in enumerate(words[offset:offset + 9])]
+        self.count = len(self.labels)
+        if len(words) > 9:
+            self.labels += ["−", "+"]
+        self.spelling = code
+        top = self.px(26)
+        left = self.px(4)
+        self.boxes = []
+        for label in self.labels:
+            width = min(metrics.horizontalAdvance(label) + self.px(14), self.px(160))
+            self.boxes.append(QRectF(left, top, width, self.px(26)))
+            left += width + self.px(3)
+        if not self.labels:
+            left += self.px(3)
+        width = max(left + self.px(1), metrics.horizontalAdvance(code) + self.px(18))
+        height = self.px(56 if self.labels else 28)
+        self.setFixedSize(QSize(max(1, round(width)), max(1, round(height))))
+        self.hover = -1
+        self.update()
+        # 位置：光标下方 2px；放不下就放到上方（与原版一致），物理像素直接给 Win32
+        pw, ph = round(width * ratio), round(height * ratio)
+        if rect:
+            caret = wintypes.RECT(*rect)
+        else:
+            pt = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            caret = wintypes.RECT(pt.x, pt.y, pt.x + 2, pt.y + 18)
+        info = (ctypes.c_long * 10)()
+        info[0] = 40
+        monitor = user32.MonitorFromRect(ctypes.byref(caret), 2)
+        user32.GetMonitorInfoW(monitor, info)
+        work = (info[5], info[6], info[7], info[8])
+        gap = round(2 * dpi / 96)
+        x = min(max(caret.left, work[0]), work[2] - pw)
+        y = caret.bottom + gap
+        if y + ph > work[3]:
+            y = max(work[1], caret.top - ph - gap)
+        user32.SetWindowPos(int(self.winId()), wintypes.HWND(-1), x, y, 0, 0, 0x0001 | 0x0010 | 0x0040)
+
+    def paintEvent(self, event):
+        bg, panel2, text, border, sel_bg, sel_text = self.colors()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        outer = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(border, 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(outer, self.px(8), self.px(8))
+        p.setFont(self.font_)
+        p.setPen(text)
+        p.drawText(QRectF(self.px(8), 0, self.width() - self.px(12), self.px(26)),
+                   Qt.AlignLeft | Qt.AlignVCenter, self.spelling)
+        for i, (box, label) in enumerate(zip(self.boxes, self.labels)):
+            hot = i == self.hover
+            p.setPen(QPen(border, 1))
+            p.setBrush(sel_bg if hot else panel2)
+            p.drawRoundedRect(box, self.px(4), self.px(4))
+            p.setPen(sel_text if hot else text)
+            inner = box.adjusted(self.px(4), 0, -self.px(4), 0)
+            p.drawText(inner, Qt.AlignCenter, QFontMetrics(self.font_).elidedText(label, Qt.ElideRight, int(inner.width())))
+
+    def _hit(self, pos):
+        for i, box in enumerate(self.boxes):
+            if box.contains(pos):
+                return i
+        return -1
+
+    def mouseMoveEvent(self, event):
+        i = self._hit(event.localPos())
+        self.setCursor(Qt.PointingHandCursor if i >= 0 else Qt.ArrowCursor)
+        if i != self.hover:
+            self.hover = i
+            self.update()
+
+    def leaveEvent(self, event):
+        self.hover = -1
+        self.update()
+
+    def mousePressEvent(self, event):
+        self.pressed = self._hit(event.localPos())
+
+    def mouseReleaseEvent(self, event):
+        i, down, self.pressed = self._hit(event.localPos()), self.pressed, -1
+        if i >= 0 and i == down:
+            if i < self.count and self.choose:
+                self.choose(i)
+            elif self.turn:
+                self.turn(i > self.count)
+
+
+class KeyboardComposer(QObject):
+    """低级键盘钩子；engine 复用急速输入法页面的 InputEngine。"""
+
+    def __init__(self, page, parent=None):
+        super().__init__(parent)
+        self.page = page
+        self.hook = None
+        self.events = []
+        self.proc = HOOKPROC(self._on_key)
+        self.event_proc = WINEVENTPROC(self._on_event)
+        self.code = ""
+        self.words = []
+        self.offset = 0
+        self.swallowed = set()
+        self.rect = self.anchor = None
+        self.window = CandidateWindow(self._click_choose, self._click_turn)
+        self.mouse_hook = None
+        self.mouse_proc = HOOKPROC(self._on_mouse)
+        self.layout = EnglishLayout()
+        self.layout_timer = QTimer(self, interval=180, timeout=self._check_layout)
+        self.right_tap = False
+        self.english_at = None
+
+    def _check_layout(self):
+        if self.active and (not self.layout.ensure() or (self.code and not self._same_place())):
+            self._cancel()
+
+    # -- 开关 ---------------------------------------------------------------
+    def start(self):
+        if self.hook:
+            return True
+        self.layout.start()
+        self.hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self.proc, kernel32.GetModuleHandleW(None), 0)
+        if not self.hook:
+            raise OSError(ctypes.get_last_error(), "无法安装键盘钩子")
+        # 前台切换 / 焦点变化时重新检测输入框（WINEVENT_OUTOFCONTEXT|SKIPOWNPROCESS）
+        for event in ((3, 3), (0x8005, 0x8005)):
+            handle = user32.SetWinEventHook(event[0], event[1], None, self.event_proc, 0, 0, 2)
+            if handle:
+                self.events.append(handle)
+        self.mouse_hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self.mouse_proc, kernel32.GetModuleHandleW(None), 0)
+        if not self.mouse_hook or len(self.events) != 2:
+            self.stop()
+            raise RuntimeError("无法监听鼠标或焦点变化，急速输入法已关闭。")
+        self.layout_timer.start()
+        self._check_layout()
+        return True
+
+    def stop(self):
+        if self.mouse_hook:
+            user32.UnhookWindowsHookEx(self.mouse_hook)
+            self.mouse_hook = None
+        if self.hook:
+            user32.UnhookWindowsHookEx(self.hook)
+            self.hook = None
+        for handle in self.events:
+            user32.UnhookWinEvent(handle)
+        self.events.clear()
+        self._cancel()
+        self.layout_timer.stop()
+        self.layout.restore()
+        self.swallowed.clear()
+        self.english_at = None
+        self.right_tap = False
+
+    @property
+    def active(self):
+        return bool(self.hook)
+
+    # -- 输入框检测 -----------------------------------------------------------
+    def _on_event(self, hook, event, hwnd, obj, child, thread, stamp):
+        if not self.active:
+            return
+        self._cancel()
+        self.english_at = None
+        self.right_tap = False
+        self._check_layout()
+
+    def _place(self):
+        fg = user32.GetForegroundWindow()
+        info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+        if not fg or not user32.GetGUIThreadInfo(0, ctypes.byref(info)) or not info.hwndFocus:
+            return None
+        caret = None
+        if info.hwndCaret:
+            caret = (info.hwndCaret, info.rcCaret.left, info.rcCaret.top)
+        return fg, info.hwndFocus, caret
+
+    def _same_place(self):
+        return self.anchor is not None and self._place() == self.anchor
+
+    def _on_mouse(self, code, wparam, lparam):
+        try:
+            if code == 0 and wparam in WM_MOUSE_DOWN:
+                self.right_tap = False
+            if code == 0 and wparam in WM_MOUSE_DOWN and self.code:
+                pt = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents.pt
+                under = user32.WindowFromPoint(pt)
+                own = int(self.window.winId()) if self.window.isVisible() else 0
+                if not own or int(under or 0) != own:
+                    self._cancel()
+        except Exception:
+            pass
+        return user32.CallNextHookEx(None, code, wparam, lparam)
+
+    def _editable(self):
+        place = self._place()
+        if not place or not self.layout.ensure():
+            return False
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(place[1], ctypes.byref(pid))
+        if not pid.value or pid.value == os.getpid():
+            return False
+        result = probe_caret(place[0])
+        if not result["editable"] or result["password"] or place != self._place():
+            return False
+        self.rect = result["rect"]
+        return place
+
+    # -- 组字 ---------------------------------------------------------------
+    def _candidates(self):
+        engine = self.page.engine
+        words = engine.candidates(self.code, "混输", True) if self.code else []
+        return [w for w in words[:90] if w and len(w) <= 32 and not any(c.isspace() for c in w)]
+
+    def _show(self):
+        self.words = self._candidates()
+        self.offset = 0
+        self._render()
+
+    def _render(self):
+        if self.code:
+            QTimer.singleShot(0, lambda c=self.code, w=list(self.words), o=self.offset, r=self.rect:
+                              self.window.present(c, w, o, r) if self.code == c else None)
+        else:
+            QTimer.singleShot(0, self.window.hide)
+
+    def _cancel(self):
+        if self.code:
+            self.window.hide()
+        self.code, self.words, self.offset = "", [], 0
+        self.anchor = None
+
+    def _commit(self, text, learn_word=None, tail=""):
+        code, anchor = self.code, self.anchor
+        if not self._same_place() or self._editable() != anchor or self.anchor != anchor:
+            self._cancel()
+            return
+        self._cancel()
+        if not anchor or anchor != self._place():
+            return
+        if not send_text(text + tail):
+            logging.warning("急速输入法未能完整发送文字")
+            QApplication.beep()
+            return
+        try:
+            if learn_word and code:
+                self.page.engine.learn(code, learn_word, "混输", True)
+            self.page.external_commit(len(text + tail))
+        except Exception:
+            logging.exception("急速输入法更新统计失败")
+
+    def _choose(self, slot):
+        index = self.offset + slot
+        if 0 <= slot < 9 and index < len(self.words):
+            self._commit(self.words[index], self.words[index])
+            return True
+        return False
+
+    def _click_choose(self, slot):
+        self._choose(slot)
+
+    def _click_turn(self, forward):
+        if forward and self.offset + 9 < len(self.words):
+            self.offset += 9
+        elif not forward:
+            self.offset = max(0, self.offset - 9)
+        self._render()
+
+    def _symbol(self, char):
+        try:
+            return self.page.symbol_output(char)
+        except Exception:
+            return char
+
+    def _on_key(self, code, wparam, lparam):
+        try:
+            if code == 0 and self._handle(wparam, ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents):
+                return 1
+        except Exception:
+            self._cancel()
+            logging.exception("急速输入法处理按键失败")
+        return user32.CallNextHookEx(None, code, wparam, lparam)
+
+    def _handle(self, message, key):
+        vk = key.vkCode
+        if key.flags & LLKHF_INJECTED:
+            return False
+        if message in (WM_KEYUP, WM_SYSKEYUP):
+            if vk == 0xA1 and self.right_tap:
+                self.right_tap = False
+                place = self._editable()
+                self.english_at = place[:2] if place and not self.english_at else None
+            if vk in self.swallowed:
+                self.swallowed.discard(vk)
+                return True
+            return False
+        self.right_tap = False
+        down = lambda v: user32.GetAsyncKeyState(v) & 0x8000
+        if message != WM_KEYDOWN or any(down(v) for v in (VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN)):
+            self._cancel()
+            if vk in (VK_SPACE, VK_RETURN):
+                self.english_at = None
+            return False
+        if vk in (VK_SHIFT, 0xA0, 0xA1):
+            self.right_tap = vk == 0xA1 and not self.code and not down(0xA0)
+            return False
+        shift = bool(down(VK_SHIFT))
+        caps = bool(user32.GetKeyState(VK_CAPITAL) & 1)
+        letter = 0x41 <= vk <= 0x5A
+        if self.code and not self._same_place():
+            self._cancel()
+            return False
+        # 英文输入时光标会随每个字符移动，只比较窗口和焦点控件。
+        if self.english_at:
+            place = self._place()
+            if place and self.english_at == place[:2]:
+                if vk in (VK_SPACE, VK_RETURN):
+                    self.english_at = None
+                return False
+            self.english_at = None
+        if letter and (shift or caps):
+            if shift:
+                place = self._editable()
+                self.english_at = place[:2] if place else None
+            if self.code:
+                self._commit(self.code)
+            return False
+
+        # 主键盘 -、=、Shift+= 和小键盘减、加。没有可见候选时交给系统。
+        if vk in (0xBB, 0x6B, 0x6D) or (vk == 0xBD and not shift):
+            if self.words and self.window.isVisible():
+                self._click_turn(vk in (0xBB, 0x6B))
+                self.swallowed.add(vk)
+                return True
+            if self.code:
+                self._commit(self.code)
+            return False
+
+        punctuation = vk in PUNCT or (shift and 0x30 <= vk <= 0x39)
+        if not self.code:
+            if not (letter or punctuation):
+                return False
+            self.anchor = self._editable()
+            if not self.anchor:
+                return False
+        if letter:
+            if len(self.code) >= 40:
+                self._commit(self.code)
+                return False
+            self.code += chr(vk).lower()
+            self._show()
+        elif vk == VK_SPACE:
+            if not self._choose(0):
+                self._commit(self.code)
+        elif 0x31 <= vk <= 0x39 and not shift:
+            self._choose(vk - 0x31)
+        elif vk == VK_RETURN:
+            self._commit(self.code)
+        elif vk == VK_ESCAPE:
+            self._cancel()
+        elif vk == VK_BACK:
+            if len(self.code) == 1:
+                self._cancel()
+            else:
+                self.code = self.code[:-1]
+                self._show()
+        elif vk in (VK_PRIOR, VK_NEXT) and not shift:
+            self._click_turn(vk == VK_NEXT)
+        elif punctuation:
+            char = SHIFT_DIGITS[chr(vk)] if 0x30 <= vk <= 0x39 else PUNCT[vk][shift]
+            symbol = self._symbol(char)
+            if not self.code and symbol == char:
+                self._cancel()
+                return False
+            word = self.words[self.offset] if self.offset < len(self.words) else None
+            self._commit(word or self.code, word, symbol)
+        else:
+            self._cancel()
+            return False
+        self.swallowed.add(vk)
+        return True

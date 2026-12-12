@@ -432,12 +432,15 @@ _LINE_H = 22
 _BAR_T = 4
 _EDIT_H = 29  # 与 kind=medium「添加」一致：内容 27px，加上下 1px 边框
 _FROZEN_INK = "#4a5568"  # 日重置关掉后，这一段文字的深灰
-_PROGRESS_EDIT_QSS = (
-    "QLineEdit{background:#0e1530;color:#e8eaf0;border:1px solid #2a3965;"
-    "border-radius:6px;padding:4px 2px;font-size:13px;"
-    "selection-background-color:#1f3a8a;}"
-    "QLineEdit:focus{border-color:#3b82f6;}"
-)
+def _progress_edit_qss(color=None):
+    return (
+        "QLineEdit{background:%s;color:%s;border:1px solid %s;"
+        "border-radius:6px;padding:4px 2px;font-size:13px;"
+        "selection-background-color:%s;}QLineEdit:focus{border-color:%s;}"
+        % (tk("input_bg"), color or tk("text"), tk("border_2"), tk("sel_bg"), tk("accent"))
+    )
+
+
 _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
@@ -2111,7 +2114,7 @@ class PageSubUsage(QWidget):
                 % _FROZEN_INK
             )
         else:
-            sheet = _PROGRESS_EDIT_QSS
+            sheet = _progress_edit_qss()
         daily = {
             self.edit_window_pct,
             self.edit_win_days, self.edit_win_span, self.edit_win_min,
@@ -2126,7 +2129,7 @@ class PageSubUsage(QWidget):
         for edit in daily:
             edit.setStyleSheet(sheet)
         for edit in week:
-            edit.setStyleSheet(_PROGRESS_EDIT_QSS)
+            edit.setStyleSheet(_progress_edit_qss())
         self._paint_percent_inks()
 
     def _paint_percent_inks(self):
@@ -2159,13 +2162,7 @@ class PageSubUsage(QWidget):
                 % color
             )
             return
-        edit.setStyleSheet(
-            "QLineEdit{background:#0e1530;color:%s;border:1px solid #2a3965;"
-            "border-radius:6px;padding:4px 2px;font-size:13px;"
-            "selection-background-color:#1f3a8a;}"
-            "QLineEdit:focus{border-color:#3b82f6;}"
-            % color
-        )
+        edit.setStyleSheet(_progress_edit_qss(color))
 
     def _tint_percent_label(self, label, value):
         color = _state_color(value).name()

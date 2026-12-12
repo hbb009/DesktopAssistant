@@ -1,4 +1,4 @@
-文件传输站头像图集（avatars.png）授权说明
+中转站头像图集（avatars.png）授权说明
 
 本图集由 Microsoft Fluent Emoji 3D 资源缩放、拼合而成：每格 48×48 像素，共 20 列 × 4 行（960×192，透明 PNG）。
 

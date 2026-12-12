@@ -5,12 +5,13 @@ import os
 import uuid
 
 from PyQt5.QtCore import Qt, QEvent, QSize, QUrl, QFileInfo, QPoint, QRect, QRectF, QMimeData, QTimer, QThread, pyqtSignal
-from PyQt5.QtGui import QDesktopServices, QFont, QFontMetrics, QPixmap, QDrag, QPainter, QColor, QCursor, QPen
+from PyQt5.QtGui import QDesktopServices, QFont, QFontMetrics, QPixmap, QDrag, QPainter, QColor, QCursor, QPen, QIcon
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QSizePolicy, QFrame, QFileDialog, QInputDialog,
     QFileIconProvider, QMessageBox, QAbstractButton, QScrollBar,
     QGraphicsOpacityEffect, QDialog, QDialogButtonBox, QListWidget, QListWidgetItem,
+    QLayout,
 )
 
 from styles.style_all import (
@@ -38,7 +39,11 @@ _APP_ICON = 34
 _APP_NAME_PX = 12
 _DIR_ICON = 22
 _FOLDER_ICON = 16
-_SITE_ICON = max(12, int(round(_DIR_ICON * 0.7)))
+# 网站集底栏只留字母标。卡片就是选中框，包住 40 的字母，卡与卡之间不再空出整格。
+_SITE_GLYPH = 40
+_SITE_FRAME = 52
+_SITE_TILE_W = _SITE_FRAME
+_SITE_TILE_H = _SITE_FRAME
 _HINT = "双击直接打开/运行，单击加选，再点减选，目录/程序可拖拽到对应区域，网站手动录入"
 MIME_BOOT_CARD = "application/x-boot-card"
 DRAG_THRESHOLD = 8
@@ -46,6 +51,14 @@ _MONOGRAM = (
     "#3B82F6", "#8B5CF6", "#EC4899", "#F97316",
     "#14B8A6", "#22C55E", "#EAB308", "#6366F1",
 )
+
+
+def _site_plate_rect(width: int, height: int) -> QRect:
+    """选中和悬停的外框。比整张卡小，四周只留一点空隙，字母标仍是 40。"""
+    side = min(_SITE_FRAME, max(1, width), max(1, height))
+    x = max(0, (width - side) // 2)
+    y = max(0, (height - side) // 2)
+    return QRect(x, y, side, side)
 
 
 def _new_id() -> str:
@@ -256,6 +269,9 @@ class _BootItem(QFrame):
 
     def paintEvent(self, event):
         super().paintEvent(event)
+        if str(self.property("bootKind") or "") == "sites":
+            self._paint_site_plate()
+            return
         if self.property("bootPicked"):
             # 在原有边框内侧描边，保持卡片尺寸和内容位置。
             width = 3
@@ -267,6 +283,32 @@ class _BootItem(QFrame):
             painter.setPen(QPen(QColor(_PICK_BORDER_COLOR), width))
             painter.drawRoundedRect(rect, radius, radius)
             painter.end()
+
+    def _paint_site_plate(self):
+        picked = bool(self.property("bootPicked"))
+        hover = self.underMouse()
+        if not picked and not hover:
+            return
+        rect = QRectF(_site_plate_rect(self.width(), self.height()))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setBrush(QColor(tk("panel_2")))
+        if picked:
+            painter.setPen(QPen(QColor(_PICK_BORDER_COLOR), 2))
+        else:
+            painter.setPen(QPen(QColor(tk("accent")), 1))
+        painter.drawRoundedRect(rect, 8, 8)
+        painter.end()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if str(self.property("bootKind") or "") == "sites":
+            self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if str(self.property("bootKind") or "") == "sites":
+            self.update()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -417,6 +459,57 @@ class _RecordDirsDialog(QDialog):
         return out
 
 
+def _trash_icon(color: str, px: int = 16) -> QIcon:
+    """小垃圾桶。给网站集底栏的删除用，不靠 emoji 字体。"""
+    pix = QPixmap(px, px)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    pen = QPen(QColor(color))
+    pen.setWidthF(max(1.2, px / 12.0))
+    pen.setCapStyle(Qt.FlatCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+    scale = px / 16.0
+    lid = QRectF(3.0 * scale, 4.6 * scale, 10.0 * scale, 0.1)
+    painter.drawLine(lid.topLeft(), lid.topRight())
+    handle = QRectF(6.2 * scale, 2.6 * scale, 3.6 * scale, 2.2 * scale)
+    painter.drawLine(handle.topLeft(), handle.topRight())
+    painter.drawLine(handle.topLeft(), handle.bottomLeft())
+    painter.drawLine(handle.topRight(), handle.bottomRight())
+    painter.drawRoundedRect(QRectF(4.0 * scale, 6.0 * scale, 8.0 * scale, 7.4 * scale), 1.3 * scale, 1.3 * scale)
+    painter.drawLine(QRectF(6.5 * scale, 7.8 * scale, 0, 3.8 * scale).topLeft(), QRectF(6.5 * scale, 7.8 * scale, 0, 3.8 * scale).bottomLeft())
+    painter.drawLine(QRectF(9.5 * scale, 7.8 * scale, 0, 3.8 * scale).topLeft(), QRectF(9.5 * scale, 7.8 * scale, 0, 3.8 * scale).bottomLeft())
+    painter.end()
+    return QIcon(pix)
+
+
+def _site_delete_qss() -> str:
+    """删除图标。内容盒 22，加上 1px 边框后外框 24，与旁边的小按钮同高。"""
+    if theme.is_dark:
+        return (
+            "QPushButton#BootSiteDelete{background:rgba(255,255,255,0.06);"
+            "border:1px solid rgba(255,255,255,0.42);padding:0;border-radius:6px;"
+            "min-width:22px;max-width:22px;min-height:22px;max-height:22px;}"
+            "QPushButton#BootSiteDelete:hover{background:rgba(255,255,255,0.10);"
+            "border-color:rgba(255,255,255,0.30);}"
+            "QPushButton#BootSiteDelete:pressed{background:rgba(255,255,255,0.14);}"
+            "QPushButton#BootSiteDelete:disabled{background:rgba(255,255,255,0.04);"
+            "border-color:rgba(255,255,255,0.10);}"
+        )
+    return (
+        "QPushButton#BootSiteDelete{background:#f8faf4;border:1px solid #647469;"
+        "padding:0;border-radius:6px;"
+        "min-width:22px;max-width:22px;min-height:22px;max-height:22px;}"
+        "QPushButton#BootSiteDelete:hover{background:rgba(0,0,0,0.06);"
+        "border-color:rgba(0,0,0,0.25);}"
+        "QPushButton#BootSiteDelete:pressed{background:rgba(0,0,0,0.10);}"
+        "QPushButton#BootSiteDelete:disabled{background:rgba(0,0,0,0.02);"
+        "border-color:rgba(0,0,0,0.08);}"
+    )
+
+
 class PageBoot(QWidget):
     def __init__(self):
         super().__init__()
@@ -428,6 +521,11 @@ class PageBoot(QWidget):
         self._icons = QFileIconProvider()
         self._sel = []  # [(kind, id), ...] 未选中再点是加选，已选中再点是减选，点空白清空
         self._sel_undo = []  # 空白误清掉的多选，点「恢复选中」前暂时留着
+        self.on_site_detail = None  # 网站集左边详情。单击一条开机常用时回调。
+        self._site_prefer = ""
+        self._site_detail_id = ""
+        self._site_detail_refresh = False
+        self._emitting_site = False
         self._reorder_rebuild_kind = ""
         self._reorder_rebuild_queued = False
         self._record_dirs_thread = None
@@ -476,11 +574,33 @@ class PageBoot(QWidget):
             "BootDirs", "目录", self._add_dir, lambda: self._open_group("dirs"), "dirs",
             on_record=self._record_current_dirs,
         )
+        self.btn_site_delete = QPushButton()
+        self.btn_site_delete.setObjectName("BootSiteDelete")
+        self.btn_site_delete.setFixedSize(24, 24)
+        self.btn_site_delete.setIconSize(QSize(14, 14))
+        self.btn_site_delete.setText("")
+        self.btn_site_delete.setToolTip("删除")
+        self.btn_site_delete.setAccessibleName("删除")
+        self.btn_site_delete.setCursor(Qt.PointingHandCursor)
+        self.btn_site_delete.setFocusPolicy(Qt.NoFocus)
+        self._restyle_site_delete()
+        self.btn_site_delete.clicked.connect(self._delete_sites_from_card)
         self.card_sites = self._make_section(
-            "BootSites", "网站", self._add_site, lambda: self._open_group("sites"), "sites",
+            "BootSites", "开机常用", self._add_site, lambda: self._open_group("sites"), "sites",
+            flow=True,
+            extra_buttons=(self.btn_site_delete,),
+            stacked_tools=True,
         )
+        # 网站区改挂到网站收藏夹。这里先留空，数据仍由本页保存。
+        sites_card = self.card_sites["card"]
+        sites_card.setParent(self)
+        sites_card.hide()
+        sites_card.setMinimumSize(0, 0)
+        self.sites_gap = QWidget()
+        self.sites_gap.setMinimumSize(0, 0)
+        self.sites_gap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         cols.addWidget(self.card_dirs["card"], 1)
-        cols.addWidget(self.card_sites["card"], 1)
+        cols.addWidget(self.sites_gap, 1)
         lay.addLayout(cols, 3)
 
         self.card_apps = self._make_section(
@@ -520,6 +640,7 @@ class PageBoot(QWidget):
 
     def restyle_theme(self, *_):
         self.lbl_status.setStyleSheet(self._label_qss(tk("text")))
+        self._restyle_site_delete()
         self._rebuild_dirs()
         self._rebuild_sites()
         self._rebuild_apps()
@@ -591,7 +712,7 @@ class PageBoot(QWidget):
 
     # ── 外观 ──────────────────────────────────────────────────
 
-    def _make_section(self, object_name: str, title: str, on_add, on_open, kind: str, flow: bool = False, on_record=None) -> dict:
+    def _make_section(self, object_name: str, title: str, on_add, on_open, kind: str, flow: bool = False, on_record=None, extra_buttons=None, stacked_tools: bool = False) -> dict:
         card = make_card(object_name)
         card.setProperty("bootSection", kind)
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -604,23 +725,42 @@ class PageBoot(QWidget):
         head.setStyleSheet("#CardTitleHead{background:transparent;border:none;}")
         head_lay = head.layout()
         head_lay.removeWidget(title_lbl)
-        bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(6)
         btn_add = apply_mini_button(QPushButton("添加"))
-        btn_open = apply_mini_button(QPushButton("打开本组"))
+        btn_open = apply_mini_button(QPushButton("打开选中" if stacked_tools else "打开本组"))
         btn_add.clicked.connect(on_add)
         btn_open.clicked.connect(on_open)
-        bar.addWidget(title_lbl, 0, Qt.AlignVCenter)
-        bar.addStretch(1)
-        bar.addWidget(btn_add, 0, Qt.AlignVCenter)
-        bar.addWidget(btn_open, 0, Qt.AlignVCenter)
         btn_record = None
         if on_record is not None:
             btn_record = apply_primary_button(QPushButton("记录当前"))
             btn_record.clicked.connect(on_record)
-            bar.addWidget(btn_record, 0, Qt.AlignVCenter)
-        head_lay.addLayout(bar)
+        tools = [btn_add, btn_open]
+        if btn_record is not None:
+            tools.append(btn_record)
+        tools.extend(extra_buttons or ())
+        if stacked_tools:
+            # 开机常用不写标题。添加、打开选中、删除图标放在同一行。
+            title_lbl.hide()
+            lay.setContentsMargins(8, 6, 8, CARD_BOTTOM_GAP)
+            lay.setSizeConstraint(QLayout.SetNoConstraint)
+            card.setMinimumWidth(0)
+            card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+            bar = QHBoxLayout()
+            bar.setContentsMargins(0, 0, 0, 0)
+            bar.setSpacing(4)
+            for button in tools:
+                button.setMinimumWidth(0)
+                bar.addWidget(button, 0, Qt.AlignVCenter)
+            bar.addStretch(1)
+            head_lay.addLayout(bar)
+        else:
+            bar = QHBoxLayout()
+            bar.setContentsMargins(0, 0, 0, 0)
+            bar.setSpacing(6)
+            bar.addWidget(title_lbl, 0, Qt.AlignVCenter)
+            bar.addStretch(1)
+            for button in tools:
+                bar.addWidget(button, 0, Qt.AlignVCenter)
+            head_lay.addLayout(bar)
         scroll = QScrollArea()
         scroll_name = object_name + "Scroll"
         apply_transparent_surface(scroll, scroll_name)
@@ -631,7 +771,9 @@ class PageBoot(QWidget):
         if flow:
             host = _FlowHost()
             apply_transparent_surface(host, object_name + "Flow")
-            box = FlowLayout(host, margin=0, h_spacing=8, v_spacing=10)
+            # 网站卡只有字母，间距跟卡片差不多宽就会显得空。程序卡仍用稍松的间距。
+            h_gap, v_gap = (4, 4) if kind == "sites" else (8, 10)
+            box = FlowLayout(host, margin=0, h_spacing=h_gap, v_spacing=v_gap)
         else:
             host = _LineHost()
             apply_transparent_surface(host, object_name + "List")
@@ -653,6 +795,13 @@ class PageBoot(QWidget):
     @staticmethod
     def _label_qss(color: str) -> str:
         return "background: transparent; border: none; color: %s;" % color
+
+    def _site_icon_qss(self, _picked: bool) -> str:
+        """底和描边画在字母周围的小框上，不铺满整张 108×78。"""
+        return (
+            "QFrame#BootSiteCard{background:transparent;border:none;border-radius:8px;}"
+            "QFrame#BootSiteCard:hover{background:transparent;border:none;}"
+        )
 
     def _item_qss(self, object_name: str, picked: bool = False, frozen: bool = False) -> str:
         border = _PICK_BORDER_COLOR if picked else tk("border")
@@ -744,7 +893,11 @@ class PageBoot(QWidget):
         else:
             for item in self._sites:
                 box.addWidget(self._site_card(item))
-        box.addStretch(1)
+        host = self.card_sites["host"]
+        if not host.property("bootFlow"):
+            box.addStretch(1)
+        else:
+            host.updateGeometry()
         self._arm_tree(self.card_sites["card"])
         self._apply_pick_style()
 
@@ -792,24 +945,31 @@ class PageBoot(QWidget):
         card.setProperty("bootKind", "sites")
         card.setProperty("bootId", item.get("id") or "")
         card.setAttribute(Qt.WA_StyledBackground, True)
-        card.setStyleSheet(self._item_qss("BootSiteCard"))
-        row = QHBoxLayout(card)
-        row.setContentsMargins(6, 6, 8, 6)
-        row.setSpacing(6)
-        letter = (item.get("name") or item.get("url") or "?").strip()[:1] or "?"
+        card.setStyleSheet(self._site_icon_qss(False))
+        card.setFixedSize(_SITE_TILE_W, _SITE_TILE_H)
+        card.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        url = item.get("url") or ""
+        name = (item.get("name") or "").strip() or url
+        card.setToolTip((name + "\n" + url).strip() if url and name != url else (url or name))
+        col = QVBoxLayout(card)
+        col.setContentsMargins(2, 2, 2, 2)
+        col.setSpacing(0)
+        letter = (name or "?").strip()[:1] or "?"
         badge = _pass_clicks(QLabel(letter))
-        badge.setFixedSize(_SITE_ICON, _SITE_ICON)
+        badge.setFixedSize(_SITE_GLYPH, _SITE_GLYPH)
         badge.setAlignment(Qt.AlignCenter)
-        font = badge.font()
+        font = QFont("Microsoft YaHei")
+        font.setPixelSize(18)
         font.setBold(True)
-        font.setPixelSize(max(9, _SITE_ICON - 4))
         badge.setFont(font)
         badge.setStyleSheet(
-            "background:%s;color:#ffffff;border:none;border-radius:3px;font-size:%dpx;"
-            % (_hue(item.get("url") or letter), font.pixelSize())
+            "background:%s;color:#ffffff;border:none;border-radius:8px;"
+            "font-size:18px;font-weight:700;"
+            % _hue(url or letter)
         )
-        row.addWidget(badge, 0, Qt.AlignVCenter)
-        row.addLayout(self._one_line(item.get("name") or "", item.get("url") or ""), 1)
+        col.addStretch(1)
+        col.addWidget(badge, 0, Qt.AlignHCenter)
+        col.addStretch(1)
         return card
 
     def _one_line(self, primary: str, secondary: str) -> QHBoxLayout:
@@ -873,8 +1033,39 @@ class PageBoot(QWidget):
 
     # ── 添加 / 删除 ───────────────────────────────────────────
 
+    def _named_frames(self, name: str):
+        frames = list(self.findChildren(QFrame, name))
+        if name != "BootSiteCard":
+            return frames
+        root = (getattr(self, "card_sites", None) or {}).get("card")
+        if root is None:
+            return frames
+        seen = {id(widget) for widget in frames}
+        for widget in root.findChildren(QFrame, name):
+            if id(widget) not in seen:
+                frames.append(widget)
+        return frames
+
+    def _ui_parent(self):
+        """网站卡片挂到别的页面时，对话框跟着当前窗口，不挂在被挡住的开机员上。"""
+        root = (getattr(self, "card_sites", None) or {}).get("card")
+        if root is not None and root.isVisible():
+            window = root.window()
+            if window is not None:
+                return window
+        return self
+
+    def _sites_on_marks(self):
+        root = (getattr(self, "card_sites", None) or {}).get("card")
+        if root is None:
+            return None
+        marks = getattr(self.window(), "page_marks", None)
+        if marks is None or root.parentWidget() is not getattr(marks, "boot_sites_host", None):
+            return None
+        return marks
+
     def _confirm(self, title: str, text: str, extra: str = "") -> bool:
-        box = QMessageBox(self)
+        box = QMessageBox(self._ui_parent())
         box.setIcon(QMessageBox.Question)
         box.setWindowTitle(title)
         box.setText(text)
@@ -960,12 +1151,12 @@ class PageBoot(QWidget):
             self._set_status("没有新的。", warn=True)
 
     def _add_site(self):
-        raw, ok = QInputDialog.getText(self, "添加网站", "网址：")
+        raw, ok = QInputDialog.getText(self._ui_parent(), "添加网站", "网址：")
         if not ok:
             return
         url = boot_desk.normalize_url(raw)
         if not url or url in ("https://", "http://"):
-            message_box_warn(self, "网址空的", "先写网址。名称可以以后用「改名」。")
+            message_box_warn(self._ui_parent(), "网址空的", "先写网址。名称可以以后用「改名」。")
             return
         key = url.rstrip("/").lower()
         if any(boot_desk.normalize_url(x.get("url") or "").rstrip("/").lower() == key for x in self._sites):
@@ -976,9 +1167,41 @@ class PageBoot(QWidget):
         self._sites.append(item)
         self._sel_undo = []
         self._sel = [("sites", item["id"])]
+        self._site_prefer = item["id"]
         self._rebuild_sites()
         self._mark()
         self._set_status("已添加网站：%s。要改显示名，点「改名」。" % name, ok=True)
+
+    def update_site_fields(self, ident: str, name: str, url: str) -> bool:
+        """网站集详情改开机常用的一条。没变化不写。不进收藏库。"""
+        item = next((x for x in self._sites if x.get("id") == ident), None)
+        if item is None:
+            raise ValueError("这个网站已经不在了。")
+        title = (name or "").strip()
+        if not title:
+            raise ValueError("显示名称不能为空。")
+        raw = (url or "").strip()
+        head = raw.split(":", 1)[0].lower() if ":" in raw else ""
+        if head and head not in ("http", "https"):
+            raise ValueError("只接受 http 和 https 网址。")
+        clean = boot_desk.normalize_url(raw)
+        if not clean or clean in ("https://", "http://"):
+            raise ValueError("先写网址。")
+        key = clean.rstrip("/").lower()
+        old = boot_desk.normalize_url(item.get("url") or "").rstrip("/").lower()
+        if key != old and any(
+            boot_desk.normalize_url(x.get("url") or "").rstrip("/").lower() == key
+            for x in self._sites
+            if x.get("id") != ident
+        ):
+            raise ValueError("已经有了。")
+        if (item.get("name") or "") == title and (item.get("url") or "") == clean:
+            return False
+        item["name"] = title
+        item["url"] = clean
+        self._rebuild_sites()
+        self._mark()
+        return True
 
     def _add_app(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -1003,6 +1226,8 @@ class PageBoot(QWidget):
             self._sel = [k for k in self._sel if k != key]
         else:
             self._sel.append(key)
+        if kind == "sites":
+            self._site_prefer = iid if key in self._sel else ""
         self._apply_pick_style()
 
     def _selected_items(self):
@@ -1028,13 +1253,17 @@ class PageBoot(QWidget):
         self._sel_undo = [key for key in self._sel_undo if key in available]
         chosen = set(self._sel)
         for name in ("BootDirCard", "BootSiteCard", "BootAppTile"):
-            for card in self.findChildren(QFrame, name):
+            for card in self._named_frames(name):
                 key = (str(card.property("bootKind") or ""), str(card.property("bootId") or ""))
                 frozen = bool(card.property("bootFrozen"))
                 picked = key in chosen
                 if card.property("bootPicked") != picked:
                     card.setProperty("bootPicked", picked)
-                    card.setStyleSheet(self._item_qss(name, picked, frozen))
+                    if name == "BootSiteCard":
+                        card.setStyleSheet(self._site_icon_qss(picked))
+                        card.update()
+                    else:
+                        card.setStyleSheet(self._item_qss(name, picked, frozen))
                     if frozen:
                         card.graphicsEffect().setOpacity(0.7 if picked else 0.4)
         items = self._selected_items()
@@ -1051,6 +1280,41 @@ class PageBoot(QWidget):
             self.btn_open_sel.setCursor(
                 Qt.PointingHandCursor if (any_sel or restore) else Qt.ArrowCursor
             )
+        site_count = sum(1 for kind, _item in items if kind == "sites")
+        if hasattr(self, "btn_site_delete"):
+            self.btn_site_delete.setEnabled(site_count > 0)
+            self.btn_site_delete.setCursor(
+                Qt.PointingHandCursor if site_count > 0 else Qt.ArrowCursor
+            )
+            self._restyle_site_delete(enabled=site_count > 0)
+        self._emit_site_detail()
+
+    def _emit_site_detail(self):
+        """选中的开机常用变了，就告诉网站集左边。多条时用最后点的那一条。"""
+        if self._emitting_site:
+            return
+        sites = [item for kind, item in self._selected_items() if kind == "sites"]
+        prefer = self._site_prefer or ""
+        chosen = None
+        if prefer:
+            chosen = next((item for item in sites if item.get("id") == prefer), None)
+        if chosen is None and self._site_detail_id:
+            chosen = next((item for item in sites if item.get("id") == self._site_detail_id), None)
+        if chosen is None and len(sites) == 1:
+            chosen = sites[0]
+        new_id = str(chosen.get("id") or "") if chosen else ""
+        force = self._site_detail_refresh
+        self._site_detail_refresh = False
+        if not force and new_id == self._site_detail_id:
+            return
+        fn = self.on_site_detail
+        self._emitting_site = True
+        try:
+            if callable(fn):
+                fn(chosen if new_id else None, force)
+        finally:
+            self._emitting_site = False
+            self._site_detail_id = new_id
 
     def _clear_undo_status(self):
         if getattr(self.lbl_status, "_full", "") != "选中已取消，可点「恢复选中」。":
@@ -1068,6 +1332,7 @@ class PageBoot(QWidget):
         else:
             self._sel_undo = []
             self._clear_undo_status()
+        self._site_prefer = ""
         self._sel = []
         self._apply_pick_style()
         if self._sel_undo:
@@ -1091,10 +1356,12 @@ class PageBoot(QWidget):
 
     def _press_hits_blank(self, obj) -> bool:
         widget = obj if isinstance(obj, QWidget) else None
+        # 开机常用挂到网站集后，父级不再是本页，空白要认这张卡本身。
+        sites_card = (getattr(self, "card_sites", None) or {}).get("card")
         while widget is not None:
             if isinstance(widget, (_BootItem, QAbstractButton, QScrollBar)):
                 return False
-            if widget is self:
+            if widget is self or widget is sites_card:
                 return True
             widget = widget.parentWidget()
         return False
@@ -1125,18 +1392,48 @@ class PageBoot(QWidget):
             return
         kind, item = items[0]
         text, ok = QInputDialog.getText(
-            self, "改名", "显示名称：", text=item.get("name") or "",
+            self._ui_parent(), "改名", "显示名称：", text=item.get("name") or "",
         )
         if not ok:
             return
         name = (text or "").strip()
         if not name:
-            message_box_warn(self, "名称空的", "显示名称不能为空。")
+            message_box_warn(self._ui_parent(), "名称空的", "显示名称不能为空。")
             return
         item["name"] = name
+        if kind == "sites":
+            self._site_detail_refresh = True
         {"dirs": self._rebuild_dirs, "sites": self._rebuild_sites, "apps": self._rebuild_apps}[kind]()
         self._mark()
         self._set_status("已改名为：%s" % name, ok=True)
+
+    def _restyle_site_delete(self, enabled: bool = None):
+        button = getattr(self, "btn_site_delete", None)
+        if button is None:
+            return
+        button.setStyleSheet(_site_delete_qss())
+        if enabled is None:
+            enabled = button.isEnabled()
+        color = tk("text") if enabled else tk("text_mut")
+        button.setIcon(_trash_icon(color, 16))
+
+    def _delete_sites_from_card(self):
+        items = [("sites", item) for kind, item in self._selected_items() if kind == "sites"]
+        if not items:
+            self._set_status("先点一个网站，再删除。", ok=False)
+            return
+        if len(items) == 1:
+            title = items[0][1].get("name") or ""
+            if not self._confirm("删除网站", "从开机员里删除「%s」？" % title):
+                return
+            self._drop_items(items)
+            self._set_status("已删除：%s" % title, ok=True)
+            return
+        if not self._confirm("删除选中", "删除选中的 %s 个网站？" % len(items)):
+            return
+        count = len(items)
+        self._drop_items(items)
+        self._set_status("已删除 %s 项。" % count, ok=True)
 
     def _delete_selected(self):
         items = self._selected_items()
@@ -1578,6 +1875,9 @@ class PageBoot(QWidget):
         self.lbl_status.set_full(text)
         self.lbl_status.setToolTip(text)
         self.lbl_status.setStyleSheet(self._label_qss(color))
+        marks = self._sites_on_marks()
+        if marks is not None and hasattr(marks, "_set_status"):
+            marks._set_status(text, ok=ok, warn=warn)
 
     def _open_dir(self, item: dict) -> bool:
         path = item.get("path") or ""

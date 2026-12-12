@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    ThemedTabPage,
     theme, fmt, tk, TAB_QSS, VIDEO_TAB_QSS, apply_transparent_surface,
     apply_mini_button, CARD_LEFT_GAP,
 )
@@ -114,7 +115,19 @@ def open_download_section(widget, section: str, *, auto: bool = False) -> bool:
         return False
 
 
-class PageDownload(QWidget):
+_DOWNLOAD_SURFACE = """
+#PageDownload {background:transparent;border:none;}
+#PageDownload QTabWidget#VideoTabWidget::pane {background:transparent;border:none;padding:8px 0px;}
+#PageDownload QTabWidget#VideoTabWidget > QTabBar {background:rgba(145,150,165,40);border-radius:16px;}
+#PageDownload QTabWidget#VideoTabWidget > QTabBar::tab {
+ border:none;border-radius:15px;background:transparent;margin:2px;padding:5px 18px;
+}
+#PageDownload QTabWidget#VideoTabWidget > QTabBar::tab:selected {background:rgba(151,163,184,95);color:palette(window-text);}
+#PageDownload QTabWidget#VideoTabWidget > QTabBar::tab:hover {background:rgba(151,163,184,70);}
+"""
+
+
+class PageDownload(ThemedTabPage):
     """侧栏一个入口，里面三页：视频下载、音频下载、图集下载。"""
 
     section_changed = pyqtSignal(str)
@@ -146,7 +159,7 @@ class PageDownload(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setStyleSheet(
             fmt(TAB_QSS + VIDEO_TAB_QSS)
-            + "\n#PageDownload{background:transparent;border:none;}"
+            + _DOWNLOAD_SURFACE
         )
 
         root = QVBoxLayout(self)
@@ -179,7 +192,6 @@ class PageDownload(QWidget):
         self._refresh_tabs()
         self.tabs.currentChanged.connect(lambda _i: self._refresh_tabs())
         self._build_info_area()
-        theme.changed.connect(self.refresh_theme)
 
     def _tab_index(self, key: str) -> int:
         for i, (k, _label) in enumerate(_SECTIONS):
@@ -255,8 +267,8 @@ class PageDownload(QWidget):
         bar = self.tabs.tabBar()
         if bar is not None:
             from PyQt5.QtGui import QColor
-            sel, idle = QColor(tk("text_strong")), QColor(tk("text_faint"))
-            idle.setAlpha(150 if theme.is_dark else 160)
+            sel, idle = QColor(tk("text_strong")), QColor(tk("text_mut"))
+            idle.setAlpha(235 if theme.is_dark else 210)
             for i in range(self.tabs.count()):
                 bar.setTabTextColor(i, sel if i == idx else idle)
             try:
@@ -306,7 +318,7 @@ class PageDownload(QWidget):
         panel.setAttribute(Qt.WA_StyledBackground, True)
         panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         panel.setStyleSheet(
-            "#DownloadInfoArea{background:transparent;border:none;}"
+            "#DownloadInfoArea{background:rgba(148,163,184,22);border:1px solid rgba(148,163,184,54);border-radius:12px;}"
         )
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(0, _INFO_GAP_V, 0, _INFO_GAP_V)
@@ -696,15 +708,9 @@ class PageDownload(QWidget):
     def refresh_theme(self, *_):
         self.setStyleSheet(
             fmt(TAB_QSS + VIDEO_TAB_QSS)
-            + "\n#PageDownload{background:transparent;border:none;}"
+            + _DOWNLOAD_SURFACE
         )
-        for page in (self.page_video, self.page_audio, self.page_gallery):
-            refresh = getattr(page, "refresh_theme", None)
-            if callable(refresh):
-                try:
-                    refresh()
-                except Exception:
-                    log.exception("下载助手子页刷新主题失败")
+        # Each child already subscribes to theme.changed.
         self._refresh_tabs()
         self._restyle_info_labels()
         self._restyle_info_rows()

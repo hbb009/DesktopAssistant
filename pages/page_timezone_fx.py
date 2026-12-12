@@ -171,19 +171,10 @@ class AnalogClock(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         w = self.width(); h = self.height()
-        try:
-            card = QColor(_card_colors()["bg"])
-        except Exception:
-            card = QColor("#0f1430")
         face = QColor("#ffffff")
         ink = QColor("#111827")
         mut = QColor("#9ca3af")
         sec = QColor("#e11d48")
-
-        # 四角铺卡片底，圆面保持白底（和页面/卡片区分开）
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(card))
-        p.drawRect(0, 0, w, h)
 
         side = min(w, h)
         p.translate(w / 2, h / 2)
@@ -1174,6 +1165,7 @@ class PageTimezoneFx(QWidget):
 
     def refresh_theme(self, *_):
         """重刷本页控件级样式（QSS 选择器覆盖不到的部分）。"""
+        self._fx_refresh_amount_colors()
         self.time_spin.refresh_theme()
         self._style_date_label()
         self._style_date_calendar()
@@ -1194,6 +1186,8 @@ class PageTimezoneFx(QWidget):
             if f.objectName() == "TzVSep":
                 f.setStyleSheet(
                     f"QFrame{{color:{tk('border')}; background:{tk('border')}; max-width:1px;}}")
+            elif f.objectName() == "FxAmtUnderline":
+                f.setStyleSheet(f"QFrame#FxAmtUnderline{{background:{tk('border')};border:none;max-height:1px;}}")
             elif f.objectName() == "TzHLine":
                 f.setStyleSheet(
                     f"QFrame{{background:{tk('text')}; color:{tk('text')}; "
@@ -1291,13 +1285,13 @@ class PageTimezoneFx(QWidget):
     def _fx_amount_color(self, code: str) -> str:
         # 基准绿 / 换算蓝（深色背景上可读）
         if code == getattr(self, "_fx_base_code", "CNY"):
-            return "#3dd68c"
-        return "#4ea1ff"
+            return "#3dd68c" if theme.is_dark else "#16734a"
+        return "#4ea1ff" if theme.is_dark else "#235f97"
 
     def _fx_style_amount(self, inp, code: str):
         """金额框无「输入底」：跟卡片 panel 同色，盖掉全局 QLineEdit 的 input_bg。"""
         color = self._fx_amount_color(code)
-        panel = tk("panel")
+        panel = _card_colors()["bg"]
         inp.setObjectName(f"FxAmtEdit_{code}")
         inp.setProperty("fxAmount", True)
         inp.setAutoFillBackground(False)
@@ -1341,11 +1335,8 @@ class PageTimezoneFx(QWidget):
             f"  selection-color: {color};"
             "}"
         )
-        inp.setStyleSheet(ss)
-        st = inp.style()
-        if st is not None:
-            st.unpolish(inp)
-            st.polish(inp)
+        if inp.styleSheet() != ss:
+            inp.setStyleSheet(ss)
         fm = inp.fontMetrics()
         # 高度只跟字体走，键入时重刷颜色不能把行撑高。
         inp.setFixedHeight(max(20, fm.height() + 2))

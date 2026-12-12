@@ -165,6 +165,9 @@ def generate(store,task,step,commits,config,client,token,attempt,error,retry_ind
 
 def execute_step(store,task,step,commits,config,client,token,attempt,error,retry_index=0):
     kind=step['kind']
+    if kind in ('pair_compare', 'pair_report', 'pair_edit', 'pair_assemble'):
+        from .pair_edit import execute
+        return execute(store,task,step,commits,config,client,token,attempt,error)
     from .document_steps import DOCUMENT_PROMPTS,process_document_step
     if kind=='generate' and step.get('prompt') in DOCUMENT_PROMPTS and step.get('document'):
         return process_document_step(store,task,step,config,client,token,attempt)

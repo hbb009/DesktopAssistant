@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""v9.20 外置模型下载 → model/
+"""v9.21 外置模型下载 → model/
 
   python tools/download_models.py
   python tools/download_models.py --only paddleocr
   python tools/download_models.py --only whisper-small
   python tools/download_models.py --only cosyvoice --mirror modelscope
   python tools/download_models.py --only hy-mt2
+  python tools/download_models.py --only ben3
 """
 from __future__ import annotations
 import argparse, json, subprocess, sys
@@ -30,6 +31,9 @@ CATALOG = {
     "hy-mt2": {"title": "Hy-MT2-1.8B（腾讯混元翻译，约 4GB）", "local": "Hy-MT2-1.8B",
               "hf": "tencent/Hy-MT2-1.8B", "ms": "Tencent-Hunyuan/Hy-MT2-1.8B", "kind": "snapshot",
               "allow": ["*.json", "*.jinja", "*.txt", "*.model", "*.safetensors", "tokenizer*"]},
+    "ben3": {"title": "BEN3 抠图 / 抠视频（约 465MB）", "local": "BEN3",
+             "hf": "PramaLLC/BEN3", "ms": "PramaLLC/BEN3", "kind": "snapshot",
+             "allow": ["ben3.pth", "ben3.py", "config.json", "requirements.txt", "README.md"]},
 }
 for key, name in (("qwen3-asr", "Qwen3-ASR-1.7B"), ("qwen25-omni", "Qwen2.5-Omni-3B")):
     CATALOG[key] = {

@@ -1,0 +1,252 @@
+"""Run from project root: python -m unittest discover -s tests -p test_quick_input_learning.py"""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt5.QtCore import QMimeData, QPoint, Qt, QTimer, QUrl
+from PyQt5.QtGui import QDragEnterEvent, QDropEvent
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton
+from pages.page_quick_input import (
+    PageQuickInput, TxtFileDrop, WordListDrop, add_box_action, first_txt_path,
+)
+from styles.style_all import tk
+from utils.quick_input import (
+    InputEngine, describe_word_import, is_word_list_text, read_word_list, word_import_notice,
+    word_list_entries,
+)
+
+
+class WordListTextTests(unittest.TestCase):
+    def test_single_word_is_not_a_list(self):
+        self.assertFalse(is_word_list_text(""))
+        self.assertFalse(is_word_list_text("词元"))
+        self.assertFalse(is_word_list_text("词元 ciyuan cy"))
+
+    def test_lines_and_separators_are_a_list(self):
+        self.assertTrue(is_word_list_text("词元\n词元经济\n夯\n"))
+        self.assertTrue(is_word_list_text("词元、词元经济"))
+
+    def test_import_notice_is_the_result_not_the_single_word_error(self):
+        short, full, kind = word_import_notice(
+            "2026互联网新词.txt", {"added": 40, "existed": 0, "failed": []})
+        self.assertEqual((short, kind), ("已加入 40 个词", "ok"))
+        self.assertIn("加入 40 个词", full)
+        self.assertNotIn("请输入一个词", short + full)
+        again, text, tone = word_import_notice(
+            "2026互联网新词.txt", {"added": 0, "existed": 40, "failed": []})
+        self.assertEqual(tone, "ok")
+        self.assertIn("都已在词库里", again)
+        self.assertNotIn("请输入一个词", again + text)
+
+    def test_empty_add_keeps_the_file_result(self):
+        self.assertEqual(add_box_action("", "已加入 40 个词。"), ("keep", ""))
+        self.assertEqual(add_box_action("   ", ""), ("empty", ""))
+        self.assertEqual(add_box_action("词元", ""), ("one", "词元"))
+        self.assertEqual(add_box_action("词元、夯", "")[0], "list")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "词.txt"
+        path.write_text("词元\n", encoding="utf-8")
+        self.assertEqual(add_box_action(str(path), ""), ("file", str(path)))
+
+
+class LearningTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Path(directory.name) / "personal.sqlite3"
+        self.open_page()
+
+    def open_page(self):
+        root = Path(__file__).resolve().parents[1]
+        self.engine = InputEngine(root / "assets/quick_input", self.database)
+        self.page = PageQuickInput(self.engine)
+        self.page.show()
+        self.app.processEvents()
+        self.addCleanup(self.page.close)
+        self.addCleanup(self.engine.db.close)
+
+    def select(self, code, word):
+        QTest.keyClicks(self.page.editor, code)
+        self.assertIn(word, self.page.words)
+        while word not in self.page.words[self.page.offset:self.page.offset+self.page.visible_count]:
+            self.page.turn(1)
+        self.page.choices[self.page.words.index(word)-self.page.offset].click()
+
+    def test_exact_choice_survives_restart_and_shared_choice(self):
+        self.engine.learn("ren", "人")
+        self.select("r", "的")
+        self.page.close()
+        self.engine.db.close()
+        self.open_page()
+        QTest.keyClicks(self.page.editor, "r")
+        self.assertEqual(self.page.words[0], "的")
+
+    def test_phrase_discovery_confirmation_and_restart(self):
+        phrase = "蓝图墨水"
+        codes = ("lantumoshui", "ltms", "lantums")
+        for occurrence in range(2):
+            self.select("lantu", "蓝图")
+            self.select("moshui", "墨水")
+            QTest.keyClicks(self.page.editor, ".")
+            if occurrence == 0:
+                self.assertNotIn(phrase,self.engine.candidates("ltms"))
+        self.page.close()
+        self.engine.db.close()
+        self.open_page()
+        for code in codes:
+            words = self.engine.candidates(code)
+            self.assertIn(phrase, words)
+            self.assertNotEqual(words[0], phrase)
+        self.select("ltms", phrase)
+        for code in codes:
+            self.assertEqual(self.engine.candidates(code)[0], phrase)
+        self.page.editor.undo()
+        self.assertNotEqual(self.engine.candidates("ltms")[0], phrase)
+
+    def test_boundaries_and_pin(self):
+        for _ in range(2):
+            self.select("lantu","蓝图")
+            QTest.keyClicks(self.page.editor,",")
+            self.select("moshui","墨水")
+            QTest.keyClick(self.page.editor,Qt.Key_Return)
+        self.assertNotIn("蓝图墨水",self.engine.candidates("ltms"))
+        self.engine.pin("r","看")
+        self.select("r","的")
+        self.assertEqual(self.engine.candidates("r")[0],"看")
+
+    def test_word_list_file_import(self):
+        path = self.database.parent / "词表.txt"
+        path.write_text("自造词 zaozi zz\n# 注释\n\n蓝图、墨水\n词元\n词元经济\n人工智能治理\n夯\n" + ("字" * 40) + "\n", encoding="utf-8")
+        result = self.page.import_word_list_file(path)
+        self.assertEqual(result["added"], 7)
+        self.assertEqual(len(result["failed"]), 1)
+        self.assertIn("自造词", self.engine.candidates("zaozi"))
+        self.assertIn("自造词", self.engine.candidates("zz"))
+        self.assertIn("自造词", self.engine.candidates("zao")[:4])
+        self.assertEqual(self.engine.candidates("ciyuan")[:2], ["词元", "词元经济"])
+        self.assertEqual(self.engine.candidates("ciyu")[0], "词元")
+        self.assertNotEqual(self.engine.candidates("c")[0], "词元")
+        self.assertEqual(self.engine.candidates("rgznzl")[0], "人工智能治理")
+        self.assertIn("人工智能治理", self.engine.candidates("rengong")[:3])
+        self.assertNotIn("h", [code for code, in self.engine.db.execute(
+            "SELECT code FROM custom_words WHERE word=?", ("夯",))])
+        self.assertIsNotNone(self.engine.db.execute(
+            "SELECT 1 FROM custom_words WHERE word=?", ("蓝图",)).fetchone())
+        self.assertIsNotNone(self.engine.db.execute(
+            "SELECT 1 FROM custom_words WHERE word=?", ("墨水",)).fetchone())
+        self.assertEqual(self.page._word_list_dir, str(path.parent))
+        again = self.engine.import_custom_text("自造词 zaozi zz\n蓝图\n墨水\n")
+        self.assertEqual(again["added"], 0)
+        self.assertEqual(again["existed"], 3)
+        capped = self.engine.import_custom_text("人\n蓝图\n", limit=1)
+        self.assertTrue(capped["capped"])
+        self.assertEqual(capped["added"] + capped["existed"], 1)
+        message = describe_word_import(path.name, result)
+        self.assertIn("加入 7 个词", message)
+        self.assertIn("1 条没加上", message)
+        gbk = self.database.parent / "gbk.txt"
+        gbk.write_bytes("墨水\n".encode("gbk"))
+        self.assertIn("墨水", read_word_list(gbk))
+        utf8 = self.database.parent / "utf8.txt"
+        utf8.write_text("蓝图\n", encoding="utf-8")
+        self.assertIn("蓝图", read_word_list(utf8))
+        with self.assertRaises(ValueError):
+            read_word_list(self.database.parent / "词表.md")
+
+    def test_word_list_drop_zone(self):
+        entries = list(word_list_entries("hello world\niPhone\tok\n"))
+        self.assertEqual(entries, [(1, "hello", None), (1, "world", None), (2, "iPhone", ["ok"])])
+        self.assertEqual(first_txt_path([r"D:\a.md", r"D:\词.txt"]), r"D:\词.txt")
+        widget = WordListDrop()
+        widget.setFixedSize(280, 90)
+        clicks = []
+        dropped = []
+        widget.browse_requested.connect(lambda: clicks.append(True))
+        widget.files_dropped.connect(dropped.append)
+        widget.show()
+        self.app.processEvents()
+        QTest.mouseClick(widget, Qt.LeftButton)
+        self.assertEqual(clicks, [True])
+        path = self.database.parent / "drop.txt"
+        path.write_text("人\n", encoding="utf-8")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
+        pos = QPoint(widget.width() // 2, widget.height() // 2)
+        enter = QDragEnterEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(widget, enter)
+        self.assertTrue(enter.isAccepted())
+        drop = QDropEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(widget, drop)
+        self.assertEqual([Path(item) for item in dropped[0]], [path])
+        widget.set_file(path)
+        widget.set_result("已加入 40 个词", "ok", "已从「drop.txt」加入 40 个词。")
+        self.app.processEvents()
+        self.assertEqual(widget.path.text(), "drop.txt")
+        self.assertEqual(widget.status.text(), "已加入 40 个词")
+        self.assertIn(tk("ok"), widget.status.styleSheet())
+        self.assertNotIn("请输入一个词", widget.status.text())
+        self.assertLess(widget.sizeHint().height(), 160)
+        widget.close()
+
+    def test_dialog_drop_imports_instead_of_filling_the_word_box(self):
+        dialog = QDialog()
+        field = QLineEdit(dialog)
+        field.setAcceptDrops(False)
+        field.setText("不要被盖掉")
+        dialog.setAcceptDrops(True)
+        dialog.resize(320, 180)
+        got = []
+        watcher = TxtFileDrop(dialog)
+        watcher.files_dropped.connect(got.append)
+        dialog.installEventFilter(watcher)
+        dialog.show()
+        self.app.processEvents()
+        path = self.database.parent / "drop-dialog.txt"
+        path.write_text("词元\n", encoding="utf-8")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
+        pos = QPoint(30, 30)
+        enter = QDragEnterEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(dialog, enter)
+        self.assertTrue(enter.isAccepted())
+        drop = QDropEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(dialog, drop)
+        self.assertEqual([Path(item) for item in got[0]], [path])
+        self.assertEqual(field.text(), "不要被盖掉")
+        dialog.close()
+
+    def test_add_button_leaves_the_dialog_open(self):
+        def add_one():
+            dialog = next(widget for widget in QApplication.topLevelWidgets()
+                          if widget.windowTitle() == "词库")
+            term = next(widget for widget in dialog.findChildren(QLineEdit)
+                        if widget.placeholderText() == "粘贴或输入新词")
+            codes = next(widget for widget in dialog.findChildren(QLineEdit)
+                         if widget.placeholderText().startswith("自动生成"))
+            add = next(widget for widget in dialog.findChildren(QPushButton)
+                       if widget.text() == "加入词库")
+            feedback = dialog.findChild(QLabel, "QuickWordFeedback")
+            term.setText("自造词")
+            codes.setText("zaozi")
+            add.click()
+            self.app.processEvents()
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(feedback.text(), "已加入「自造词」。")
+            self.assertEqual(term.text(), "")
+            self.assertIsNotNone(self.engine.db.execute(
+                "SELECT 1 FROM custom_words WHERE code=? AND word=?", ("zaozi", "自造词")).fetchone())
+            add.click()
+            self.app.processEvents()
+            self.assertTrue(dialog.isVisible())
+            dialog.reject()
+
+        QTimer.singleShot(0, add_one)
+        self.page.add_word_dialog()

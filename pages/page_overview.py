@@ -996,6 +996,9 @@ class PageOverview(QWidget):
 
     def _apply_theme(self, *_args):
         """主题切换（深色/浅色）时，重新刷新本页这几张"内联样式"卡片的配色。"""
+        self._theme_pending = not self.isVisible()
+        if self._theme_pending:
+            return
         for frame in self._theme_frames:
             restyle_card_frame(frame)
         for title_lbl in self._theme_titles:
@@ -1091,6 +1094,8 @@ class PageOverview(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if getattr(self, "_theme_pending", False):
+            self._apply_theme()
         # 仅刷新清单；不在 show 时杀进程/重注册（启动会极慢）
         about = getattr(self, "about_section", None)
         if about is not None and hasattr(about, "_refresh_hotkey_card"):
@@ -1181,6 +1186,8 @@ class PageOverview(QWidget):
 
     def _tick(self):
         """每 1s 刷新资源数据：GPU(优先 nvidia-smi) + CPU/内存/磁盘(psutil)"""
+        if not self.isVisible():
+            return
         # ========= GPU（来自 nvidia-smi）=========
         info = self._query_nvidia()
         if info:

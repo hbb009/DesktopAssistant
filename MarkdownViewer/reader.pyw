@@ -34,12 +34,12 @@ _OPEN_TYPES = [
     ('PDF', '*.pdf'),
     ('所有文件', '*.*'),
 ]
-BG = '#111111'
-FG = '#e6e6e6'
-TITLE_BG = '#000000'
+BG = '#211e1b'
+FG = '#f5f4f1'
+TITLE_BG = '#393634'
 TITLE_FG = '#ffffff'
-TITLE = '桌面助手 v9.20·阅读器'
-TITLE_H = 32
+TITLE = '桌面助手 v9.21·阅读器'
+TITLE_H = 36
 MIN_W, MIN_H = 640, 400
 # 与主程序滚动条同色。形状是两端半圆的胶囊，不是方条。
 PILL = '#f0a542'
@@ -59,7 +59,7 @@ SPEAK_FADE_OUT_MS = 200
 SPEAK_FADE_IN_MS = 250
 SPEAK_ANIM_TICK_MS = 16
 
-SPEAK_STATUS_W = 200  # 100% 系统缩放下的固定宽度，跟正文缩放无关
+SPEAK_STATUS_W = 146  # 模型栏首选宽度
 SPEAK_IDLE_REVERT_MS = 2000
 
 # 朗读状态：尽量短，好放进 200px。详细错误仍走原字符串映射，界面只显示短语。
@@ -95,7 +95,7 @@ def brief_speak_note(text):
 PILL_MIN = 48
 PILL_W = 16
 PILL_GAP = 8
-TREE_W = 160
+TREE_W = 204
 # Obsidian 的整页缩放：每一档是上一档的 1.2 倍，停在 50% 和 300%。
 ZOOM_STEPS = (50, 58, 69, 83, 100, 120, 144, 173, 207, 249, 300)
 # 自动滚屏按正文字号的一行计。滑块左端最慢，右端最快。
@@ -106,17 +106,17 @@ AUTO_TICK_MS = 50
 # 工具栏色值对齐主程序暗/亮主题和 kind=mini 按钮
 _TOOL = {
     'dark': {
-        'bar': '#141b33',
-        'line': '#25345c',
-        'btn': '#22283f',
-        'btn_hover': '#2c3247',
-        'btn_press': '#353b50',
-        'btn_border': '#767b89',
-        'fg': '#cfe0ff',
-        'fg_dis': '#6f7fa8',
-        'border_dis': '#2a3965',
-        'btn_dis': '#1a2138',
-        'track': '#4c5d86',
+        'bar': '#302d2a',
+        'line': '#49443e',
+        'btn': '#403d39',
+        'btn_hover': '#514c46',
+        'btn_press': '#59534c',
+        'btn_border': '#5b5550',
+        'fg': '#f8f5ef',
+        'fg_dis': '#aaa69f',
+        'border_dis': '#4c4743',
+        'btn_dis': '#35322f',
+        'track': '#625b53',
     },
     'light': {
         'bar': '#ffffff',
@@ -134,21 +134,24 @@ _TOOL = {
 }
 
 
-def _foot_palette():
-    """底部状态栏一直是正文底色，缩放按钮用这一套，不跟工具栏亮色走。"""
-    return {
-        'bar': BG,
-        'line': '#2a2a2a',
-        'btn': '#1c1c1c',
-        'btn_hover': '#2a2a2a',
-        'btn_press': '#333333',
-        'btn_border': '#666666',
-        'fg': '#c8c8c8',
-        'fg_dis': '#666666',
-        'border_dis': '#2a2a2a',
-        'btn_dis': '#161616',
-        'track': '#555555',
-    }
+# 最下一行记事本式状态栏。颜色跟工具栏主题走。
+STATUS_H = 26
+_STATUS = {
+    'dark': {
+        'bar': '#302d2a',
+        'line': '#49443e',
+        'sep': '#524c47',
+        'fg': '#f8f5ef',
+        'fg_dim': '#c3bdb6',
+    },
+    'light': {
+        'bar': '#ffffff',
+        'line': '#e2e8f0',
+        'sep': '#d0d7e2',
+        'fg': '#334155',
+        'fg_dim': '#64748b',
+    },
+}
 
 
 _NAV = {
@@ -280,9 +283,9 @@ class _ToolSep(tk.Canvas):
 
 
 class _IconButton(tk.Canvas):
-    """工具栏图标按钮。28×28，18px 矢量图标，圆角悬停；播放键用强调色。"""
+    """工具栏图标按钮。默认 28×28，18px 矢量图标，圆角悬停；播放键用强调色。"""
 
-    def __init__(self, master, command, icon='', accent=False):
+    def __init__(self, master, command, icon='', accent=False, size=28, glyph_size=18):
         self._icon = icon
         self._command = command
         self._accent = bool(accent)
@@ -290,8 +293,10 @@ class _IconButton(tk.Canvas):
         self._hot = False
         self._down = False
         self._latched = False
+        self._size = int(size)
+        self._glyph_size = int(glyph_size)
         super().__init__(
-            master, width=28, height=28, highlightthickness=0, bd=0, cursor='hand2',
+            master, width=self._size, height=self._size, highlightthickness=0, bd=0, cursor='hand2',
         )
         self._pal = _TOOL['dark']
         self.bind('<ButtonPress-1>', self._press)
@@ -357,8 +362,9 @@ class _IconButton(tk.Canvas):
             else:
                 fill, fg = None, pal['fg']
             if fill:
-                _fill_round(self, 1, 1, w - 2, h - 2, 7, fill)
-        _draw_icon(self, self._icon, w / 2.0, h / 2.0, fg, 18)
+                radius = 5 if self._size <= 22 else 7
+                _fill_round(self, 1, 1, w - 2, h - 2, radius, fill)
+        _draw_icon(self, self._icon, w / 2.0, h / 2.0, fg, self._glyph_size)
 
     def _press(self, e):
         if not self._enabled:
@@ -396,11 +402,11 @@ class _WordButton(tk.Canvas):
         self._hot = False
         self._down = False
         self._latched = False
-        self._font = tkfont.Font(family='Microsoft YaHei UI', size=12, weight='bold')
+        self._font = tkfont.Font(family='Microsoft YaHei UI', size=11)
         # 右侧圆角会画出画布 1 像素，宽度多留出这一圈。
-        width = self._font.measure(text) + 24
+        width = self._font.measure(text) + (60 if text == "自动滚屏" else 24)
         super().__init__(
-            master, width=width, height=28, highlightthickness=0, bd=0, cursor='hand2',
+            master, width=width, height=32, highlightthickness=0, bd=0, cursor='hand2',
         )
         self._pal = _TOOL['dark']
         self.bind('<ButtonPress-1>', self._press)
@@ -423,6 +429,15 @@ class _WordButton(tk.Canvas):
         self.configure(bg=pal['bar'])
         w = int(float(self.cget('width')))
         h = int(float(self.cget('height')))
+        if self._text == "自动滚屏":
+            fill = pal['btn_press'] if self._down else pal['btn_hover'] if self._hot else pal['btn']
+            _fill_round(self, 1, 1, w-2, h-2, 8, fill)
+            self.create_text(9, h//2, anchor="w", text=self._text, fill=pal["fg"], font=self._font)
+            track = PILL if self._latched else pal["track"]
+            _fill_round(self, w-42, 5, w-9, 23, 9, track)
+            cx = w-18 if self._latched else w-33
+            self.create_oval(cx-7, 7, cx+7, 21, fill="#fafafa", outline="")
+            return
         if self._latched:
             fill = PILL_PRESS if self._down else PILL
             fg = '#1a1408'
@@ -476,7 +491,7 @@ class _WordButton(tk.Canvas):
 
 
 class _VoiceButton(tk.Canvas):
-    """朗读胶囊：一个汉字加一个播放/暂停图标，高 28px。正在读的那个用强调色。"""
+    """朗读胶囊：一个汉字加一个播放/暂停图标，高 32px。正在读的那个用强调色。"""
 
     def __init__(self, master, label, command):
         self._label = label
@@ -486,10 +501,10 @@ class _VoiceButton(tk.Canvas):
         self._hot = False
         self._down = False
         self._latched = False
-        self._font = tkfont.Font(family='Microsoft YaHei UI', size=12, weight='bold')
-        width = self._font.measure(label) + 18 + 44
+        self._font = tkfont.Font(family='Microsoft YaHei UI', size=11)
+        width = self._font.measure(label) + 48
         super().__init__(
-            master, width=width, height=28, highlightthickness=0, bd=0, cursor='hand2',
+            master, width=width, height=32, highlightthickness=0, bd=0, cursor='hand2',
         )
         self._pal = _TOOL['dark']
         self.bind('<ButtonPress-1>', self._press)
@@ -531,14 +546,15 @@ class _VoiceButton(tk.Canvas):
         else:
             fill = pal['btn']
             fg = pal['fg']
-        _fill_round(self, 1, 1, w - 2, h - 2, h / 2.0 - 1, fill)
+        _fill_round(self, 1, 1, w-2, h-2, 15, fill if self._latched else pal['btn_border'])
+        _fill_round(self, 2, 2, w-3, h-3, 14, fill)
         text_w = self._font.measure(self._label)
-        icon_s = 16
+        icon_s = 14
         gap = 6
         total = text_w + gap + icon_s
         x0 = (w - total) / 2.0
         self.create_text(x0 + text_w / 2.0, h / 2.0, text=self._label, fill=fg, font=self._font)
-        _draw_icon(self, self._icon, x0 + text_w + gap + icon_s / 2.0, h / 2.0 + 0.5, fg, 18)
+        _draw_icon(self, self._icon, x0 + text_w + gap + icon_s / 2.0, h / 2.0, fg, 16)
 
     def _press(self, e):
         if not self._enabled:
@@ -1259,7 +1275,10 @@ HTCAPTION = 2
 HTMAXBUTTON = 9
 HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT = 10, 11, 12, 13, 14
 HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT = 15, 16, 17
-CAP_W = 46
+_project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _project_dir not in sys.path:
+    sys.path.insert(0, _project_dir)
+from styles.tk_caption import CAP_W, caption_buttons
 _SNAP = {}
 
 class _POINT(ctypes.Structure):
@@ -1337,12 +1356,9 @@ def snap_hit(rel_x, rel_y, w, h, border, title_h, caption_on, zoomed, fullscreen
             return code
     b = max(int(border), 1)
     if caption_on and 0 <= rel_y < title_h:
-        btn_right = w - b
-        if btn_right - CAP_W <= rel_x < btn_right:
-            return None
-        if btn_right - CAP_W * 2 <= rel_x < btn_right - CAP_W:
+        if w-b-2*CAP_W <= rel_x < w-b-CAP_W:
             return HTMAXBUTTON
-        if btn_right - CAP_W * 3 <= rel_x < btn_right - CAP_W * 2:
+        if w-b-3*CAP_W <= rel_x < w-b:
             return None
         return HTCAPTION
     return None
@@ -1606,15 +1622,42 @@ def read_office(path):
         doc.close()
 
 
-def read_text(path):
+def detect_newline(data):
+    """按文件里最多的换行符判断，空文件按 Windows (CRLF)。"""
+    data = data or b''
+    crlf = data.count(b'\r\n')
+    rest = data.replace(b'\r\n', b'')
+    lf = rest.count(b'\n')
+    cr = rest.count(b'\r')
+    if crlf == 0 and lf == 0 and cr == 0:
+        return 'Windows (CRLF)'
+    if crlf >= lf and crlf >= cr:
+        return 'Windows (CRLF)'
+    if lf >= cr:
+        return 'Unix (LF)'
+    return 'Macintosh (CR)'
+
+
+def decode_bytes(data):
+    """沿用原检测：UTF-8 BOM、UTF-8，否则按 GBK。"""
+    data = data or b''
+    if data.startswith(b'\xef\xbb\xbf'):
+        return data[3:].decode('utf-8'), 'UTF-8 BOM'
+    try:
+        return data.decode('utf-8'), 'UTF-8'
+    except UnicodeDecodeError:
+        return data.decode('gbk', errors='replace'), 'GBK'
+
+
+def read_text_meta(path):
     with open(path, 'rb') as f:
         data = f.read()
-    if data.startswith(b'\xef\xbb\xbf'):
-        return data[3:].decode('utf-8')
-    try:
-        return data.decode('utf-8')
-    except UnicodeDecodeError:
-        return data.decode('gbk', errors='replace')
+    text, encoding = decode_bytes(data)
+    return text, encoding, detect_newline(data)
+
+
+def read_text(path):
+    return read_text_meta(path)[0]
 
 
 def fill_plain(view, src):
@@ -1676,8 +1719,6 @@ class Reader:
         self._cosy_q = queue.Queue()
         self._cosy_poll = None
         self._auto_last = 0.0
-        self._status_base = ''
-        self._hint_text = ''
         self._save_job = None
         self._icon_img = None
         self._images = []
@@ -1699,42 +1740,24 @@ class Reader:
         self._tree_pending_at = 0.0
         self._tree_drop_job = None
         self._tree_paths = []
-        self._tree_busy = False
         root.title(TITLE)
         root.configure(bg=BG)
         root.withdraw()
         self._install_snap_frame()
         self._apply_icon()
+        self._file_encoding = ''
+        self._file_newline = ''
+        self._status_chars = 0
+        self._status_job = None
         self._build_title()
-        foot = _foot_palette()
-        self.bar_row = tk.Frame(root, bg=BG, height=32)
-        self.bar_row.pack(fill='x', side='bottom')
-        self.bar_row.pack_propagate(False)
-        self.zoom_box = tk.Frame(self.bar_row, bg=BG)
-        self.btn_zoom_out = _IconButton(self.zoom_box, self._zoom_out, icon='zoom_out')
-        self.btn_zoom_in = _IconButton(self.zoom_box, self._zoom_in, icon='zoom_in')
-        self.zoom_lbl = tk.Label(
-            self.zoom_box, text='100%', bg=BG, fg=foot['fg'],
-            font=('Microsoft YaHei UI', 11), width=5, cursor='hand2',
-        )
-        self.zoom_lbl.bind('<Button-1>', self._choose_zoom)
-        self.btn_zoom_out.pack(side='left', padx=(0, 2))
-        self.zoom_lbl.pack(side='left', padx=(0, 2))
-        self.btn_zoom_in.pack(side='left')
-        self.zoom_box.pack(side='right', padx=(4, 10), pady=2)
-        self.bar = tk.Label(
-            self.bar_row, bg=BG, fg='#888888', font=('Microsoft YaHei UI', 9), anchor='w',
-        )
-        self.bar.pack(side='left', fill='both', expand=True, padx=(10, 8))
-        self.btn_zoom_out.set_palette(foot)
-        self.btn_zoom_in.set_palette(foot)
+        self._build_status_bar()
         self._build_tools()
         body = tk.Frame(root, bg=BG)
         body.pack(fill='both', expand=True)
         self.body = body
         self.view = tk.Text(
             body, bg=BG, fg=FG, insertbackground=FG, relief='flat', bd=0,
-            highlightthickness=0, padx=28, pady=16, wrap='word', cursor='arrow',
+            highlightthickness=0, padx=32, pady=20, wrap='word', cursor='arrow',
             font=('Microsoft YaHei UI', 14), undo=False,
         )
         self.view.configure(selectbackground='#264f78', selectforeground='#ffffff')
@@ -1796,11 +1819,23 @@ class Reader:
         root.bind('<F11>', self.fs)
         root.bind('<Configure>', self._on_root_configure)
         root.protocol('WM_DELETE_WINDOW', self.close)
-        for w in (root, self.view, self.title_bar, self.bar, self.bar_row, self.zoom_box, body):
+        for w in (
+            root, self.view, self.title_bar, body,
+            getattr(self, 'status_bar', None), getattr(self, 'status_inner', None),
+            getattr(self, 'status_mid', None), getattr(self, 'status_cluster', None),
+            getattr(self, 'status_name', None), getattr(self, 'zoom_box', None),
+        ):
+            if w is None:
+                continue
             w.bind('<ButtonPress-1>', self._press, add='+')
             w.bind('<B1-Motion>', self._motion, add='+')
             w.bind('<ButtonRelease-1>', self._release, add='+')
             w.bind('<Motion>', self._hover, add='+')
+        self.view.bind('<KeyPress>', self._on_status_cursor, add='+')
+        self.view.bind('<KeyRelease>', self._on_status_cursor, add='+')
+        self.view.bind('<ButtonRelease-1>', self._on_status_cursor, add='+')
+        self.view.bind('<Button-1>', self._on_status_cursor, add='+')
+        self.view.bind('<<Selection>>', self._on_status_cursor, add='+')
         self._place_window()
         self._taskbar()
         self.load_path(path)
@@ -1838,7 +1873,7 @@ class Reader:
         lbl = getattr(self, '_icon_lbl', None)
         if lbl is None:
             lbl = tk.Label(self.title_bar, image=self._icon_img, bg=TITLE_BG, bd=0)
-            lbl.place(x=max(10, self._snap_border + 2), rely=0.5, anchor='w')
+            lbl.place(x=self._snap_border + 5, rely=0.5, anchor='w')
             lbl.bind('<ButtonPress-1>', self._press)
             lbl.bind('<B1-Motion>', self._motion)
             lbl.bind('<Double-Button-1>', self._title_double)
@@ -1861,19 +1896,7 @@ class Reader:
         lbl.bind('<Double-Button-1>', self._title_double)
         bar.bind('<Double-Button-1>', self._title_double)
         bar.bind('<Configure>', self._on_title_resize)
-        specs = (
-            ('\uE921', self.minimize, '#2a2a2a'),
-            ('\uE922', self.toggle_max, '#2a2a2a'),
-            ('\uE8BB', self.close, '#c42b1c'),
-        )
-        self._cap_btns = []
-        for i, (glyph, cmd, hover) in enumerate(specs):
-            b = tk.Label(bar, text=glyph, bg=TITLE_BG, fg=TITLE_FG, font=('Segoe MDL2 Assets', 10))
-            b.place(relx=1, x=-(self._snap_border + CAP_W * (len(specs) - i)), y=0, width=CAP_W, height=TITLE_H)
-            b.bind('<Button-1>', lambda e, c=cmd: (c(), 'break')[1])
-            b.bind('<Enter>', lambda e, w=b, h=hover: w.configure(bg=h))
-            b.bind('<Leave>', lambda e, w=b: w.configure(bg=TITLE_BG))
-            self._cap_btns.append(b)
+        self._cap_btns = caption_buttons(self, TITLE_BG, TITLE_H)
         self._max_btn = self._cap_btns[1]
 
     def _set_title(self, name):
@@ -1923,13 +1946,7 @@ class Reader:
         self.tool_left, self.tool_mid, self.tool_right = left, mid, right
 
         self.btn_tree = _IconButton(left, self._toggle_tree, icon='tree')
-        self.btn_prev = _IconButton(left, lambda: self.step(-1), icon='prev')
-        self.btn_next = _IconButton(left, lambda: self.step(1), icon='next')
-        self._sep_nav = _ToolSep(left)
         self.btn_tree.pack(side='left', padx=(0, 2))
-        self._sep_nav.pack(side='left')
-        self.btn_prev.pack(side='left', padx=(0, 2))
-        self.btn_next.pack(side='left')
 
         self.auto_box = mid
         self.btn_auto = _WordButton(mid, '自动滚屏', self._toggle_auto)
@@ -1949,33 +1966,13 @@ class Reader:
         self.btn_voice_m.pack(side='left', padx=(0, 6))
         self.btn_voice_f.pack(side='left')
         self.voice_box.pack(side='left')
-        self._speak_status_font = tkfont.Font(family='Microsoft YaHei UI', size=11)
-        self.speak_status_box = tk.Frame(
-            inner, bg=pal['bar'], width=SPEAK_STATUS_W, height=28,
-            highlightthickness=0, bd=0,
-        )
-        self.speak_status_box.pack_propagate(False)
-        self.speak_status = tk.Label(
-            self.speak_status_box, text='', bg=pal['bar'], fg=pal['fg'],
-            font=self._speak_status_font, anchor='w', justify='left',
-        )
-        self.speak_status.pack(side='left', fill='y', padx=0, pady=0)
-        # 200px 状态块仍贴工具栏右缘，「女」在它左边；文字在块内左对齐，超出直接裁切。
+        self._speak_status_font = tkfont.Font(family='Microsoft YaHei UI', size=10)
+        self.speak_status_box = tk.Canvas(inner, bg=pal['bar'], width=SPEAK_STATUS_W,
+                                          height=32, highlightthickness=0, bd=0)
 
         left.pack(side='left', padx=(10, 0), pady=8)
         right.pack(side='right', padx=(0, 10), pady=8)
 
-        self._wire_hint(self.btn_tree, '目录树')
-        self._wire_hint(self.btn_prev, '上一篇')
-        self._wire_hint(self.btn_next, '下一篇')
-        self._wire_hint(self.btn_auto, '自动滚屏')
-        self._wire_hint(self.btn_voice_m, '男声朗读，点击播放或暂停，Esc 停止')
-        self._wire_hint(self.btn_voice_f, '女声朗读，点击播放或暂停，Esc 停止')
-        self._wire_hint(self.speed, '速度，左边 20 秒一行，右边 2 秒一行')
-        self._wire_hint(self.speed_lbl, '速度，左边 20 秒一行，右边 2 秒一行')
-        self._wire_hint(self.btn_zoom_out, '缩小')
-        self._wire_hint(self.btn_zoom_in, '放大')
-        self._wire_hint(self.zoom_lbl, '选择比例')
         for w in (bar, inner, line, left, mid, right, self.voice_box):
             w.bind('<ButtonPress-1>', self._press, add='+')
             w.bind('<B1-Motion>', self._motion, add='+')
@@ -2010,7 +2007,7 @@ class Reader:
         return text[:lo] + ell
 
     def _layout_tools(self, e=None):
-        """窄窗口时先收起速度滑块；200px 状态块固定贴右缘，「女」在它左边。"""
+        """语音区域靠右，窄窗口收起速度控件并缩短模型栏。"""
         if getattr(self, '_tools_layouting', False):
             return
         inner = getattr(self, 'tool_inner', None)
@@ -2037,7 +2034,8 @@ class Reader:
             voice_w = self.tool_right.winfo_reqwidth()
             pad = 24
             left_pad, right_pad = 10, 10
-            status_w = SPEAK_STATUS_W
+            status_w = min(SPEAK_STATUS_W, max(80, w - left_w - auto_w - voice_w - 48))
+            self._model_width = status_w
             gap_status = 8
             self._sync_speak_status()
 
@@ -2059,20 +2057,19 @@ class Reader:
                 mid_w += speed_w
             if show_speed and show_speed_lbl:
                 mid_w += lbl_w
-            # 200px 块固定贴右缘，不随文字伸缩；声音胶囊在它左边。
             voice_x = w - right_pad - status_w - gap_status - voice_w
             if voice_x < left_pad + left_w:
                 voice_x = left_pad + left_w
             self.tool_right.place(x=int(voice_x), rely=0.5, anchor='w')
             box = getattr(self, 'speak_status_box', None)
             if box is not None:
-                box.place(x=int(w - right_pad), rely=0.5, anchor='e', width=int(status_w), height=28)
+                box.place(x=int(w - right_pad), rely=0.5, anchor='e', width=int(status_w), height=32)
             gap_x = left_pad + left_w
             gap_r = voice_x
             if mid_w <= (gap_r - gap_x):
                 self.tool_mid.place(x=int(gap_x + (gap_r - gap_x - mid_w) / 2), rely=0.5, anchor='w')
             else:
-                # 中间放不下就收起，避免叠到声音胶囊或 200px 状态块上。
+                # 中间放不下就收起，避免叠到声音胶囊或 模型栏上。
                 if self.tool_mid.winfo_manager() == 'place':
                     self.tool_mid.place_forget()
                 elif self.tool_mid.winfo_manager() == 'pack':
@@ -2086,18 +2083,6 @@ class Reader:
             self._paint_voice_btns()
         finally:
             self._tools_layouting = False
-
-    def _wire_hint(self, widget, text):
-        widget.bind('<Enter>', lambda e, t=text: self._set_hint(t), add='+')
-        widget.bind('<Leave>', lambda e: self._set_hint(''), add='+')
-
-    def _set_status(self, text):
-        self._status_base = text or ''
-        self._paint_bar()
-
-    def _set_hint(self, text):
-        self._hint_text = text or ''
-        self._paint_bar()
 
     def _tts_model_label(self):
         try:
@@ -2145,7 +2130,7 @@ class Reader:
         self._sync_speak_status()
 
     def _sync_speak_status(self):
-        lbl = getattr(self, 'speak_status', None)
+        lbl = getattr(self, 'speak_status_box', None)
         if lbl is None:
             return
         shown = brief_speak_note(getattr(self, '_speak_note', '') or '')
@@ -2153,25 +2138,252 @@ class Reader:
         if idle:
             shown = self._tts_model_label()
         pal = _TOOL.get(getattr(self, '_theme_name', None)) or _TOOL['dark']
-        fg = pal.get('fg_dis') if idle else pal.get('fg')
-        bg = pal.get('bar')
-        try:
-            lbl.config(text=shown, fg=fg, bg=bg)
-        except tk.TclError:
-            pass
+        w = getattr(self, '_model_width', SPEAK_STATUS_W)
+        lbl.delete('all')
+        _fill_round(lbl, 1, 1, w-2, 30, 9, pal['btn_border'])
+        _fill_round(lbl, 2, 2, w-3, 29, 8, pal['btn'])
+        color = pal['fg'] if idle else PILL
+        for i, amp in enumerate((3, 6, 9, 5, 3)):
+            x = 11 + i*3
+            lbl.create_line(x, 16-amp, x, 16+amp, fill=color, width=1.5, capstyle=tk.ROUND)
+        lbl.create_text(31, 16, text=self._ellipsize(shown, w-43), anchor='w',
+                        font=self._speak_status_font, fill=pal['fg'])
         if self._transient_speak_note():
             self._arm_idle_revert()
         else:
             self._cancel_idle_revert()
 
-    def _paint_bar(self):
-        parts = [self._status_base, getattr(self, '_hint_text', '')]
+    def _status_palette(self):
+        name = getattr(self, '_theme_name', None) or read_ui_theme()
+        pal = dict(_TOOL.get(name) or _TOOL['dark'])
+        pal.update(_STATUS.get(name) or _STATUS['dark'])
+        return pal
+
+    def _build_status_bar(self):
+        """窗口最下一行。左边文件名，中间文档信息，右边固定「- 100% +」。"""
+        pal = self._status_palette()
+        bar = tk.Frame(self.root, bg=pal['bar'], height=STATUS_H)
+        bar.pack(fill='x', side='bottom')
+        bar.pack_propagate(False)
+        self.status_bar = bar
+        line = tk.Frame(bar, bg=pal['line'], height=1)
+        line.pack(side='top', fill='x')
+        self.status_line = line
+        inner = tk.Frame(bar, bg=pal['bar'])
+        inner.pack(side='top', fill='both', expand=True)
+        self.status_inner = inner
+        font = tkfont.Font(family='Microsoft YaHei UI', size=9)
+        self._status_font = font
+
+        zoom_wrap = tk.Frame(inner, bg=pal['bar'])
+        zoom_wrap.pack(side='right', padx=(0, 6))
+        self.status_zoom_wrap = zoom_wrap
+        zoom_sep = tk.Frame(zoom_wrap, bg=pal['sep'], width=1, highlightthickness=0, bd=0)
+        zoom_sep.pack(side='left', fill='y', padx=(0, 6), pady=6)
+        zoom_sep.pack_propagate(False)
+        self.status_zoom_sep = zoom_sep
+        self.zoom_box = tk.Frame(zoom_wrap, bg=pal['bar'])
+        self.btn_zoom_out = _IconButton(
+            self.zoom_box, self._zoom_out, icon='zoom_out', size=20, glyph_size=14,
+        )
+        self.btn_zoom_in = _IconButton(
+            self.zoom_box, self._zoom_in, icon='zoom_in', size=20, glyph_size=14,
+        )
+        self.zoom_lbl = tk.Label(
+            self.zoom_box, text='100%', bg=pal['bar'], fg=pal['fg'],
+            font=font, width=5, cursor='hand2',
+        )
+        self.zoom_lbl.bind('<Button-1>', self._choose_zoom)
+        self.btn_zoom_out.pack(side='left')
+        self.zoom_lbl.pack(side='left', padx=(0, 0))
+        self.btn_zoom_in.pack(side='left')
+        self.zoom_box.pack(side='left', pady=2)
+
+        mid = tk.Frame(inner, bg=pal['bar'])
+        mid.pack(side='left', fill='both', expand=True)
+        self.status_mid = mid
+        self.status_name = tk.Label(
+            mid, text='', bg=pal['bar'], fg=pal['fg_dim'],
+            font=font, anchor='w',
+        )
+        cluster = tk.Frame(mid, bg=pal['bar'])
+        self.status_cluster = cluster
+        self._status_parts = {}
+        keys = ('cursor', 'sel', 'chars', 'newline', 'encoding')
+        for key in keys:
+            sep = tk.Frame(cluster, bg=pal['sep'], width=1, highlightthickness=0, bd=0)
+            # 第一项「行/列」前面不再加分隔线。
+            if key != 'cursor':
+                sep.pack(side='left', fill='y', padx=0, pady=4)
+            sep.pack_propagate(False)
+            lbl = tk.Label(
+                cluster, text='', bg=pal['bar'], fg=pal['fg'],
+                font=font, anchor='w', padx=10,
+            )
+            lbl.pack(side='left')
+            self._status_parts[key + '_sep'] = sep
+            self._status_parts[key] = lbl
+        # 未选文字时不占「已选」这一格
+        self._status_parts['sel'].pack_forget()
+        self._status_parts['sel_sep'].pack_forget()
+        mid.bind('<Configure>', lambda e: self._layout_status_center(), add='+')
+        self._refresh_status_bar(recount=False)
+
+    def _apply_status_theme(self):
+        if getattr(self, 'status_bar', None) is None:
+            return
+        pal = self._status_palette()
+        self.status_bar.configure(bg=pal['bar'])
+        self.status_line.configure(bg=pal['line'])
+        self.status_inner.configure(bg=pal['bar'])
+        if getattr(self, 'status_mid', None) is not None:
+            self.status_mid.configure(bg=pal['bar'])
+        if getattr(self, 'status_cluster', None) is not None:
+            self.status_cluster.configure(bg=pal['bar'])
+        if getattr(self, 'status_zoom_wrap', None) is not None:
+            self.status_zoom_wrap.configure(bg=pal['bar'])
+        if getattr(self, 'status_zoom_sep', None) is not None:
+            self.status_zoom_sep.configure(bg=pal['sep'])
+        self.status_name.configure(bg=pal['bar'], fg=pal['fg_dim'])
+        for key in ('cursor', 'sel', 'chars', 'newline', 'encoding'):
+            self._status_parts[key].configure(bg=pal['bar'], fg=pal['fg'])
+            self._status_parts[key + '_sep'].configure(bg=pal['sep'])
+        if getattr(self, 'btn_zoom_out', None) is not None:
+            self.btn_zoom_out.set_palette(pal)
+            self.btn_zoom_in.set_palette(pal)
+            self.zoom_lbl.configure(bg=pal['bar'], fg=pal['fg'])
+            self.zoom_box.configure(bg=pal['bar'])
+
+    def _count_source_chars(self, text):
+        return len(text or '')
+
+    def _set_status_seg(self, key, text):
+        parts = getattr(self, '_status_parts', None)
+        if not parts or key not in parts:
+            return
+        lbl = parts[key]
+        sep = parts[key + '_sep']
+        if text:
+            lbl.config(text=text)
+            if not lbl.winfo_manager():
+                after = parts['cursor']
+                sep.pack(side='left', fill='y', padx=0, pady=6, after=after)
+                lbl.pack(side='left', after=sep)
+        elif lbl.winfo_manager():
+            sep.pack_forget()
+            lbl.pack_forget()
+
+    def _fit_status_name(self, cluster_x=None):
+        lbl = getattr(self, 'status_name', None)
+        font = getattr(self, '_status_font', None)
+        mid = getattr(self, 'status_mid', None)
+        if lbl is None or font is None or mid is None:
+            return
+        name = getattr(self, '_cur_name', '') or ''
+        pad = 10
+        gap = 8
         try:
-            self.bar.config(text='    '.join(p for p in parts if p))
+            mid_w = mid.winfo_width()
+            if cluster_x is None:
+                cluster = getattr(self, 'status_cluster', None)
+                cw = cluster.winfo_reqwidth() if cluster is not None else 0
+                cluster_x = max(4, (mid_w - cw) // 2)
+            avail = int(cluster_x) - pad - gap
+        except tk.TclError:
+            return
+        text = name
+        if avail > 0 and text and font.measure(text) > avail:
+            while len(text) > 1 and font.measure(text + '…') > avail:
+                text = text[:-1]
+            text += '…'
+        if not text or avail <= 0:
+            try:
+                lbl.place_forget()
+            except tk.TclError:
+                pass
+            return
+        if lbl.cget('text') != text:
+            try:
+                lbl.config(text=text)
+            except tk.TclError:
+                return
+        try:
+            lbl.place(x=pad, rely=0.5, anchor='w')
         except tk.TclError:
             pass
-        if not getattr(self, '_tools_layouting', False):
-            self._layout_tools()
+
+    def _layout_status_center(self, e=None):
+        mid = getattr(self, 'status_mid', None)
+        cluster = getattr(self, 'status_cluster', None)
+        if mid is None or cluster is None:
+            return
+        try:
+            mid_w = mid.winfo_width()
+            cw = cluster.winfo_reqwidth()
+        except tk.TclError:
+            return
+        x = max(4, (mid_w - cw) // 2)
+        try:
+            cluster.place(x=int(x), rely=0.5, anchor='w')
+        except tk.TclError:
+            return
+        self._fit_status_name(cluster_x=x)
+
+    def _refresh_status_bar(self, recount=False, source_text=None):
+        if getattr(self, 'status_bar', None) is None:
+            return
+        if source_text is not None:
+            self._status_chars = self._count_source_chars(source_text)
+        elif recount:
+            try:
+                self._status_chars = len(self.view.get('1.0', 'end-1c'))
+            except (tk.TclError, AttributeError):
+                self._status_chars = 0
+        try:
+            idx = self.view.index('insert')
+            line, col = idx.split('.')
+            cursor = '行 %s，列 %d' % (line, int(col) + 1)
+        except (tk.TclError, AttributeError, ValueError):
+            cursor = '行 1，列 1'
+        sel_text = ''
+        try:
+            if self.view.tag_ranges('sel'):
+                n = len(self.view.get('sel.first', 'sel.last'))
+                if n:
+                    sel_text = '已选 %d 个字符' % n
+        except (tk.TclError, AttributeError):
+            sel_text = ''
+        parts = getattr(self, '_status_parts', None)
+        if not parts:
+            return
+        name = getattr(self, '_cur_name', '') or ''
+        try:
+            self.status_name.config(text=name)
+            parts['cursor'].config(text=cursor)
+            self._set_status_seg('sel', sel_text)
+            parts['chars'].config(text='%d 个字符' % int(self._status_chars or 0))
+            parts['newline'].config(text=getattr(self, '_file_newline', '') or '—')
+            parts['encoding'].config(text=getattr(self, '_file_encoding', '') or '—')
+        except tk.TclError:
+            return
+        self._layout_status_center()
+
+    def _on_status_cursor(self, e=None):
+        job = getattr(self, '_status_job', None)
+        if job:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+        try:
+            self._status_job = self.root.after_idle(self._flush_status_cursor)
+        except tk.TclError:
+            self._status_job = None
+        return None
+
+    def _flush_status_cursor(self):
+        self._status_job = None
+        self._refresh_status_bar(recount=False)
 
     def _sync_tool_theme(self, e=None):
         if e is not None and e.widget is not self.root:
@@ -2190,31 +2402,16 @@ class Reader:
         for fr in (self.tool_left, self.tool_mid, self.tool_right, self.auto_box, self.voice_box):
             fr.configure(bg=pal['bar'])
         for btn in (
-            self.btn_tree, self.btn_prev, self.btn_next, self.btn_auto,
+            self.btn_tree, self.btn_auto,
             self.btn_voice_m, self.btn_voice_f,
         ):
             btn.set_palette(pal)
-        self._sep_nav.set_palette(pal)
         self.speed.set_palette(pal)
         self.speed_lbl.configure(bg=pal['bar'], fg=pal['fg'])
         if getattr(self, 'speak_status_box', None) is not None:
             self.speak_status_box.configure(bg=pal['bar'])
-        if getattr(self, 'speak_status', None) is not None:
-            self.speak_status.configure(bg=pal['bar'])
         self._sync_speak_status()
-        foot = _foot_palette()
-        if getattr(self, 'btn_zoom_out', None) is not None:
-            self.btn_zoom_out.set_palette(foot)
-            self.btn_zoom_in.set_palette(foot)
-            self.zoom_lbl.configure(bg=BG, fg=foot['fg'])
-            self.zoom_box.configure(bg=BG)
-            self.bar_row.configure(bg=BG)
-            self.bar.configure(bg=BG)
-
-    def _sync_tool_nav(self):
-        on = len(self.files) >= 2
-        self.btn_prev.set_enabled(on)
-        self.btn_next.set_enabled(on)
+        self._apply_status_theme()
 
     def _on_auto_speed(self, seconds):
         self._auto_seconds = pos_seconds(seconds)
@@ -2297,7 +2494,7 @@ class Reader:
             if restart:
                 self._stop_speak()
             self._speak_note = brief_speak_note(cfg.get('error') or '语音模型还不能用')
-            self._paint_bar()
+            self._sync_speak_status()
             return
         self._stop_auto()
         speaker = getattr(self, '_cosy', None) if restart else None
@@ -2310,7 +2507,7 @@ class Reader:
         self._speak_note = '合成中…' if speaker is not None else '加载模型…'
         self._prepare_speak_ranges(text)
         self._paint_speak_btn()
-        self._paint_bar()
+        self._sync_speak_status()
         self._ensure_cosy().start(text, gen, cfg)
         self._arm_cosy_poll()
 
@@ -2322,7 +2519,7 @@ class Reader:
             self._speak_note_before_pause = getattr(self, '_speak_note', '') or ''
         self._speak_note = '已暂停'
         self._paint_speak_btn()
-        self._paint_bar()
+        self._sync_speak_status()
         speaker = getattr(self, '_cosy', None)
         if speaker is not None:
             speaker.pause()
@@ -2334,7 +2531,7 @@ class Reader:
         prev = getattr(self, '_speak_note_before_pause', '') or ''
         self._speak_note = prev if prev and prev != '已暂停' else '朗读中'
         self._paint_speak_btn()
-        self._paint_bar()
+        self._sync_speak_status()
         speaker = getattr(self, '_cosy', None)
         if speaker is not None:
             speaker.resume()
@@ -2403,21 +2600,21 @@ class Reader:
                 self._show_speak_line(text)
             elif kind == 'status' and self._speak_on:
                 self._speak_note = brief_speak_note(text)
-                self._paint_bar()
+                self._sync_speak_status()
             elif kind == 'done' and self._speak_on:
                 self._speak_on = False
                 self._speak_paused = False
                 self._speak_note = '读完了'
                 self._clear_speak_line(fade=True)
                 self._paint_speak_btn()
-                self._paint_bar()
+                self._sync_speak_status()
             elif kind == 'error':
                 self._speak_on = False
                 self._speak_paused = False
                 self._speak_note = brief_speak_note(text)
                 self._clear_speak_line(fade=True)
                 self._paint_speak_btn()
-                self._paint_bar()
+                self._sync_speak_status()
         if self._speak_on:
             self._arm_cosy_poll()
 
@@ -2432,7 +2629,7 @@ class Reader:
             fade = was_on
         self._clear_speak_line(fade=bool(fade))
         self._paint_speak_btn()
-        self._paint_bar()
+        self._sync_speak_status()
         for attr in ('_speaker', '_cosy'):
             speaker = getattr(self, attr, None)
             if speaker is not None:
@@ -2883,37 +3080,33 @@ class Reader:
             self._auto_job = None
 
     def _build_tree(self, body):
-        col = tk.Frame(body, bg=BG, width=TREE_W, highlightthickness=0, bd=0)
+        col = tk.Frame(body, bg='#252d37', width=TREE_W, highlightthickness=0, bd=0)
         col.pack_propagate(False)
         self.tree_col = col
         sep = tk.Frame(col, bg='#3a3a3a', width=1)
         sep.pack(side='right', fill='y')
-        inner = tk.Frame(col, bg=BG)
+        inner = tk.Frame(col, bg='#252d37')
         inner.pack(side='left', fill='both', expand=True)
-        self._tree_dir_font = tkfont.Font(family='Microsoft YaHei UI', size=8)
+        self._tree_dir_font = tkfont.Font(family='Microsoft YaHei UI', size=10)
         self._tree_file_font = tkfont.Font(family='Microsoft YaHei UI', size=11)
         self._tree_dir_label = ''
         line = max(12, int(self._tree_dir_font.metrics('linespace')))
         self.tree_head = tk.Canvas(
-            inner, bg=BG, height=line + 14, highlightthickness=0, bd=0,
+            inner, bg='#252d37', height=line + 14, highlightthickness=0, bd=0,
             takefocus=0,
         )
         self.tree_head.pack(fill='x', padx=6, pady=(8, 6))
         self.tree_head.bind('<Configure>', self._paint_tree_head)
         self._arm_tree_drop()
-        self.tree_list = tk.Text(
-            inner, bg=BG, fg=FG, bd=0, highlightthickness=0, wrap='none',
-            font=self._tree_file_font, cursor='arrow', padx=4, pady=2,
-            insertwidth=0, state='disabled', undo=False, takefocus=0,
-        )
-        self.tree_list.tag_configure(
-            'row', justify='left', spacing1=4, spacing3=4, lmargin1=0,
-        )
-        self.tree_list.tag_configure('on', background='#264f78', foreground='#ffffff')
-        self.tree_list.tag_raise('on')
-        self.tree_list.pack(fill='both', expand=True, padx=(2, 0), pady=(0, 6))
+        self._row_h = max(34, self._tree_file_font.metrics('linespace') + 10)
+        self._tree_top = 0
+        self._tree_selected = self._tree_hover = -1
+        self.tree_list = tk.Canvas(inner, bg='#252d37', bd=0, highlightthickness=0, takefocus=0)
+        self.tree_list.pack(fill='both', expand=True, padx=7, pady=(0, 6))
         self.tree_list.bind('<Button-1>', self._on_tree_click)
-        self.tree_list.configure(xscrollcommand=self._keep_tree_left)
+        self.tree_list.bind('<Configure>', self._paint_tree_rows)
+        self.tree_list.bind('<Motion>', self._hover_tree)
+        self.tree_list.bind('<Leave>', lambda e: self._hover_tree(None))
         for w in (col, inner, sep, self.tree_head, self.tree_list):
             w.bind('<MouseWheel>', self._tree_wheel)
 
@@ -2930,9 +3123,43 @@ class Reader:
             self.tree_col.pack_forget()
 
     def _tree_wheel(self, e):
-        step = -3 if e.delta > 0 else 3
-        self.tree_list.yview_scroll(step, 'units')
+        self._tree_top += -3 if e.delta > 0 else 3
+        self._tree_hover = -1
+        self._paint_tree_rows()
         return 'break'
+
+    def _hover_tree(self, e):
+        row = self._tree_top + e.y // self._row_h if e else -1
+        if row >= len(self._tree_paths):
+            row = -1
+        if row != self._tree_hover:
+            self._tree_hover = row
+            self._paint_tree_rows()
+
+    def _paint_tree_rows(self, event=None):
+        c = self.tree_list
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 48 or h < 2:
+            return
+        c.delete('all')
+        count = max(1, h // self._row_h)
+        n = len(self._tree_paths)
+        self._tree_top = max(0, min(self._tree_top, n-count))
+        c.configure(cursor='hand2' if self._tree_hover >= 0 else 'arrow')
+        for i in range(self._tree_top, min(n, self._tree_top + count + 1)):
+            y = (i-self._tree_top) * self._row_h
+            cy = y + self._row_h//2
+            selected = i == self._tree_selected
+            if selected or i == self._tree_hover:
+                _fill_round(c, 1, y+1, w-2, y+self._row_h-2, 7, '#2463c6' if selected else '#35414f')
+            ink = '#ffffff' if selected else '#bdc9d6'
+            c.create_line(10,cy-8, 18,cy-8, 22,cy-4, 22,cy+8, 10,cy+8, 10,cy-8, fill=ink)
+            c.create_line(18,cy-8, 18,cy-4, 22,cy-4, fill=ink)
+            for dy in (0, 3):
+                c.create_line(13,cy+dy, 19,cy+dy, fill=ink)
+            name = os.path.basename(self._tree_paths[i])
+            c.create_text(30, cy, anchor='w', text=self._ellipsize(name, w-39, self._tree_file_font),
+                          font=self._tree_file_font, fill='#ffffff' if selected else '#e8edf3')
 
     def _paint_tree_head(self, _event=None):
         c = self.tree_head
@@ -2944,51 +3171,14 @@ class Reader:
         if width < 8 or height < 8:
             return
         c.delete('all')
-        self._stroke_round(c, 1, 1, width - 2, height - 2, 6, '#3a3a3a')
-        shown = self._fit_tree_text(
-            self._tree_dir_label or '没有打开的目录',
-            self._tree_dir_font,
-            max(8, width - 18),
-        )
-        c.create_text(
-            9, height / 2, text=shown, anchor='w', fill='#8a8a8a',
-            font=self._tree_dir_font,
-        )
-
-    def _stroke_round(self, canvas, x1, y1, x2, y2, radius, color):
-        radius = min(float(radius), (x2 - x1) / 2.0, (y2 - y1) / 2.0)
-        canvas.create_line(x1 + radius, y1, x2 - radius, y1, fill=color)
-        canvas.create_line(x1 + radius, y2, x2 - radius, y2, fill=color)
-        canvas.create_line(x1, y1 + radius, x1, y2 - radius, fill=color)
-        canvas.create_line(x2, y1 + radius, x2, y2 - radius, fill=color)
-        box = (
-            (x1, y1, x1 + radius * 2, y1 + radius * 2, 90),
-            (x2 - radius * 2, y1, x2, y1 + radius * 2, 0),
-            (x2 - radius * 2, y2 - radius * 2, x2, y2, 270),
-            (x1, y2 - radius * 2, x1 + radius * 2, y2, 180),
-        )
-        for left, top, right, bottom, start in box:
-            canvas.create_arc(
-                left, top, right, bottom, start=start, extent=90,
-                style='arc', outline=color,
-            )
-
-    def _fit_tree_name(self, text):
-        return self._fit_tree_text(text, self._tree_file_font, TREE_W - 24)
-
-    def _fit_tree_text(self, text, font, avail):
-        if font.measure(text) <= avail:
-            return text
-        while text and font.measure(text + '…') > avail:
-            text = text[:-1]
-        return (text + '…') if text else '…'
-
-    def _keep_tree_left(self, first, last):
-        try:
-            if float(first) > 0:
-                self.tree_list.xview_moveto(0)
-        except (TypeError, ValueError, tk.TclError):
-            pass
+        _fill_round(c, 1, 1, width-2, height-2, 7, '#485361')
+        _fill_round(c, 2, 2, width-3, height-3, 6, '#303a46')
+        cy = height//2
+        ink = '#bbc7d5'
+        c.create_line(10,cy-6, 16,cy-6, 18,cy-4, 25,cy-4, 25,cy+6, 10,cy+6, 10,cy-6, fill=ink)
+        c.create_line(10,cy-2, 25,cy-2, fill=ink)
+        shown = self._ellipsize(self._tree_dir_label or '没有打开的目录', width-42, self._tree_dir_font)
+        c.create_text(33, cy, text=shown, anchor='w', fill=ink, font=self._tree_dir_font)
 
     def _arm_tree_drop(self):
         """目录名这一条接收拖进来的文件夹。"""
@@ -3069,45 +3259,26 @@ class Reader:
         label = os.path.basename(folder.rstrip('\\/')) if folder else ''
         self._tree_dir_label = label or '没有打开的目录'
         self._paint_tree_head()
-        self._tree_busy = True
-        try:
-            self.tree_list.configure(state='normal')
-            self.tree_list.delete('1.0', 'end')
-            self._tree_paths = []
-            if folder and os.path.isdir(folder):
-                for name in openable_names(folder):
-                    self._tree_paths.append(os.path.join(folder, name))
-                    self.tree_list.insert('end', self._fit_tree_name(name) + '\n', ('row',))
-            self.tree_list.configure(state='disabled')
-            self.tree_list.xview_moveto(0)
-        finally:
-            self._tree_busy = False
+        self._tree_top = 0
+        self._tree_selected = self._tree_hover = -1
+        names = openable_names(folder) if folder and os.path.isdir(folder) else []
+        self._tree_paths = [os.path.join(folder, name) for name in names]
+        self._paint_tree_rows()
 
     def _mark_tree_current(self):
-        current = ''
+        self._tree_selected = -1
         if self.files and 0 <= self.idx < len(self.files):
             current = os.path.normcase(os.path.abspath(self.files[self.idx]))
-        self._tree_busy = True
-        try:
-            self.tree_list.tag_remove('on', '1.0', 'end')
             for i, path in enumerate(self._tree_paths):
                 if os.path.normcase(os.path.abspath(path)) == current:
-                    line = '%d.0' % (i + 1)
-                    self.tree_list.tag_add('on', line, '%d.end' % (i + 1))
-                    self.tree_list.see(line)
-                    self.tree_list.xview_moveto(0)
+                    self._tree_selected = i
+                    count = max(1, self.tree_list.winfo_height() // self._row_h)
+                    self._tree_top = min(i, max(self._tree_top, i-count+1))
                     break
-        finally:
-            self._tree_busy = False
+        self._paint_tree_rows()
 
     def _on_tree_click(self, e):
-        if self._tree_busy:
-            return 'break'
-        try:
-            point = self.tree_list.index('@%d,%d linestart' % (e.x, e.y))
-            i = int(str(point).split('.')[0]) - 1
-        except (tk.TclError, ValueError):
-            return 'break'
+        i = self._tree_top + e.y // self._row_h
         if i < 0 or i >= len(self._tree_paths):
             return 'break'
         path = self._tree_paths[i]
@@ -3275,14 +3446,14 @@ class Reader:
         btn = getattr(self, '_max_btn', None)
         if btn is None:
             return
-        btn.configure(bg='#2a2a2a' if hot else TITLE_BG)
+        btn.configure(bg="#525259" if hot else TITLE_BG)
 
     def _sync_max_glyph(self):
         btn = getattr(self, '_max_btn', None)
         if btn is None:
             return
         zoomed = bool(self._max) and not self._fullscreen
-        btn.configure(text='\uE923' if zoomed else '\uE922')
+        btn.itemconfigure("symbol", text="\ue923" if zoomed else "\ue922")
 
     def _after_sys_move(self):
         hwnd = int(self._snap_hwnd or 0)
@@ -3509,6 +3680,13 @@ class Reader:
         self._stop_auto()
         self._stop_speak(fade=False)
         self._cancel_idle_revert()
+        job = getattr(self, '_status_job', None)
+        self._status_job = None
+        if job:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
         speaker = getattr(self, '_speaker', None)
         self._speaker = None
         if speaker is not None:
@@ -3538,6 +3716,7 @@ class Reader:
 
     def _select_all(self, e=None):
         self.view.tag_add('sel', '1.0', 'end-1c')
+        self._on_status_cursor()
         return 'break'
 
     def ask(self):
@@ -3581,9 +3760,6 @@ class Reader:
             files = [path]
         self.files = files
         self.idx = next((i for i, f in enumerate(files) if os.path.normcase(f) == os.path.normcase(path)), 0)
-        name = os.path.basename(self.files[self.idx])
-        self._set_status('%d/%d  %s' % (self.idx + 1, len(self.files), name))
-        self._sync_tool_nav()
 
     def show(self):
         self._stop_auto()
@@ -3601,19 +3777,24 @@ class Reader:
                 self._tree_hold = None
         self._release_note()
         ext = os.path.splitext(path)[1].lower()
+        src = ''
         try:
             if ext in WORD_EXTS or ext in PDF_EXTS:
                 src = read_office(path)
                 plain = True
+                self._file_encoding = '—'
+                self._file_newline = '—'
             else:
-                src = read_text(path)
+                src, self._file_encoding, self._file_newline = read_text_meta(path)
                 plain = ext in TXT_EXTS
         except Exception as exc:
             self.view.delete('1.0', 'end')
             _insert_text(self.view, '无法打开：%s\n' % exc, ('muted',))
-            self._set_status(path)
-            self._sync_tool_nav()
+            self._file_encoding = '—'
+            self._file_newline = '—'
+            self._status_chars = 0
             self._sync_tree()
+            self._refresh_status_bar(recount=False)
             return
         on_link = {'n': 0, 'open': self.open_url}
         self._pill_hold = True
@@ -3628,10 +3809,13 @@ class Reader:
         finally:
             self._pill_hold = False
         self._on_yscroll(*self.view.yview())
-        name = os.path.basename(path)
-        self._set_status('%d/%d  %s' % (self.idx + 1, len(self.files), name))
-        self._sync_tool_nav()
         self._sync_tree()
+        try:
+            self.view.mark_set('insert', '1.0')
+            self.view.tag_remove('sel', '1.0', 'end')
+        except tk.TclError:
+            pass
+        self._refresh_status_bar(source_text=src)
 
     def _release_note(self):
         """上一篇的表格、图片和字体先丢掉，再装下一篇。"""
@@ -3690,6 +3874,8 @@ class Reader:
         self._sync_zoom_btns()
 
     def _sync_zoom_btns(self):
+        if getattr(self, 'zoom_lbl', None) is None:
+            return
         self.zoom_lbl.config(text='%d%%' % self._zoom)
         self.btn_zoom_out.set_enabled(self._zoom > ZOOM_STEPS[0])
         self.btn_zoom_in.set_enabled(self._zoom < ZOOM_STEPS[-1])
@@ -3756,12 +3942,14 @@ class Reader:
             self.root.attributes('-fullscreen', True)
             self.title_bar.pack_forget()
             self.tool_bar.pack_forget()
-            self.bar_row.pack_forget()
+            if getattr(self, 'status_bar', None) is not None:
+                self.status_bar.pack_forget()
         else:
             self.root.attributes('-fullscreen', False)
             self.title_bar.pack(side='top', fill='x', before=self.body)
             self.tool_bar.pack(side='top', fill='x', before=self.body)
-            self.bar_row.pack(fill='x', side='bottom')
+            if getattr(self, 'status_bar', None) is not None:
+                self.status_bar.pack(fill='x', side='bottom')
             self._taskbar()
             self._apply_icon()
             self._sync_max_glyph()

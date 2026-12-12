@@ -1,6 +1,6 @@
 # utils/yun_host.py
-# 桌面助手里的「文件传输站」：程序在 pages/yun，收件数据在公共保存目录下的 yunData。
-# 8765 上已经有传输站就直接用；没有才在本进程里拉起，关程序时只停自己拉起的那一份。
+# 桌面助手里的「中转站」：程序在 pages/yun，收件数据在公共保存目录下的 yunData。
+# 8765 上已经有中转站就直接用；没有才在本进程里拉起，关程序时只停自己拉起的那一份。
 
 from __future__ import annotations
 
@@ -70,19 +70,19 @@ def _load():
         return _mod
     script = YUN_DIR / "yun.py"
     if not script.is_file():
-        raise YunError("没有找到传输站程序文件。")
+        raise YunError("没有找到中转站程序文件。")
     sys.path.insert(0, str(YUN_DIR))
     try:
         spec = importlib.util.spec_from_file_location("desktop_assistant_yun", script)
         if spec is None or spec.loader is None:
-            raise YunError("传输站程序无法加载。")
+            raise YunError("中转站程序无法加载。")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
     except YunError:
         raise
     except Exception as exc:
         log.exception("加载 Yun 失败")
-        raise YunError(f"加载传输站失败：{exc}") from exc
+        raise YunError(f"加载中转站失败：{exc}") from exc
     finally:
         try:
             sys.path.remove(str(YUN_DIR))
@@ -99,6 +99,12 @@ def _target(override=None):
         if _remote["origin"]:
             return (_remote["host"], int(_remote["port"]), _remote["origin"], _remote["cookie"])
     return ("127.0.0.1", PORT, LOCAL, "")
+
+
+def thumbnail_request(item_id):
+    """固定本次缩略图请求的站点和配对凭据。"""
+    _, _, origin, cookie = _target()
+    return f"{origin}/api/thumbnail/{int(item_id)}", cookie
 
 
 def remote_active() -> bool:
@@ -180,7 +186,7 @@ def _open(method: str, path: str, body=None, headers=None, timeout=20, target=No
         raw = resp.read()
         return resp.status, raw, resp.getheaders()
     except OSError as exc:
-        raise YunError("连接中断，请检查传输站是否在运行。") from exc
+        raise YunError("连接中断，请检查中转站是否在运行。") from exc
     finally:
         conn.close()
 
@@ -212,7 +218,7 @@ def get_json(path: str, timeout=20):
 
 
 def join_remote(text: str, name: str, password: str = "", avatar: str = "") -> dict:
-    """用邀请地址加入对方的传输站。成功后，本模块的请求都发往对方。"""
+    """用邀请地址加入对方的中转站。成功后，本模块的请求都发往对方。"""
     origin, ticket, host, port = parse_invite(text)
     label = (name or "").strip()[:40]
     if not label:
@@ -257,7 +263,7 @@ def _exchange_with_headers(method: str, path: str, body=None, headers=None, time
 
 
 def download_file(item_id: int, target_path) -> None:
-    """把对方传输站上的文件保存到本机路径。"""
+    """把对方中转站上的文件保存到本机路径。"""
     host, port, _origin, cookie = _target()
     hdrs = {}
     if cookie:
@@ -290,7 +296,7 @@ def download_file(item_id: int, target_path) -> None:
                 path.unlink()
             except OSError:
                 pass
-        raise YunError("连接中断，请检查传输站是否在运行。") from exc
+        raise YunError("连接中断，请检查中转站是否在运行。") from exc
     finally:
         conn.close()
 
@@ -320,7 +326,7 @@ def _safe_part(text: str, limit: int) -> str:
 
 
 def fetch_preview(item_id: int, name: str = "", size: int = 0, created: int = 0) -> dict:
-    """加入对方传输站后，从对方取预览。
+    """加入对方中转站后，从对方取预览。
 
     返回 {"kind": "text", "text", "truncated"} / {"kind": "bytes", "data"} / {"kind": "file", "path"}。
     文件存到临时目录，文件名带主机、端口、编号、时间和大小，不会和本机或别的主机撞名。
@@ -357,7 +363,7 @@ def fetch_preview(item_id: int, name: str = "", size: int = 0, created: int = 0)
         if ctype.startswith("image/") and 0 < length <= _PREVIEW_MEMORY_MAX:
             data = resp.read(length)
             if len(data) != length:
-                raise YunError("连接中断，请检查传输站是否在运行。")
+                raise YunError("连接中断，请检查中转站是否在运行。")
             return {"kind": "bytes", "data": data}
         stem = Path(str(name or "file"))
         suffix = re.sub(r"[^0-9A-Za-z.]", "", stem.suffix)[:12]
@@ -378,7 +384,7 @@ def fetch_preview(item_id: int, name: str = "", size: int = 0, created: int = 0)
                 handle.write(chunk)
                 got += len(chunk)
         if length and got != length:
-            raise YunError("连接中断，请检查传输站是否在运行。")
+            raise YunError("连接中断，请检查中转站是否在运行。")
         os.replace(part, dest)
         part = None
         _track_preview(dest)
@@ -386,7 +392,7 @@ def fetch_preview(item_id: int, name: str = "", size: int = 0, created: int = 0)
     except YunError:
         raise
     except (OSError, http.client.HTTPException) as exc:
-        raise YunError("连接中断，请检查传输站是否在运行。") from exc
+        raise YunError("连接中断，请检查中转站是否在运行。") from exc
     finally:
         conn.close()
         if part is not None:
@@ -461,7 +467,7 @@ def update_profile(name=None, avatar=None, timeout=20):
 
 
 def _alive(timeout=0.3) -> bool:
-    """本机 8765 上是否已有传输站（始终查 127.0.0.1，不跟远程会话走）。"""
+    """本机 8765 上是否已有中转站（始终查 127.0.0.1，不跟远程会话走）。"""
     try:
         status, raw, _headers = _open(
             "GET", "/api/me", timeout=timeout,
@@ -494,7 +500,7 @@ def local_profile() -> dict:
 
 
 def set_local_avatar(avatar: str) -> str:
-    """写入本机站点头像。若本程序拉起的传输站在跑，同时更新内存中的资料。"""
+    """写入本机站点头像。若本程序拉起的中转站在跑，同时更新内存中的资料。"""
     seed = (avatar or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{1,16}", seed):
         raise YunError("头像无效。")
@@ -534,11 +540,11 @@ def _watch(station, servers, handle, mod):
             try:
                 srv.shutdown()
             except Exception:
-                log.exception("停止传输站端口失败")
+                log.exception("停止中转站端口失败")
         try:
             handle.close()
         except Exception:
-            log.exception("释放传输站锁失败")
+            log.exception("释放中转站锁失败")
         with _guard:
             if _state.get("thread") is threading.current_thread():
                 _state["owned"] = False
@@ -575,7 +581,7 @@ def _start_locked() -> dict:
         handle.close()
         if _alive():
             return {"ok": True, "owned": False, "message": "已连接"}
-        return {"ok": False, "owned": False, "message": "这个数据目录已有传输站，但本机控制台没有响应。"}
+        return {"ok": False, "owned": False, "message": "这个数据目录已有中转站，但本机控制台没有响应。"}
     ips = []
     try:
         ips = list(mod.lan_addresses())
@@ -605,14 +611,14 @@ def _start_locked() -> dict:
         raise
     except OSError:
         _release_failed(handle, servers, started)
-        log.exception("启动传输站失败")
+        log.exception("启动中转站失败")
         if _alive():
             return {"ok": True, "owned": False, "message": "已连接"}
         return {"ok": False, "owned": False, "message": f"{PORT} 端口打不开。请关掉占用它的程序后再试。"}
     except Exception as exc:
         _release_failed(handle, servers, started)
-        log.exception("启动传输站失败")
-        return {"ok": False, "owned": False, "message": f"传输站没有启动：{exc}"}
+        log.exception("启动中转站失败")
+        return {"ok": False, "owned": False, "message": f"中转站没有启动：{exc}"}
     thread = threading.Thread(
         target=_watch, args=(station, servers, handle, mod), daemon=True, name="yun-station",
     )
@@ -634,7 +640,7 @@ def station_cache() -> dict:
 
 
 def warm_station() -> None:
-    """传输站已就绪后预取 /api/me、邀请地址，并在后台生成二维码。"""
+    """中转站已就绪后预取 /api/me、邀请地址，并在后台生成二维码。"""
     me = None
     invite = {}
     matrix = None
@@ -656,7 +662,7 @@ def warm_station() -> None:
             _warm["qr_matrix"] = matrix
             _warm["qr_url"] = url
     except Exception:
-        log.exception("预热传输站信息失败")
+        log.exception("预热中转站信息失败")
 
 
 def ensure() -> dict:
@@ -689,7 +695,7 @@ def _ensure_locked() -> dict:
 
 
 def shutdown() -> None:
-    """只停本程序拉起的传输站。已经在跑的 Yun 不动。"""
+    """只停本程序拉起的中转站。已经在跑的 Yun 不动。"""
     clear_station_cache()
     thread = None
     with _guard:

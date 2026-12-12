@@ -1,0 +1,1138 @@
+import ctypes
+from pathlib import Path
+from string import punctuation
+from time import monotonic
+from uuid import uuid4
+
+from PyQt5.QtCore import QEvent, QObject, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence
+from PyQt5.QtWidgets import (
+    QApplication, QGroupBox, QDialog, QFileDialog, QFormLayout, QFrame, QLineEdit, QGridLayout, QCheckBox,
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSizePolicy,
+    QSplitter, QToolButton, QVBoxLayout, QWidget,
+)
+
+from styles.style_all import tk
+from utils.app_paths import resource_path, userdata_dir
+from utils.quick_input import InputEngine, is_word_list_text, read_word_list, word_import_notice
+
+
+# Full-width ASCII with the Chinese punctuation used on a Chinese keyboard.
+FULL_WIDTH = {n: chr(n + 0xFEE0) for n in range(33, 127)}
+FULL_WIDTH.update(str.maketrans({" ": "　", ".": "。", chr(92): "、", "[": "【",
+                                "]": "】", "<": "《", ">": "》"}))
+
+
+# Common alternate outputs of the same punctuation keys (including Rime punctuation.yaml).
+SYMBOL_CHOICES = {
+    "^": ("……", "…"), "_": ("——", "—"), "/": ("、", "÷"), "\\": ("、",),
+    "'": ("‘", "’"), '"': ("“", "”"), "<": ("《", "〈", "«"), ">": ("》", "〉", "»"),
+    "[": ("【", "「", "〔", "『", "❲"), "]": ("】", "」", "〕", "』", "❳"),
+    "{": ("『", "〖"), "}": ("』", "〗"), "`": ("·",),
+    "$": ("￥", "¥", "€", "£"), "*": ("×", "·", "※"), "|": ("·", "§"),
+    "%": ("°", "℃"), ".": ("。",), "@": ("☯",), "#": ("⌘",),
+}
+
+
+def button(label, slot):
+    widget = QPushButton(label)
+    widget.setFocusPolicy(Qt.NoFocus)
+    widget.clicked.connect(slot)
+    return widget
+
+
+class WordEntry(QLineEdit):
+    candidates_changed = pyqtSignal(object)
+    list_pasted = pyqtSignal(str)
+
+    def __init__(self, page):
+        super().__init__()
+        self.page = page
+        self.code = ""
+        self.words = []
+        self.offset = 0
+
+    def compose(self, code):
+        self.code = code
+        self.offset = 0
+        self.words = self.page.engine.candidates(code, "混输", True) if code else []
+        QApplication.sendEvent(self, QInputMethodEvent(code, []))
+        self.candidates_changed.emit(self)
+
+    def choose(self, slot):
+        index = self.offset + slot
+        if index < len(self.words):
+            word = self.words[index]
+        elif slot == 0 and not self.words:
+            word = self.code
+        else:
+            return
+        self.compose("")
+        self.insert(word)
+
+    def keyPressEvent(self, event):
+        key, char = event.key(), event.text()
+        if self.page.system_switch.isChecked() and not event.modifiers() & (
+                Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            if len(char) == 1 and "a" <= char <= "z":
+                self.compose(self.code + char)
+                return
+            if self.code:
+                if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+                    self.choose(0)
+                    return
+                if Qt.Key_1 <= key <= Qt.Key_9:
+                    self.choose(key - Qt.Key_1)
+                    return
+                if key in (Qt.Key_Equal, Qt.Key_Plus, Qt.Key_PageDown, Qt.Key_Minus, Qt.Key_PageUp):
+                    step = -9 if key in (Qt.Key_Minus, Qt.Key_PageUp) else 9
+                    self.offset = max(0, min(self.offset + step, max(0, (len(self.words)-1)//9)*9))
+                    self.candidates_changed.emit(self)
+                    return
+                if key in (Qt.Key_Backspace, Qt.Key_Escape):
+                    self.compose(self.code[:-1] if key == Qt.Key_Backspace else "")
+                    return
+        if self.code:
+            self.compose("")
+        super().keyPressEvent(event)
+
+    def paste(self):
+        text = QApplication.clipboard().text() or ""
+        if is_word_list_text(text):
+            self.list_pasted.emit(text)
+            return
+        super().paste()
+
+    def focusOutEvent(self, event):
+        if self.code:
+            self.compose("")
+        super().focusOutEvent(event)
+
+
+def first_txt_path(paths):
+    for path in paths:
+        if str(path).lower().endswith(".txt"):
+            return str(path)
+    return ""
+
+
+def local_file_paths(mime):
+    if mime is None or not mime.hasUrls():
+        return []
+    found = []
+    for url in mime.urls():
+        if not url.isLocalFile():
+            continue
+        path = url.toLocalFile()
+        if path and Path(path).is_file():
+            found.append(path)
+    return found
+
+
+def txt_path_text(text):
+    """新词框里如果落进了一个 txt 路径，按文件加入，不要当成一个超长词。"""
+    raw = str(text or "").strip().strip('"').strip("'")
+    if not raw or any(char.isspace() for char in raw) or not raw.lower().endswith(".txt"):
+        return ""
+    path = Path(raw)
+    return str(path) if path.is_file() else ""
+
+
+def add_box_action(raw, imported_note):
+    """加入词库：文件和多词直接导入。刚导入过文件时，空框保留那次结果。"""
+    picked = txt_path_text(raw)
+    if picked:
+        return "file", picked
+    if is_word_list_text(raw):
+        return "list", raw
+    if not str(raw or "").strip():
+        return ("keep", "") if imported_note else ("empty", "")
+    return "one", str(raw).strip()
+
+
+class TxtFileDrop(QObject):
+    """对话框上的文件拖放。词表区自己处理落在框里的文件。"""
+
+    files_dropped = pyqtSignal(list)
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if kind not in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
+            return False
+        paths = local_file_paths(event.mimeData())
+        if not paths:
+            return False
+        event.acceptProposedAction()
+        if kind == QEvent.Drop:
+            self.files_dropped.emit(paths)
+        return True
+
+
+class WordListDrop(QFrame):
+    """词表区：点击打开文件，或把 txt 拖进来。"""
+
+    browse_requested = pyqtSignal()
+    files_dropped = pyqtSignal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("WordListDrop")
+        self.setAcceptDrops(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setMinimumHeight(86)
+        self.setProperty("dropping", "false")
+        self._file = ""
+        self._ignore_click = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(2)
+        self.hint = QLabel("拖入 txt，或点击选择\n每行一个词。自定编码写成「词 编码」")
+        self.hint.setAlignment(Qt.AlignCenter)
+        self.hint.setWordWrap(True)
+        self.hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.path = QLabel("还没有选择文件")
+        self.path.setObjectName("WordListPath")
+        self.path.setAlignment(Qt.AlignCenter)
+        self.path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.status = QLabel("")
+        self.status.setObjectName("WordListStatus")
+        self.status.setAlignment(Qt.AlignCenter)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        font = self.status.font()
+        font.setBold(True)
+        self.status.setFont(font)
+        self.status.hide()
+        for label in (self.hint, self.path, self.status):
+            label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        layout.addWidget(self.hint)
+        layout.addWidget(self.path)
+        layout.addWidget(self.status)
+
+    def _status_extra(self):
+        status = getattr(self, "status", None)
+        return 22 if status is not None and status.isVisible() else 0
+
+    def sizeHint(self):
+        return QSize(0, 96 + self._status_extra())
+
+    def minimumSizeHint(self):
+        return QSize(0, 86 + self._status_extra())
+
+    def set_file(self, path):
+        self._file = str(path or "")
+        name = Path(self._file).name if self._file else ""
+        self.path.setToolTip(self._file)
+        self.path.setText(name or "还没有选择文件")
+
+    def set_result(self, text, kind="", detail=""):
+        """文件区里的结果。成功用绿色，不把单词语的报错写在这里。"""
+        color = {"ok": tk("ok"), "warn": tk("warn"), "err": tk("err")}.get(kind, tk("text"))
+        self.status.setText(text or "")
+        self.status.setToolTip(detail or text or "")
+        self.status.setStyleSheet(
+            f"QLabel#WordListStatus {{ color:{color}; background:transparent; }}")
+        self.status.setVisible(bool(text))
+        self.updateGeometry()
+
+    def mouseReleaseEvent(self, event):
+        if self._ignore_click:
+            self._ignore_click = False
+        elif event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            self.browse_requested.emit()
+        super().mouseReleaseEvent(event)
+
+    def dragEnterEvent(self, event):
+        if self._files(event):
+            event.acceptProposedAction()
+            self._set_dropping(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if self._files(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._set_dropping(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self._set_dropping(False)
+        files = self._files(event)
+        if not files:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self._ignore_click = True
+        self.files_dropped.emit(files)
+
+    def _files(self, event):
+        return local_file_paths(event.mimeData())
+
+    def _set_dropping(self, active):
+        self.setProperty("dropping", "true" if active else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+
+class PageQuickInput(QWidget):
+    append_requested = pyqtSignal(str)
+    external_choice = pyqtSignal(str)
+    page_size = 9
+
+    def __init__(self, engine=None):
+        super().__init__()
+        self.engine = engine or InputEngine(resource_path("assets", "quick_input"),
+                                            Path(userdata_dir()) / "quick_input.sqlite3")
+        self.code = ""
+        self.words = []
+        self.offset = 0
+        self.prediction_selected = False
+        self.is_prediction = False
+        self.external_target = None
+        self.setting_preedit = False
+        self.symbol_target = None
+        self.phrase_tail = []
+        self.last_learning = None
+        self._word_list_dir = ""
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        compose = QWidget()
+        top = QVBoxLayout(compose)
+        top.setContentsMargins(0, 0, 0, 0)
+        toolbar = QGridLayout()
+        toolbar.setColumnStretch(0, 1)
+        toolbar.setColumnStretch(2, 1)
+        self.toolbar = toolbar
+        self.toolbar_group = QWidget()
+        switches_row = QHBoxLayout(self.toolbar_group)
+        switches_row.setContentsMargins(0, 0, 0, 0)
+        switches_row.setSpacing(3)
+        self.system_switch = QCheckBox("关闭")
+        self.system_switch.setFocusPolicy(Qt.NoFocus)
+        toolbar.addWidget(self.system_switch, 0, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        self.transfer_button = action = button("转文本编辑", self.send_text)
+        action.setStyleSheet("QPushButton { padding: 3px 5px; min-width: 0; }")
+        switches_row.addWidget(action)
+        switches = []
+        for label, option in (("符号", "symbol_width"), ("字母", "letter_width"), ("数字", "digit_width")):
+            switch = QCheckBox("符号 Tab" if option == "symbol_width" else label)
+            switch.setFocusPolicy(Qt.NoFocus)
+            switch.setToolTip(f"{label}：开启全角，关闭半角")
+            switch.setChecked(self.engine.option(option, False))
+            switch.toggled.connect(lambda enabled, name=option: self.engine.set_option(name, enabled))
+            switch.setStyleSheet("QCheckBox { spacing: 2px; padding: 0; min-width: 0; }")
+            switches_row.addWidget(switch)
+            switches.append(switch)
+        self.width_toggle, self.letter_width, self.digit_width = switches
+        self.temp_english = QCheckBox("英文 右Shift")
+        self.temp_english.setFocusPolicy(Qt.NoFocus)
+        self.temp_english.setToolTip("轻按右 Shift 或用 Shift 输入大写字母，保持英文直到空格或回车")
+        switches_row.addWidget(self.temp_english)
+        self.right_shift_tap = False
+        self.temp_english.toggled.connect(self._english_changed)
+        self.width_toggle.setToolTip("符号：开启全角，关闭半角。Tab 切换")
+        toolbar.addWidget(self.toolbar_group, 0, 1, Qt.AlignCenter)
+        self.speed = QLabel("0 字/分")
+        self.speed.setToolTip("本段已上屏字数 ÷ 连续输入时长；停输 5 秒清零")
+        self.stats_group = QWidget()
+        stats = QHBoxLayout(self.stats_group)
+        stats.setContentsMargins(0, 0, 0, 0)
+        stats.setSpacing(5)
+        self.external_count = 0
+        self.count = QLabel("0 字")
+        for label, sample in ((self.count, "999999 字"), (self.speed, "9999 字/分")):
+            label.ensurePolished()
+            label.setMinimumWidth(label.fontMetrics().horizontalAdvance(sample) + 2)
+            label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            stats.addWidget(label)
+        self.add_word_button = add_word = QToolButton()
+        add_word.setText("+")
+        add_word.setFocusPolicy(Qt.NoFocus)
+        add_word.clicked.connect(self.add_word_dialog)
+        action.ensurePolished()
+        side = action.sizeHint().height()
+        add_word.setFixedSize(side, side)
+        add_word.setToolTip("添加常用词")
+        add_word.setAccessibleName("添加常用词")
+        add_word.setStyleSheet("""
+            QToolButton { background: #1d4ed8; color: white; border: 1px solid #739bfa;
+                          border-radius: 5px; padding: 0; font-size: 16px; }
+            QToolButton:hover { background: #285ee1; }
+            QToolButton:pressed { background: #193fa9; }
+        """)
+        stats.addWidget(add_word)
+        toolbar.addWidget(self.stats_group, 0, 2, Qt.AlignRight)
+        self.stats_wrapped = False
+        self.idle_timer = QTimer(self)
+        self.idle_timer.setTimerType(Qt.PreciseTimer)
+        self.idle_timer.setSingleShot(True)
+        self.idle_timer.timeout.connect(self.reset_speed)
+        self.reset_speed()
+        top.addLayout(toolbar)
+        self.editor = QPlainTextEdit()
+        self.editor.setObjectName("QuickEditor")
+        self.editor.document().contentsChange.connect(self.on_document_edit)
+        self.editor.textChanged.connect(self.update_count)
+        self.editor_hint = "空格或回车选第一个候选，减号和等号键翻页。"
+        self.editor.installEventFilter(self)
+        self.editor.viewport().installEventFilter(self)
+        self.editor.cursorPositionChanged.connect(self.cursor_changed)
+        self.editor.selectionChanged.connect(self.cursor_changed)
+        top.addWidget(self.editor)
+        layout.addWidget(compose, 45)
+
+        middle = QSplitter(Qt.Horizontal)
+        middle.setChildrenCollapsible(False)
+        middle.setHandleWidth(8)
+        middle.setStyleSheet("QSplitter::handle:horizontal { background: transparent; border: none; }")
+        spelling = QWidget()
+        left = QVBoxLayout(spelling)
+        left.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        self.status = QLabel("智能拼写")
+        row.addWidget(self.status, 1)
+        self.system_mode_label = QLabel("Alt＋· 开启跨应用输入")
+        self.set_system_mode(False)
+        row.addWidget(self.system_mode_label)
+        left.addLayout(row)
+        self.strip = QWidget()
+        self.strip.setObjectName("QuickCandidateBar")
+        self.strip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.strip.setFixedHeight(34)
+        self.choices = []
+        for i in range(self.page_size * 3):
+            item = button("", lambda _, n=i: self.choose(n))
+            item.setParent(self.strip)
+            item.setFixedHeight(26)
+            item.setContextMenuPolicy(Qt.CustomContextMenu)
+            item.customContextMenuRequested.connect(lambda pos, n=i: self.candidate_menu(n, pos))
+            self.choices.append(item)
+        self.prev = button("−", lambda: self.turn(-1))
+        self.next = button("+", lambda: self.turn(1))
+        for widget, hint in ((self.prev, "上一页 · − / PgUp"), (self.next, "下一页 · = / PgDn")):
+            widget.setFixedSize(21, 26)
+            widget.setToolTip(hint)
+            widget.setAccessibleName(hint)
+            widget.setParent(self.strip)
+        left.addWidget(self.strip)
+        left.addStretch()
+        middle.addWidget(spelling)
+        self.alternatives = QListWidget()
+        self.alternatives.setObjectName("QuickSimilar")
+        self.alternatives.setAccessibleName("相似字与同键符号")
+        self.alternatives.setMouseTracking(True)
+        self.alternatives.setSpacing(2)
+        self.alternatives.setFocusPolicy(Qt.NoFocus)
+        self.alternatives.setViewMode(QListWidget.IconMode)
+        self.alternatives.setMovement(QListWidget.Static)
+        self.alternatives.setResizeMode(QListWidget.Adjust)
+        self.alternatives.itemClicked.connect(self.correct)
+        middle.addWidget(self.alternatives)
+        middle.setSizes([540, 210])
+        self.candidate_panel = middle
+        layout.addWidget(middle, 30)
+
+        self.keys = {}
+        keyboard = QWidget()
+        keyboard.setAccessibleName("软键盘")
+        keyboard.setObjectName("QuickKeyboard")
+        rows = QVBoxLayout(keyboard)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(3)
+        for letters, tone in (("qwertyuiop", "mint"), ("asdfghjkl", "sky"), ("zxcvbnm", "peach")):
+            line = QHBoxLayout()
+            for letter in letters:
+                key = button(letter.upper(), lambda _, ch=letter: self.soft_key(ord(ch.upper()), ch))
+                key.setProperty("keyTone", tone)
+                key.setMinimumWidth(0)
+                key.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                line.addWidget(key)
+                self.keys[letter] = key
+            rows.addLayout(line)
+        line = QHBoxLayout()
+        self.symbol_keys = {}
+        for key, char in ((Qt.Key_Backslash, "\\"), (Qt.Key_Comma, ","), (Qt.Key_Period, ".")):
+            symbol = button(char, lambda _, k=key, c=char: self.soft_key(k, c))
+            self.symbol_keys[char] = symbol
+            line.addWidget(symbol)
+        for label, key, char in (("退格", Qt.Key_Backspace, ""), ("空格", Qt.Key_Space, " "),
+                                 ("回车", Qt.Key_Return, "\n"), ("取消", Qt.Key_Escape, "")):
+            line.addWidget(button(label, lambda _, k=key, c=char: self.soft_key(k, c)))
+        self.roots = QPushButton("字根")
+        self.roots.setCheckable(True)
+        self.roots.setFocusPolicy(Qt.NoFocus)
+        self.roots.toggled.connect(self.show_roots)
+        line.addWidget(self.roots)
+        rows.addLayout(line)
+        layout.addWidget(keyboard)
+        self.update_width(self.width_toggle.isChecked())
+        self.width_toggle.toggled.connect(self.update_width)
+        self.word_entry_preview = None
+        action.installEventFilter(self)
+        self.strip.installEventFilter(self)
+        self.setFocusProxy(self.editor)
+        self.refresh("")
+
+    def set_system_mode(self, active):
+        self.system_switch.setChecked(active)
+        self.system_switch.setText("开启" if active else "关闭")
+        hint = "跨应用输入已开启 · Alt＋· 关闭" if active else "Alt＋· 开启跨应用输入"
+        self.system_switch.setToolTip(hint)
+        self.system_mode_label.setText(hint)
+
+    def typed_text(self, text):
+        converted = []
+        for char in text:
+            switch = self.letter_width if char.isalpha() else self.digit_width if char.isdigit() else self.width_toggle
+            converted.append(char.translate(FULL_WIDTH) if switch.isChecked() else char)
+        return "".join(converted)
+
+    def update_count(self):
+        self.count.setText(f"{len(self.editor.toPlainText()) + self.external_count} 字")
+
+    def external_commit(self, delta):
+        self.external_count = max(0, self.external_count + delta)
+        self.input_activity(max(0, delta))
+        self.update_count()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "stats_group"):
+            return
+        side = max(self.system_switch.sizeHint().width(), self.stats_group.sizeHint().width())
+        required = self.toolbar_group.sizeHint().width() + 2 * (side + self.toolbar.horizontalSpacing())
+        wrapped = event.size().width() < required
+        if self.stats_wrapped != wrapped:
+            self.stats_wrapped = wrapped
+            self.toolbar.removeWidget(self.stats_group)
+            if wrapped:
+                self.toolbar.addWidget(self.stats_group, 1, 0, 1, 3, Qt.AlignRight)
+            else:
+                self.toolbar.addWidget(self.stats_group, 0, 2, Qt.AlignRight)
+        self.toolbar.setColumnMinimumWidth(2, self.system_switch.minimumSizeHint().width() if wrapped else 0)
+
+    def reset_speed(self):
+        self.phrase_tail = []
+        self.started_typing = self.last_input = None
+        self.typed_count = 0
+        self.speed.setText("0 字/分")
+
+    def input_activity(self, count=0):
+        now = monotonic()
+        if self.last_input is None or now - self.last_input >= 5:
+            self.started_typing = now
+            self.typed_count = 0
+        self.last_input = now
+        self.typed_count += count
+        rate = round(60 * self.typed_count / max(1, now - self.started_typing))
+        self.speed.setText(f"{rate} 字/分")
+        self.idle_timer.start(5000)
+
+    def symbol_context(self, key):
+        return f"symbol/{int(self.width_toggle.isChecked())}/{key}"
+
+    def symbol_output(self, key):
+        return self.engine.recent(self.symbol_context(key), self.typed_text(key))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.window().isActiveWindow():
+            self.editor.setFocus()
+
+    def refresh(self, code, predictions=()):
+        self.symbol_target = None
+        self.code = code
+        self.offset = 0
+        self.prediction_selected = False
+        self.previous_offsets = []
+        mode = "混输"
+        self.words = list(predictions)
+        if code and code.islower() and len(code) <= 64:
+            self.words = self.engine.candidates(code, mode, True)
+        self.is_prediction = bool(predictions) and not code
+        self.editor.setPlaceholderText("" if code else self.editor_hint)
+        self.setting_preedit = True
+        try:
+            QApplication.sendEvent(self.editor, QInputMethodEvent(code, []))
+        finally:
+            self.setting_preedit = False
+        self.render()
+
+    def show_external(self, target, code, words, *, prediction=False, symbol=None):
+        self.external_target = target
+        self.code = code
+        self.words = words
+        self.is_prediction = prediction
+        self.symbol_target = symbol
+        self.offset = 0
+        self.previous_offsets = []
+        self.prediction_selected = False
+        self.render()
+
+    def leave_external(self):
+        if self.external_target is not None:
+            self.external_target = None
+            self.refresh("")
+
+    def render(self):
+        source = self.word_entry_preview if self.word_entry_preview is not None else self
+        self.status.setText(source.code or ("联想" if self.is_prediction else "智能拼写"))
+        self.visible_count = 0
+        self.shortcut_count = 0
+        row = 0
+        x = 4
+        self.prev.move(max(0, self.strip.width()-47), 3)
+        self.next.move(max(0, self.strip.width()-25), 3)
+        for i, item in enumerate(self.choices):
+            index = source.offset + i
+            if index >= len(source.words) or row >= 3:
+                item.hide()
+                continue
+            word = source.words[index]
+            metrics = item.fontMetrics()
+            label = f"{i+1} {word}" if row == 0 else word
+            width = metrics.horizontalAdvance(label) + 14
+            right = self.strip.width() - (49 if row == 0 else 4)
+            if x > 4 and (x + width > right or (row == 0 and i == self.page_size)):
+                row += 1
+                if row == 3:
+                    item.hide()
+                    continue
+                x = 4
+                right = self.strip.width() - 4
+                label = word
+                width = metrics.horizontalAdvance(label) + 14
+            width = min(width, max(12, right-x))
+            item.setGeometry(x, 3 + row*29, width, 26)
+            item.setText(metrics.elidedText(label, Qt.ElideRight, max(1, width - 8)))
+            item.setToolTip(word)
+            item.show()
+            x += width + 1
+            self.visible_count += 1
+            if row == 0:
+                self.shortcut_count += 1
+        self.strip.setFixedHeight(34 + min(row, 2)*29)
+        self.prev.setEnabled(source.offset > 0)
+        self.next.setEnabled(source.offset + self.visible_count < len(source.words))
+        self.update_similar()
+
+    def turn(self, step):
+        if step > 0 and self.next.isEnabled():
+            self.previous_offsets.append(self.offset)
+            self.offset += self.visible_count
+        elif step < 0 and self.previous_offsets:
+            self.offset = self.previous_offsets.pop()
+        else:
+            return
+        self.prediction_selected = self.is_prediction
+        self.render()
+
+    def cursor_changed(self):
+        if self.setting_preedit or self.external_target:
+            return
+        self.phrase_tail = []
+        self.symbol_target = None
+        if self.code or self.is_prediction:
+            self.refresh("")
+        else:
+            self.update_similar()
+
+    def update_similar(self):
+        self.alternatives.clear()
+        if self.word_entry_preview is None and self.symbol_target:
+            key, original, _, _ = self.symbol_target
+            variants = (key, chr(ord(key) + 0xFEE0), *SYMBOL_CHOICES.get(key, ()))
+            for symbol in dict.fromkeys(variants):
+                if symbol != original:
+                    width = "半" if symbol.isascii() or all("\uff61" <= c <= "\uffdc" for c in symbol) else "全"
+                    item = QListWidgetItem(f"{width} {symbol}", self.alternatives)
+                    item.setData(Qt.UserRole, symbol)
+            return
+        source = self.word_entry_preview if self.word_entry_preview is not None else self
+        char = (source.words[source.offset] if source.code and source.words
+                else (self.words[self.offset][:1] if self.external_target and self.words
+                      else "" if self.external_target else self.editor.textCursor().selectedText()))
+        if len(char) != 1:
+            return
+        shapes, sounds = self.engine.similar(char)
+        seen = set()
+        last = self.engine.recent("similar/" + char)
+        for group, words in (("上次选用", [last] if last else ()), ("形近", shapes), ("同音", sounds)):
+            for word in words:
+                if word not in seen:
+                    item = QListWidgetItem(word)
+                    self.alternatives.addItem(item)
+                    seen.add(word)
+
+    def correct(self, item):
+        word = item.data(Qt.UserRole) or item.text()
+        if self.external_target:
+            self.external_choice.emit(word)
+            return
+        if self.symbol_target:
+            key, original, end, revision = self.symbol_target
+            cursor = self.editor.textCursor()
+            if (cursor.position() == end and not cursor.hasSelection()
+                    and self.editor.document().revision() == revision):
+                cursor.setPosition(end - len(original), cursor.KeepAnchor)
+                if cursor.selectedText() == original:
+                    cursor.insertText(word)
+                    self.engine.remember(self.symbol_memory_context, word)
+            self.symbol_target = None
+            self.update_similar()
+        elif self.code:
+            if self.words:
+                self.engine.remember("similar/" + self.words[self.offset], word)
+            self.commit(word)
+        elif len(self.editor.textCursor().selectedText()) == 1:
+            self.engine.remember("similar/" + self.editor.textCursor().selectedText(), word)
+            self.editor.insertPlainText(word)
+        self.editor.setFocus()
+
+    def on_document_edit(self, pos, removed, added):
+        self.phrase_tail = []
+        if not self.last_learning:
+            return
+        start, end, choice, observations, run = self.last_learning
+        self.last_learning = None
+        if removed and start <= pos < end and pos + removed <= end:
+            if choice:
+                self.engine.undo_choice(choice)
+            self.engine.undo_observations(observations, run)
+
+    def commit(self, word, learn=True):
+        code = self.code
+        cursor = self.editor.textCursor()
+        start = cursor.selectionStart()
+        tail = list(self.phrase_tail) if not cursor.hasSelection() and self.last_input is not None and monotonic()-self.last_input < 5 else []
+        reading = self.engine.reading_for_input(code, word) if learn and len(word)<=8 and all("一"<=c<="鿿" for c in word) else None
+        if learn and self.is_prediction and getattr(self, "prediction_context", None):
+            self.engine.remember(self.prediction_context, word)
+        self.input_activity(len(word))
+        self.refresh("")
+        cursor.beginEditBlock()
+        cursor.insertText(word)
+        cursor.endEditBlock()
+        self.editor.setTextCursor(cursor)
+        choice = self.engine.learn(code, word, "混输", True) if learn and code else None
+        observations = []
+        run = None
+        if reading:
+            if not tail:
+                self.phrase_run = uuid4().hex
+            tail.append((word, reading))
+            while sum(len(part) for part, _ in tail) > 8:
+                tail.pop(0)
+            combinations = [("".join(w for w, _ in tail[i:]), " ".join(r for _, r in tail[i:]))
+                            for i in range(len(tail)-1)]
+            run = self.phrase_run
+            observations = self.engine.observe(combinations, run)
+            self.phrase_tail = tail
+        if choice or observations:
+            self.last_learning = (start, self.editor.textCursor().position(), choice, observations, run)
+        self.prediction_context = "next/" + word[-1:]
+        predictions = self.engine.predictions(word)
+        self.refresh("", predictions)
+
+    def choose(self, slot):
+        index = self.offset + slot
+        if 0 <= slot < self.visible_count and index < len(self.words):
+            if self.external_target:
+                self.external_choice.emit(self.words[index])
+                return
+            self.commit(self.words[index])
+        self.editor.setFocus()
+
+    def candidate_menu(self, slot, pos):
+        if not self.code or self.offset + slot >= len(self.words):
+            return
+        code, word = self.code, self.words[self.offset + slot]
+        menu = QMenu(self)
+        pin = menu.addAction("固定为首选")
+        forget = menu.addAction("忘记这个编码的排序")
+        delete = None
+        if self.engine.db.execute("SELECT 1 FROM phrases WHERE word=? AND hits>=2", (word,)).fetchone():
+            delete = menu.addAction("删除这个自动词")
+        action = menu.exec_(self.choices[slot].mapToGlobal(pos))
+        if action == pin:
+            self.engine.pin(code, word)
+        elif action == forget:
+            self.engine.forget(code, word)
+        elif delete is not None and action == delete:
+            self.engine.delete_phrase(word)
+            self.refresh(code)
+        # Keep the visible candidate snapshot until the next composition.
+
+    def add_word_dialog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("词库")
+        layout = QVBoxLayout(dialog)
+        dialog.setObjectName("QuickWordDialog")
+        dialog.setMinimumWidth(480)
+        dialog.setStyleSheet(
+            f"QDialog#QuickWordDialog {{background:{tk('panel')}; color:{tk('text')};}}"
+            f"QGroupBox {{background:{tk('panel_2')};color:{tk('text_strong')};"
+            f"border:1px solid {tk('border')};border-radius:6px;margin-top:9px;padding:10px 6px 4px;}}"
+            f"QGroupBox::title {{subcontrol-origin:margin;left:10px;padding:0 4px;}}"
+            f"QLabel {{background:transparent;color:{tk('text')};}}"
+            f"QLineEdit {{background:{tk('input_bg')};color:{tk('text')};border:1px solid {tk('border')};"
+            f"border-radius:4px;padding:4px;selection-background-color:{tk('sel_bg')};}}"
+            f"QLineEdit:focus {{border-color:{tk('accent')};}}"
+            f"QLineEdit:disabled {{color:{tk('text_dim')};background:{tk('input_bg_ro')};}}"
+            f"QPushButton {{background:{tk('panel_2')};color:{tk('text')};border:1px solid {tk('border')};"
+            f"border-radius:4px;padding:4px 8px;min-width:0;}}"
+            f"QPushButton:hover {{background:{tk('sel_bg')};color:{tk('sel_text')};}}"
+            f"QPushButton:disabled {{color:{tk('text_dim')};}}"
+            f"QFrame#WordListDrop {{background:{tk('input_bg')};border:1px dashed {tk('accent')};"
+            f"border-radius:8px;}}"
+            f"QFrame#WordListDrop[dropping=\"true\"] {{border:1px solid {tk('accent')};}}"
+            f"QLabel#WordListPath {{color:{tk('text_dim')};}}")
+        add_box, edit_box = QGroupBox("加新词"), QGroupBox("修改词条")
+        file_box = QGroupBox("从文件加词")
+        layout.addWidget(add_box)
+        layout.addWidget(file_box)
+        layout.addWidget(edit_box)
+        file_layout = QVBoxLayout(file_box)
+        drop = WordListDrop()
+        file_layout.addWidget(drop)
+        add_form, edit_form = QFormLayout(add_box), QFormLayout(edit_box)
+        term, original, replacement = (WordEntry(self) for _ in range(3))
+        add_codes, edit_codes = QLineEdit(), QLineEdit()
+        for field in (term, original, replacement, add_codes, edit_codes):
+            field.setAcceptDrops(False)
+        term.setPlaceholderText("粘贴或输入新词")
+        original.setPlaceholderText("输入要修改的原词")
+        add_codes.setPlaceholderText("自动生成全拼、简拼和五笔，可修改")
+        add_form.addRow("新词", term)
+        add_form.addRow("输入编码", add_codes)
+        edit_form.addRow("原词", original)
+        edit_form.addRow("词语", replacement)
+        edit_form.addRow("输入编码", edit_codes)
+        feedback = QLabel()
+        feedback.setObjectName("QuickWordFeedback")
+        feedback.setWordWrap(True)
+        feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        feedback.setMaximumHeight(72)
+        layout.insertWidget(layout.indexOf(edit_box), feedback)
+        changed = False
+        file_note = {"text": "", "kind": ""}
+
+        def paint_feedback(text, kind):
+            color = {"ok": tk("ok"), "warn": tk("warn"), "err": tk("err")}.get(kind, tk("text"))
+            feedback.setText(text)
+            feedback.setToolTip(text)
+            feedback.setStyleSheet(
+                f"QLabel#QuickWordFeedback {{ color:{color}; background:transparent; }}")
+
+        def show_problem(text):
+            file_note["text"] = text
+            file_note["kind"] = "err"
+            drop.set_result(text, "err", text)
+            paint_feedback(text, "err")
+
+        def show_import(name, result, on_drop_zone=True):
+            short, full, kind = word_import_notice(name, result)
+            file_note["text"] = full
+            file_note["kind"] = kind
+            if on_drop_zone:
+                drop.set_result(short, kind, full)
+            paint_feedback(full, kind)
+
+        def use_file(path):
+            nonlocal changed
+            drop.set_file(path)
+            parent = str(Path(path).expanduser().parent)
+            if parent:
+                self._word_list_dir = parent
+            try:
+                result = self.import_word_list_file(path)
+            except ValueError as error:
+                show_problem(str(error))
+                return
+            except OSError as error:
+                show_problem(f"读不了这个文件：{error.strerror or error}")
+                return
+            changed = True
+            show_import(Path(path).name, result)
+            landed = txt_path_text(term.text())
+            if landed and Path(landed) == Path(path):
+                term.clear()
+                add_codes.clear()
+
+        def browse():
+            path, _chosen = QFileDialog.getOpenFileName(
+                dialog, "选择词表", self._word_list_dir, "文本文件 (*.txt)")
+            if path:
+                use_file(path)
+
+        def dropped(paths):
+            chosen = first_txt_path(paths)
+            if not chosen:
+                show_problem("请拖入 .txt 文本文件。")
+                return
+            use_file(chosen)
+
+        drop.browse_requested.connect(browse)
+        drop.files_dropped.connect(dropped)
+        watcher = TxtFileDrop(dialog)
+        watcher.files_dropped.connect(dropped)
+        dialog.setAcceptDrops(True)
+        dialog.installEventFilter(watcher)
+
+        def show_candidates(field):
+            self.word_entry_preview = field if field.code else None
+            self.render()
+
+        def lookup(text):
+            word = text.strip()
+            codes = self.engine.entry_codes(word)
+            replacement.setText(word if codes else "")
+            edit_codes.setText(" ".join(codes))
+            replacement.setEnabled(bool(codes))
+            edit_codes.setEnabled(bool(codes))
+            modify.setEnabled(bool(codes))
+            if word and not codes:
+                paint_feedback("未找到这个词", "warn")
+            elif file_note["text"]:
+                paint_feedback(file_note["text"], file_note["kind"])
+            else:
+                paint_feedback("", "")
+
+        def take_list(text, name):
+            nonlocal changed
+            result = self.engine.import_custom_text(text)
+            changed = True
+            show_import(name, result, on_drop_zone=False)
+            term.clear()
+            add_codes.clear()
+
+        def save(editing):
+            nonlocal changed
+            word = ""
+            if not editing:
+                action, value = add_box_action(term.text(), file_note["text"])
+                if action == "file":
+                    term.clear()
+                    add_codes.clear()
+                    use_file(value)
+                    return
+                if action == "list":
+                    take_list(value, "输入的词")
+                    return
+                if action == "keep":
+                    paint_feedback(file_note["text"], file_note["kind"])
+                    return
+                if action == "empty":
+                    paint_feedback("「新词」是空的。加一个词就写在这里；很多词请用上面的文件区，拖入后这里会显示加入了多少。", "warn")
+                    return
+                word = value
+            try:
+                if editing:
+                    self.engine.edit_word(original.text().strip(), replacement.text().strip(),
+                                          edit_codes.text().lower().split())
+                    inserted = 0
+                else:
+                    inserted = self.engine.add_custom_word(word, add_codes.text().lower().split())
+            except ValueError as error:
+                if not editing and str(error).startswith("请输入一个词"):
+                    paint_feedback("「新词」一次只能写一个词，最多 32 个字，中间不能有空格。很多词请用上面的文件区拖入。", "warn")
+                else:
+                    paint_feedback(str(error), "err")
+                return
+            if editing:
+                dialog.accept()
+                return
+            changed = True
+            term.clear()
+            add_codes.clear()
+            note = f"已加入「{word}」。" if inserted else f"「{word}」已在词库里。"
+            file_note["text"] = note
+            file_note["kind"] = "ok"
+            paint_feedback(note, "ok")
+            term.setFocus()
+
+        add = button("加入词库", lambda: save(False))
+        modify = button("保存修改", lambda: save(True))
+        close = button("关闭", dialog.reject)
+        for item in (add, modify, close):
+            item.setAutoDefault(False)
+        add_form.addRow("", add)
+        edit_form.addRow("", modify)
+        layout.addWidget(close, 0, Qt.AlignRight)
+        for field in (term, original, replacement):
+            field.candidates_changed.connect(show_candidates)
+        term.list_pasted.connect(lambda text: take_list(text, "粘贴的词"))
+        term.textChanged.connect(lambda text: add_codes.setText(" ".join(self.engine.suggested_codes(text.strip()))))
+        original.textChanged.connect(lookup)
+        lookup("")
+        term.setFocus()
+        accepted = dialog.exec_() == QDialog.Accepted
+        self.word_entry_preview = None
+        self.render()
+        if (accepted or changed) and self.code and not self.external_target:
+            self.refresh(self.code)
+
+    def import_word_list_file(self, path):
+        parent = str(Path(path).expanduser().parent)
+        if parent:
+            self._word_list_dir = parent
+        return self.engine.import_custom_text(read_word_list(path))
+
+    def send_text(self):
+        if self.editor.toPlainText():
+            self.append_requested.emit(self.editor.toPlainText())
+
+    def _english_changed(self, enabled):
+        if enabled and not self.external_target:
+            self.refresh("")
+
+    def soft_key(self, key, char):
+        self.editor.setFocus()
+        QApplication.sendEvent(self.editor, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, char))
+
+    def show_roots(self, enabled):
+        roots = dict(zip("qwertyuiopasdfghjklzxcvbnm",
+                         "金人月白禾言立水火之工木大土王目日口田查纟又女子已山"))
+        for char, key in self.keys.items():
+            key.setText(char.upper() + (" " + roots[char] if enabled else ""))
+
+    def update_width(self, full):
+        for char, key in self.symbol_keys.items():
+            key.setText(self.symbol_output(char))
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "transfer_button", None) and event.type() in (QEvent.Resize, QEvent.Show):
+            side = watched.height()
+            self.add_word_button.setFixedSize(side, side)
+            return False
+        if watched is getattr(self, "strip", None):
+            if (event.type() == QEvent.Resize and event.size().width() != event.oldSize().width()
+                    and hasattr(self, "previous_offsets")):
+                self.offset = 0
+                self.previous_offsets.clear()
+                self.render()
+            return False
+        if watched is self.editor and event.type() in (QEvent.FocusIn, QEvent.KeyPress):
+            self.leave_external()
+        if watched is self.editor and event.type() == QEvent.FocusOut and not self.external_target:
+            self.right_shift_tap = False
+            self.temp_english.setChecked(False)
+            self.refresh("")
+        if event.type() in (QEvent.FocusOut, QEvent.MouseButtonPress):
+            self.phrase_tail = []
+            if event.type() == QEvent.MouseButtonPress and self.code:
+                self.refresh("")
+        if watched is not self.editor:
+            return False
+        if event.type() == QEvent.KeyRelease and event.key() == Qt.Key_Shift:
+            if self.right_shift_tap and (event.nativeVirtualKey() == 0xA1 or (event.nativeScanCode() & 0xff) == 0x36) and not event.isAutoRepeat():
+                self.temp_english.toggle()
+            self.right_shift_tap = False
+        if event.type() != QEvent.KeyPress:
+            return False
+        key, char = event.key(), event.text()
+        if key == Qt.Key_Shift:
+            if not event.isAutoRepeat():
+                self.right_shift_tap = (event.nativeVirtualKey() == 0xA1 or (event.nativeScanCode() & 0xff) == 0x36) and not (
+                    ctypes.windll.user32.GetKeyState(0xA0) & 0x8000)
+            return False
+        self.right_shift_tap = False
+        if self.temp_english.isChecked():
+            if key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+                self.temp_english.setChecked(False)
+            return False
+        if key == Qt.Key_Tab and event.modifiers() == Qt.NoModifier:
+            if not event.isAutoRepeat():
+                self.width_toggle.toggle()
+            return True
+        if event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            if self.code and not event.matches(QKeySequence.Copy):
+                self.refresh("")
+            return False
+        if char.isascii() and char.isalpha() and event.modifiers() & Qt.ShiftModifier:
+            if self.code:
+                self.commit(self.code, learn=False)
+            self.temp_english.setChecked(True)
+            return False
+        if key in (Qt.Key_Minus, Qt.Key_Equal, Qt.Key_Plus) and char != "_":
+            if self.words and self.strip.isVisible() and self.visible_count:
+                self.turn(-1 if key == Qt.Key_Minus else 1)
+                return True
+            if self.code:
+                self.commit(self.code, learn=False)
+            return False
+        if self.words and key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            self.choose(0)
+            return True
+        if key == Qt.Key_6 and event.modifiers() & Qt.ShiftModifier and char == "6":
+            char = "^"
+        if char and char in punctuation:
+            if self.code:
+                self.commit(self.words[self.offset] if self.words else self.typed_text(self.code), learn=bool(self.words))
+            original = self.symbol_output(char)
+            self.symbol_memory_context = self.symbol_context(char)
+            self.input_activity(len(original))
+            self.editor.insertPlainText(original)
+            self.symbol_target = (char, original, self.editor.textCursor().position(),
+                                  self.editor.document().revision())
+            self.update_similar()
+            return True
+        if char and char.isascii() and char.isalpha():
+            self.input_activity()
+            key_button = self.keys.get(char.lower())
+            if key_button:
+                key_button.setDown(True)
+                QTimer.singleShot(100, lambda: key_button.setDown(False))
+            self.refresh(self.code + char)
+            return True
+        if key == Qt.Key_Space and self.code:
+            self.commit(self.typed_text(self.code), learn=False)
+            return True
+        if self.words and not event.modifiers() & Qt.ShiftModifier:
+            if key in (Qt.Key_PageDown, Qt.Key_PageUp):
+                self.turn(1 if key == Qt.Key_PageDown else -1)
+                return True
+            if char in tuple("123456789"):
+                if int(char) <= self.shortcut_count:
+                    self.choose(int(char) - 1)
+                return True
+            if key == Qt.Key_Space and self.prediction_selected:
+                self.choose(0)
+                return True
+        if self.is_prediction and key == Qt.Key_Escape:
+            self.refresh("")
+            return True
+        if not self.code:
+            return self.insert_full_width(char)
+        if key == Qt.Key_Backspace:
+            self.input_activity()
+            self.refresh(self.code[:-1])
+        elif key == Qt.Key_Escape:
+            self.refresh("")
+        elif key in (Qt.Key_Return, Qt.Key_Enter):
+            self.commit(self.typed_text(self.code), learn=False)
+        elif char and char.isprintable():
+            self.commit(self.words[self.offset] if self.words else self.typed_text(self.code), learn=False)
+            return self.insert_full_width(char)
+        elif key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End):
+            self.refresh("")
+            return False
+        else:
+            return False
+        return True
+
+    def insert_full_width(self, text):
+        if text and text.isprintable():
+            self.input_activity(len(text))
+        converted = self.typed_text(text)
+        if converted == text:
+            return False
+        self.editor.insertPlainText(converted)
+        return True
+

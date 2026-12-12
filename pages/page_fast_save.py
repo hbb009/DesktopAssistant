@@ -470,7 +470,7 @@ def _safe_filename_part(text: str) -> str:
 
 
 _FAST_TXT_APP = "桌面助手"
-_FAST_TXT_VER = "v9.20"
+_FAST_TXT_VER = "v9.21"
 
 
 def _hanzi_count(text: str) -> int:
@@ -590,7 +590,7 @@ def _read_fast_clip_text() -> str:
 
 
 def _fast_txt_stem(content: str) -> str:
-    """未选中文件时的名字：桌面助手 v9.20 前10个汉字。"""
+    """未选中文件时的名字：桌面助手 v9.21 前10个汉字。"""
     parts = (
         _FAST_TXT_APP,
         _FAST_TXT_VER,
@@ -797,7 +797,7 @@ class PageFastSave(QWidget):
         txt_box.addWidget(self.chk_manual, 0, Qt.AlignLeft)
 
         # ── 原速存文本 ──
-        lbl_hint = QLabel("选中文件则创建同名文本；未选中时文件名为「桌面助手 v9.20 内容前10个汉字」")
+        lbl_hint = QLabel("选中文件则创建同名文本；未选中时文件名为「桌面助手 v9.21 内容前10个汉字」")
         lbl_hint.setWordWrap(True)
         lbl_hint.setStyleSheet("background: transparent;")
         self._typo(lbl_hint, "muted")

@@ -648,9 +648,6 @@ class PagePointsCalc(QWidget):
         self._auto_calc_suspended = False  # 批量回填编辑数据时暂停
 
         self._build_ui()
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
         self._wire_auto_calc()
         self._auto_calc_suspended = True
         try:
@@ -1736,6 +1733,14 @@ class PagePointsCalc(QWidget):
             btn = getattr(row, "btn_del", None)
             if btn is not None:
                 btn.setEnabled(not editing)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QApplication.instance().installEventFilter(self)
+
+    def hideEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
+        super().hideEvent(event)
 
     def eventFilter(self, obj, event):
         """编辑中：点「输入参数 / 计算结果」以外的本页区域 → 取消编辑并吞掉点击。

@@ -392,6 +392,8 @@ class PageVideoProc(QWidget):
         self.records_layout.addWidget(self.lbl_empty)
         self.records_layout.addStretch(1)
         self.records_scroll.setWidget(self.records_host)
+        self.records_host.setAutoFillBackground(False)
+        self.records_scroll.viewport().setAutoFillBackground(False)
         cr.addWidget(self.records_scroll, 1)
 
         sep = QFrame()

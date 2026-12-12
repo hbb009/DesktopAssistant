@@ -1219,7 +1219,7 @@ class YtDownloadWorker(QThread):
         self._active_key = None  # 当前任务在看门狗中的 key
 
     def _finalize_dest(self, dest: str, canonical: str) -> str:
-        """加序号另存后，按大小与已有同名文件比对：相同删新、不同都留。"""
+        """加序号另存后，逐字节比较已有同名文件：内容相同才删新文件。"""
         if self._overwrite or not dest or not canonical:
             return dest
         try:
@@ -1519,7 +1519,7 @@ class YtDownloadWorker(QThread):
                     if ydl_renamed:
                         self.log.emit(
                             f"同名已存在 → 改存为 {os.path.basename(ydl_stem)}.*，"
-                            "完成后按大小判定是否真重复",
+                            "完成后比对文件内容，相同才去重",
                             "blue",
                         )
                     # 优先完整 format 串（含锁定的 id+id）；失败再试横竖屏友好的自适应
@@ -2466,7 +2466,7 @@ class PageBilibili(QWidget):
             save_dir = os.path.expanduser("~/Downloads")
             self.save_edit.setText(save_dir.replace("\\", "/"))
 
-        # 与抖音相同：不弹窗。同名先加序号下载，下完按大小判定真重复。
+        # 与抖音相同：不弹窗。同名先加序号下载，下完比对实际内容。
         overwrite = False
         try:
             conflicts = self._collect_bilibili_conflicts(save_dir)
@@ -2479,7 +2479,7 @@ class PageBilibili(QWidget):
                 )
                 self._log(
                     f"检测到同名文件 {'、'.join(show)}{more}："
-                    f"将加序号下载，完成后按大小判定是否真重复",
+                    f"将加序号下载，完成后比对文件内容，相同才去重",
                     "blue",
                 )
         except Exception as e:

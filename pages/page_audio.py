@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    ThemedTabPage,
     theme, tk, apply_transparent_surface,
     apply_mini_button, message_box_info, message_box_warn,
     CARD_LEFT_GAP, CARD_RIGHT_GAP, MEDIUM_BUTTON_H,
@@ -78,8 +79,8 @@ def open_qishui_page(widget, text: str, auto_start: bool = True) -> bool:
 def _apply_tab_page_bg(widget, object_name: str):
     widget.setObjectName(object_name)
     widget.setAttribute(Qt.WA_StyledBackground, True)
-    widget.setAutoFillBackground(True)
-    bg = tk("panel_2")
+    widget.setAutoFillBackground(False)
+    bg = "transparent"
     widget.setStyleSheet(f"#{object_name}{{background:{bg};border:none;}}")
 
 
@@ -704,7 +705,7 @@ def _open_qishui_records_dialog(page):
     dlg.exec_()
 
 
-class PageAudio(QWidget):
+class PageAudio(ThemedTabPage):
     """音频下载：直接放汽水音乐，不再套一层页签。"""
 
     nav_progress = pyqtSignal(bool, int, str)
@@ -727,7 +728,6 @@ class PageAudio(QWidget):
             self.page_qishui.nav_progress.connect(self._on_child_nav_progress)
         except Exception:
             log.exception("连接汽水进度线失败")
-        theme.changed.connect(self.refresh_theme)
 
     def set_pre_dl_counts(self, counts: dict):
         counts = counts or {}

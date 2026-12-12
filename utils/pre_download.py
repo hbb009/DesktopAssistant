@@ -9,32 +9,18 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections import deque
+from tempfile import NamedTemporaryFile
 from typing import Callable, Dict, List, Optional, Tuple
 
+from utils.pre_download_format import (
+    FAILED_PLAT, PLATFORMS, format_sectioned_txt, normalize_line,
+    parse_legacy_queue, parse_sectioned_txt,
+)
 from utils.logger import get_logger
 
 log = get_logger(__name__)
 
-# 下载平台（与关于页白名单 key 对应关系见 PLAT_WHITELIST_KEY）
-PLATFORMS = (
-    "douyin",
-    "qishui",
-    "bilibili",
-    "youtube",
-    "jimeng",
-    "liblib",
-    "xvideos",
-    "pornhub",
-    "missav",
-    "xcom",
-    "ehentai",
-    "pixiv",
-    "hitomi",
-    "nhentai",
-)
-
-# 解析失败 / 无法下载：移入此分类，不再自动重试
-FAILED_PLAT = "failed"
 FAILED_LABEL = "无法处理"
 
 PLAT_LABEL = {
@@ -95,78 +81,10 @@ def _store_path() -> str:
         return os.path.join(d, "pre_download.txt")
 
 
-def _parse_sectioned_txt(text: str) -> Tuple[List[Tuple[str, str]], List[str], float]:
-    """Parse human-readable pre_download.txt (# section / one URL per line)."""
-    items: List[Tuple[str, str]] = []
-    failed: List[str] = []
-    last_finish_ts = 0.0
-    cur: Optional[str] = None
-    seen_items = set()
-    seen_failed = set()
-    for raw in (text or "").splitlines():
-        stripped = (raw or "").strip()
-        if not stripped:
-            continue
-        if stripped.startswith("#"):
-            body = stripped[1:].strip()
-            low = body.lower()
-            if low.startswith("last_finish_ts"):
-                _, _, rest = body.partition("=")
-                try:
-                    last_finish_ts = float(rest.strip() or 0)
-                except (TypeError, ValueError):
-                    last_finish_ts = 0.0
-                continue
-            key = body.split()[0].lower() if body else ""
-            if key == FAILED_PLAT or key in PLATFORMS:
-                cur = key
-            else:
-                cur = None
-            continue
-        url = normalize_line(stripped)
-        if not url or cur is None:
-            continue
-        if cur == FAILED_PLAT:
-            if url not in seen_failed:
-                seen_failed.add(url)
-                failed.append(url)
-        elif cur in PLATFORMS:
-            key = (cur, url)
-            if key not in seen_items:
-                seen_items.add(key)
-                items.append(key)
-    return items, failed, last_finish_ts
-
-
-def _format_sectioned_txt(
-    items: List[Tuple[str, str]],
-    failed: List[str],
-    last_finish_ts: float,
-) -> str:
-    lines: List[str] = [f"# last_finish_ts={float(last_finish_ts or 0)}", ""]
-    by_plat: Dict[str, List[str]] = {k: [] for k in PLATFORMS}
-    for plat, url in items:
-        if plat in by_plat:
-            by_plat[plat].append(url)
-    for plat in PLATFORMS:
-        lines.append(f"# {plat}")
-        lines.extend(by_plat.get(plat) or [])
-        lines.append("")
-    lines.append(f"# {FAILED_PLAT}")
-    lines.extend(list(failed or []))
-    lines.append("")
-    return "\n".join(lines)
-
-
-def normalize_line(text: str) -> str:
-    """与速存记录一致：压空白为单空格。"""
-    return " ".join(((text or "").strip()).split())
-
-
 class PreDownloadStore:
-    """持久化六平台预下载队列 + 无法处理列表 + 冷却时间戳。
+    """持久化跨平台预下载队列 + 无法处理列表 + 冷却时间戳。
 
-    items 是总下载顺序（JSON 里的真实队形）。取消一条就把它挪到 items 末尾
+    items 是文件中保存的总下载顺序。取消一条就把它挪到 items 末尾
     并立刻 save；重开程序仍从队头继续。queues 由 items 派生，给分平台列表用。
     failed 是解析失败/无法下载的 URL，不参与自动处理。
     """
@@ -176,6 +94,9 @@ class PreDownloadStore:
         self.items: List[Tuple[str, str]] = []
         self.failed: List[str] = []
         self.last_finish_ts: float = 0.0
+        # 重新处理排到队头的链接。编辑器按分段重写队列时仍把它留在最前，
+        # 直到这条离开队列。不写入文件。
+        self._priority_url = ""
         self._load()
 
     def _load(self) -> None:
@@ -190,36 +111,9 @@ class PreDownloadStore:
                 data = json.loads(raw)
                 if not isinstance(data, dict):
                     return
-                qs = data.get("queues") or {}
-                queues: Dict[str, List[str]] = {k: [] for k in PLATFORMS}
-                if isinstance(qs, dict):
-                    for k in PLATFORMS:
-                        rawq = qs.get(k) or []
-                        if isinstance(rawq, list):
-                            queues[k] = [
-                                normalize_line(str(x))
-                                for x in rawq
-                                if normalize_line(str(x))
-                            ]
-                items = self._parse_pairs(data.get("items"))
-                if not items:
-                    for k in PLATFORMS:
-                        for url in queues.get(k) or []:
-                            items.append((k, url))
-                for plat, url in self._parse_pairs(data.get("deferred")):
-                    items = [(p, u) for p, u in items if not (p == plat and u == url)]
-                    items.append((plat, url))
-                self.items = items
-                self.failed = self._parse_failed_urls(data.get("failed"))
-                in_queue = {u for _p, u in self.items}
-                self.failed = [u for u in self.failed if u not in in_queue]
-                self._rebuild_queues()
-                try:
-                    self.last_finish_ts = float(data.get("last_finish_ts") or 0)
-                except (TypeError, ValueError):
-                    self.last_finish_ts = 0.0
-                return
-            items, failed, ts = _parse_sectioned_txt(raw)
+                items, failed, ts = parse_legacy_queue(data)
+            else:
+                items, failed, ts = parse_sectioned_txt(raw)
             self.items = items
             self.failed = failed
             self.last_finish_ts = float(ts or 0)
@@ -229,95 +123,96 @@ class PreDownloadStore:
         except Exception:
             log.exception("load pre_download failed path=%s", path)
 
-
-    def _parse_pairs(raw) -> List[Tuple[str, str]]:
-        out: List[Tuple[str, str]] = []
-        if not isinstance(raw, list):
-            return out
-        seen = set()
-        for item in raw:
-            plat, url = "", ""
-            if isinstance(item, (list, tuple)) and len(item) >= 2:
-                plat, url = str(item[0] or ""), str(item[1] or "")
-            elif isinstance(item, dict):
-                plat = str(item.get("platform") or item.get("plat") or "")
-                url = str(item.get("url") or item.get("text") or "")
-            plat = plat.strip()
-            url = normalize_line(url)
-            if plat not in PLATFORMS or not url:
-                continue
-            key = (plat, url)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(key)
-        return out
-
-    @staticmethod
-    def _parse_failed_urls(raw) -> List[str]:
-        """兼容 ["url"] / [["plat","url"]] / [{"url":...}]。"""
-        out: List[str] = []
-        if not isinstance(raw, list):
-            return out
-        seen = set()
-        for item in raw:
-            url = ""
-            if isinstance(item, str):
-                url = normalize_line(item)
-            elif isinstance(item, (list, tuple)) and item:
-                url = normalize_line(str(item[-1] if len(item) >= 2 else item[0] or ""))
-            elif isinstance(item, dict):
-                url = normalize_line(str(item.get("url") or item.get("text") or ""))
-            if not url or url in seen:
-                continue
-            seen.add(url)
-            out.append(url)
-        return out
-
     def _rebuild_queues(self) -> None:
         self.queues = {k: [] for k in PLATFORMS}
         for plat, url in self.items:
             if plat in self.queues:
                 self.queues[plat].append(url)
 
-    def save(self) -> None:
+    def _commit(self, items, failed, *, finished_at=None):
+        """只在替换队列文件成功后发布内存状态；写入错误交给操作入口处理。"""
         path = _store_path()
+        parent = os.path.dirname(path) or "."
+        stamp = self.last_finish_ts if finished_at is None else finished_at
+        text = format_sectioned_txt(items, failed, stamp)
+        os.makedirs(parent, exist_ok=True)
+        tmp = None
         try:
-            self._rebuild_queues()
-            text = _format_sectioned_txt(self.items, self.failed, self.last_finish_ts)
-            parent = os.path.dirname(path) or "."
-            try:
-                os.makedirs(parent, exist_ok=True)
-            except Exception:
-                pass
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            with NamedTemporaryFile(mode="w", dir=parent, delete=False,
+                                    encoding="utf-8", newline="\n", suffix=".tmp") as f:
+                tmp = f.name
                 f.write(text)
             os.replace(tmp, path)
-        except Exception:
-            log.exception("write pre_download.txt failed")
+        except UnicodeEncodeError as exc:
+            raise OSError("队列内容无法保存为 UTF-8 文本") from exc
+        finally:
+            if tmp is not None and os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    log.exception("清理预下载临时文件失败")
+        self.items = items
+        self.failed = failed
+        self.last_finish_ts = stamp
+        self._rebuild_queues()
 
+    def save(self) -> None:
+        self._commit(self.items, self.failed)
 
     def list_platform(self, plat: str) -> List[str]:
         if plat == FAILED_PLAT:
             return list(self.failed)
         return list(self.queues.get(plat) or [])
 
+    def _forget_priority(self, url: str) -> None:
+        line = normalize_line(url)
+        if line and line == getattr(self, "_priority_url", ""):
+            self._priority_url = ""
+
+    def _pin_priority_front(self, items: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+        """编辑器按平台分段重排后，把重新处理的那条留在队头。"""
+        priority = normalize_line(getattr(self, "_priority_url", "") or "")
+        if not priority:
+            return items
+        idx = next((i for i, (_plat, url) in enumerate(items) if url == priority), -1)
+        if idx <= 0:
+            return items
+        picked = items[idx]
+        return [picked] + items[:idx] + items[idx + 1:]
+
     def replace_queues(self, queues: Dict[str, List[str]]) -> None:
-        """整表替换六平台队列 + 无法处理（预处理文件编辑落盘用）；规范化并去空行。"""
-        items: List[Tuple[str, str]] = []
+        """整表替换六平台队列 + 无法处理（预处理文件编辑落盘用）；规范化并去空行。
+
+        分段顺序仍是编辑结果。若刚用「重新处理」把某条放到队头，这里继续把它留在最前。
+        """
+        previous = set(self.items)
+        groups = {plat: deque() for plat in PLATFORMS}
+        trailing = []
         seen = set()
         for k in PLATFORMS:
             raw = (queues or {}).get(k) or []
             if not isinstance(raw, list):
                 raw = []
+            pending = []
             for x in raw:
                 line = normalize_line(str(x))
                 key = (k, line)
                 if not line or key in seen:
                     continue
                 seen.add(key)
-                items.append(key)
+                pending.append(key)
+                if key in previous:
+                    groups[k].append(pending)
+                    pending = []
+            trailing.extend(pending)
+        # 旧记录仍占原平台的位置；插在旧记录前的新行与它一起写入。
+        merged = []
+        for old_item in self.items:
+            plat, _ = old_item
+            if old_item in seen and groups[plat]:
+                merged.extend(groups[plat].popleft())
+        merged.extend(trailing)
+        items = self._pin_priority_front(merged)
         in_queue = {u for _p, u in items}
         failed: List[str] = []
         seen_f = set()
@@ -330,13 +225,27 @@ class PreDownloadStore:
                 continue
             seen_f.add(line)
             failed.append(line)
-        self.items = items
-        self.failed = failed
-        self._rebuild_queues()
-        self.save()
+        self._commit(items, failed)
+        if self._priority_url not in in_queue:
+            self._priority_url = ""
 
     def total_count(self) -> int:
         return len(self.items)
+
+    def requeue(self, plat: str, text: str) -> str:
+        """把这条链接放回普通队列的队头，和复制入队是同一条记录。
+
+        已经在队列里就挪到最前，不另建任务。在「无法处理」里就拿回来。
+        当前有一条正在下时，它还在队列里，收口删掉它之后，下一条就是这一条。
+        返回 "next"（已排到下一条）、"same"（本来就在队头）、""（平台或链接无效）。
+        """
+        items, failed, status = place_in_queue(self.items, self.failed, plat, text)
+        if not status:
+            return ""
+        if status != "same":
+            self._commit(items, failed)
+        self._priority_url = normalize_line(text)
+        return status
 
     def enqueue(self, plat: str, text: str, *, allow_dup: bool = False) -> bool:
         """入队；默认同平台去重。成功返回 True。"""
@@ -347,10 +256,8 @@ class PreDownloadStore:
         if not allow_dup and any(p == plat and u == line for p, u in self.items):
             return False
         # 再次复制同一链接 = 准备重试，从「无法处理」拿回队列
-        self.failed = [u for u in self.failed if u != line]
-        self.items.append((plat, line))
-        self._rebuild_queues()
-        self.save()
+        failed = [u for u in self.failed if u != line]
+        self._commit(self.items + [(plat, line)], failed)
         return True
 
     def remove_at(self, plat: str, index: int) -> Optional[str]:
@@ -360,8 +267,8 @@ class PreDownloadStore:
         if plat == FAILED_PLAT:
             if index >= len(self.failed):
                 return None
-            u = self.failed.pop(index)
-            self.save()
+            u = self.failed[index]
+            self._commit(self.items, self.failed[:index] + self.failed[index + 1:])
             return u
         if plat not in PLATFORMS:
             return None
@@ -370,9 +277,8 @@ class PreDownloadStore:
             if p != plat:
                 continue
             if n == index:
-                self.items.pop(i)
-                self._rebuild_queues()
-                self.save()
+                self._commit(self.items[:i] + self.items[i + 1:], self.failed)
+                self._forget_priority(u)
                 return u
             n += 1
         return None
@@ -382,15 +288,15 @@ class PreDownloadStore:
         if plat == FAILED_PLAT:
             n = len(self.failed)
             if n:
-                self.failed = []
-                self.save()
+                self._commit(self.items, [])
             return n
-        before = len(self.items)
-        self.items = [(p, u) for p, u in self.items if p != plat]
-        n = before - len(self.items)
+        items = [item for item in self.items if item[0] != plat]
+        n = len(self.items) - len(items)
         if n:
-            self._rebuild_queues()
-            self.save()
+            removed = self.queues.get(plat, [])
+            self._commit(items, self.failed)
+            if self._priority_url in removed:
+                self._priority_url = ""
         return n
 
     def pop_next(self) -> Optional[Tuple[str, str]]:
@@ -408,7 +314,7 @@ class PreDownloadStore:
             return self.items[0]
         return None
 
-    def remove_match(self, plat: str, text: str) -> bool:
+    def remove_match(self, plat: str, text: str, *, finished_at=None) -> bool:
         """删除指定平台队列中第一条匹配行（规范化后比较）。成功返回 True。"""
         plat = (plat or "").strip()
         line = normalize_line(text)
@@ -416,9 +322,8 @@ class PreDownloadStore:
             return False
         for i, (p, u) in enumerate(self.items):
             if p == plat and u == line:
-                self.items.pop(i)
-                self._rebuild_queues()
-                self.save()
+                self._commit(self.items[:i] + self.items[i + 1:], self.failed, finished_at=finished_at)
+                self._forget_priority(line)
                 return True
         return False
 
@@ -429,12 +334,9 @@ class PreDownloadStore:
             return False
         if self.items[0][0] != plat:
             return False
-        self.items.append(self.items.pop(0))
-        self._rebuild_queues()
-        self.save()
-        return True
+        return self.move_to_end(*self.items[0])
 
-    def move_to_failed(self, plat: str, text: str) -> bool:
+    def move_to_failed(self, plat: str, text: str, *, finished_at=None) -> bool:
         """解析失败 / 无法下载：移出自动队列，写入「无法处理」。"""
         plat = (plat or "").strip()
         line = normalize_line(text)
@@ -442,11 +344,9 @@ class PreDownloadStore:
             return False
         for index, (queued_plat, record) in enumerate(self.items):
             if queued_plat == plat and record == line:
-                self.items.pop(index)
-                if record not in self.failed:
-                    self.failed.append(record)
-                self._rebuild_queues()
-                self.save()
+                failed = self.failed if record in self.failed else self.failed + [record]
+                self._commit(self.items[:index] + self.items[index + 1:], failed, finished_at=finished_at)
+                self._forget_priority(line)
                 return True
         return False
 
@@ -469,15 +369,12 @@ class PreDownloadStore:
                 break
         if idx is None:
             return False
-        item = self.items.pop(idx)
-        self.items.append(item)
-        self._rebuild_queues()
-        self.save()
+        self._commit(self.items[:idx] + self.items[idx + 1:] + [self.items[idx]], self.failed)
+        self._forget_priority(line)
         return True
 
     def mark_finished(self) -> None:
-        self.last_finish_ts = time.time()
-        self.save()
+        self._commit(self.items, self.failed, finished_at=time.time())
 
     def cooldown_remaining(self) -> float:
         if self.last_finish_ts <= 0:
@@ -487,6 +384,30 @@ class PreDownloadStore:
 
     def can_activate(self) -> bool:
         return self.cooldown_remaining() <= 0 and self.total_count() > 0
+
+
+def place_in_queue(
+    items: List[Tuple[str, str]],
+    failed: List[str],
+    plat: str,
+    text: str,
+) -> Tuple[List[Tuple[str, str]], List[str], str]:
+    """把一条链接放到普通队列最前。不改传入的列表。
+
+    同一链接在各平台和「无法处理」里只留这一份。已经在队头则返回 same。
+    """
+    plat = (plat or "").strip()
+    line = normalize_line(text)
+    old_items = [(str(p), normalize_line(str(u))) for p, u in (items or [])]
+    old_failed = [normalize_line(str(u)) for u in (failed or []) if normalize_line(str(u))]
+    if plat not in PLATFORMS or not line:
+        return old_items, old_failed, ""
+    kept = [(p, u) for p, u in old_items if u != line]
+    new_failed = [u for u in old_failed if u != line]
+    new_items = [(plat, line)] + kept
+    if new_items == old_items and new_failed == old_failed:
+        return new_items, new_failed, "same"
+    return new_items, new_failed, "next"
 
 
 def reclassify_failed(

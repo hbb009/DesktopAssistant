@@ -35,7 +35,7 @@ from utils.flow_layout import FlowLayout, FlowLayoutHost
 from utils.logger import get_logger
 
 log = get_logger(__name__)
-_KEEP_VER_FALLBACK = "v9.20"
+_KEEP_VER_FALLBACK = "v9.21"
 
 
 # ── 前缀符号历史卡片：参照「提示词」分类卡 —— 彩色圆角卡 + 影子拖拽排序 ──
@@ -938,7 +938,7 @@ class PageTextEditor(QWidget):
         self._esc_speak.setEnabled(False)
         self._paint_speak_btns()
         theme.changed.connect(self.refresh_theme)
-        self._install_blank_click_filter()
+        self.destroyed.connect(self._teardown_click_filter)
 
     def minimumSizeHint(self):
         return QSize(0, 0)
@@ -1363,6 +1363,11 @@ class PageTextEditor(QWidget):
                 text = cur + "\n\n" + text
         self._mutate_editor(text, "已接收待编辑文本")
 
+    def append_quick_input(self, text):
+        self._stop_speak()
+        self._mutate_editor(self.editor.toPlainText() + text, "已接收急速输入文本")
+        self.editor.moveCursor(QTextCursor.End)
+
     def focus_editor(self):
         self.editor.setFocus()
         self.editor.activateWindow()
@@ -1601,7 +1606,7 @@ class PageTextEditor(QWidget):
         return public_save_base(prefs if isinstance(prefs, dict) else None)
 
     def _quick_keep(self):
-        """把编辑区原文存到公共目录根：桌面助手v9.20_20261022_14.35_01.txt。"""
+        """把编辑区原文存到公共目录根：桌面助手v9.21_20261022_14.35_01.txt。"""
         raw = self.editor.toPlainText()
         if not (raw or "").strip():
             self._log("编辑区为空，未保存")
@@ -2085,7 +2090,12 @@ class PageTextEditor(QWidget):
             if btn is not None:
                 btn.setToolTip(tip)
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._install_blank_click_filter()
+
     def hideEvent(self, e):
+        self._teardown_click_filter()
         super().hideEvent(e)
         # 只在本页真正离开界面时停（切走、关闭），避免改按钮样式等瞬时 Hide 把朗读掐掉。
         if not self.isVisible():
@@ -2291,10 +2301,6 @@ class PageTextEditor(QWidget):
             return
         app.installEventFilter(self)
         self._click_filter_on = True
-        try:
-            self.destroyed.connect(self._teardown_click_filter)
-        except Exception:
-            pass
 
     def _teardown_click_filter(self, *_):
         if not getattr(self, "_click_filter_on", False):

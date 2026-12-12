@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (
 
 from pages.disk_analysis_map import SpaceMap, type_colors
 from pages.disk_analysis_model import DirectoryModel, Scanner, size_text
-from styles.style_all import theme
+from styles.style_all import theme, tk
 
 
 class ShareDelegate(QStyledItemDelegate):
@@ -18,10 +18,10 @@ class ShareDelegate(QStyledItemDelegate):
         ratio = index.data(Qt.UserRole) or 0
         bar = option.rect.adjusted(2, 2, -2, -2)
         painter.save()
-        painter.fillRect(bar, QColor("#434343" if theme.is_dark else "#e1e1e1"))
+        painter.fillRect(bar, QColor(tk("input_bg")))
         fill = bar.adjusted(0, 0, 0, 0)
         fill.setWidth(round(bar.width() * ratio))
-        painter.fillRect(fill, QColor("#727272" if theme.is_dark else "#b7c5d3"))
+        painter.fillRect(fill, QColor(tk("sel_bg")))
         painter.setPen(Qt.white if theme.is_dark else Qt.black)
         painter.drawText(bar.adjusted(2, 0, -3, 0), Qt.AlignRight | Qt.AlignVCenter, index.data())
         painter.restore()
@@ -159,12 +159,8 @@ class PageDiskAnalysis(QWidget):
         theme.changed.connect(self.refresh_theme)
 
     def refresh_theme(self, *_):
-        if theme.is_dark:
-            frame, surface, head, edge = "#404040", "#303030", "#393939", "#555555"
-            ink, muted, active = "#f4f4f4", "#dddddd", "#505050"
-        else:
-            frame, surface, head, edge = "#eeeeee", "#ffffff", "#e7e7e7", "#bebebe"
-            ink, muted, active = "#222222", "#434343", "#d0d6db"
+        frame, surface, head = tk("bg"), tk("panel"), tk("panel_2")
+        edge, ink, muted, active = tk("border"), tk("text"), tk("text_mut"), tk("sel_bg")
         self.setStyleSheet(f"""
             PageDiskAnalysis {{ background: {frame}; }}
             QLabel {{ background: transparent; color: {ink}; font-size: 12px; }}
@@ -191,7 +187,8 @@ class PageDiskAnalysis(QWidget):
         self.capacity.setStyleSheet(f"border-left: 1px solid {edge}; padding-left: 10px; color: {ink};")
         self.hint.setStyleSheet(f"color: {muted}")
         self.tree.viewport().update()
-        self.map.update()
+        self.map.invalidate()
+
     @staticmethod
     def _header(header, widths):
         header.setStretchLastSection(False)

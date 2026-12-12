@@ -81,9 +81,11 @@ _NAV_COLORS = {
     "gallery":   ("#A855F7", "#9333EA"),   # 紫 · 图集
     "download":  ("#6366F1", "#4F46E5"),   # 靛 · 下载助手
     "boot":      ("#FF8A5B", "#E85D4C"),   # 珊瑚 · 开机员
+    "marks":     ("#3B82F6", "#1D4ED8"),   # 蓝 · 网站集
     "paste":     ("#EAB308", "#CA8A04"),   # 黄 · 粘贴（避开速存绿 / 音频下载青绿）
     "voice":     ("#8B5CF6", "#6D28D9"),   # 紫 · 语音录入（已拆出语音克隆 → 用扬声器声波图标）
     "auk":       ("#F97316", "#C2410C"),   # 橙 · 音频处理（AUK / CosVoice3）
+    "quick_input": ("#38BDF8", "#0284C7"),
     "text_edit": ("#A3E635", "#84CC16"),   # 黄绿 · 文本编辑
     "digital_human":("#E879F9", "#C026D3"),  # 品红 · 数字人
     "prompt":    ("#38BDF8", "#0284C7"),   # 天蓝 · 提示词
@@ -96,9 +98,11 @@ _NAV_COLORS = {
     "dup_clean": ("#14B8A6", "#0D9488"),   # 青 · 同名清理
     "tz_fx":     ("#10B981", "#059669"),
     "ollama":    ("#8B5CF6", "#7C3AED"),   # 紫 · 本地对话（Ollama）   # 翠绿 · 时区汇率（实用工具子页图标）
-    "yun":       ("#F5C400", "#D4A017"),   # 黄 · 文件传输站
+    "ben3":      ("#FB7185", "#E11D48"),   # 玫红 · BEN3 抠图 / 抠视频
+    "yun":       ("#F5C400", "#D4A017"),   # 黄 · 中转站
     "region_rec":("#EF4444", "#DC2626"),   # 录制红 · 区域录屏
     "img_proc":  ("#EC4899", "#DB2777"),   # 品红 · 图片处理
+    "media": ("#0284C7", "#0369A1"),
     "video_proc": ("#0284C7", "#0369A1"),  # 蓝 · 视频处理
     "about":     ("#64748B", "#475569"),   # 石板灰 · 关于
 }
@@ -232,6 +236,17 @@ def _draw_paste(p, s):
     p.drawRoundedRect(QRectF(s * 0.36, s * 0.54, s * 0.22, s * 0.05), 1.0, 1.0)
 
 
+def _draw_quick_input(p, s):
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor("white"), .055*s))
+    p.drawRoundedRect(QRectF(.14*s,.26*s,.72*s,.48*s),.08*s,.08*s)
+    _w(p)
+    for y in (.36,.48):
+        for i in range(5):
+            p.drawRect(QRectF((.23+i*.12)*s,y*s,.067*s,.064*s))
+    p.drawRoundedRect(QRectF(.32*s,.60*s,.36*s,.055*s),1,1)
+
+
 def _draw_text_edit(p, s):
     """文稿 + 横线：文本编辑"""
     # 纸张
@@ -346,15 +361,12 @@ def _draw_sub_usage(p, s):
 
 
 def _draw_shot(p, s):
-    """相机"""
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor("white"), .06*s))
+    p.drawRoundedRect(QRectF(.17*s,.32*s,.66*s,.45*s),.09*s,.09*s)
+    p.drawEllipse(QRectF(.38*s,.42*s,.24*s,.24*s))
     _w(p)
-    p.drawRoundedRect(QRectF(s * 0.20, s * 0.34, s * 0.60, s * 0.40), 3.0, 3.0)
-    p.drawRoundedRect(QRectF(s * 0.34, s * 0.24, s * 0.20, s * 0.14), 2.0, 2.0)
-    # 镜头
-    p.setBrush(QBrush(QColor(255, 255, 255, 90)))
-    p.drawEllipse(QRectF(s * 0.36, s * 0.40, s * 0.28, s * 0.28))
-    _w(p)
-    p.drawEllipse(QRectF(s * 0.42, s * 0.46, s * 0.16, s * 0.16))
+    p.drawRoundedRect(QRectF(.36*s,.21*s,.28*s,.10*s),1,1)
 
 
 def _draw_ratio(p, s):
@@ -440,8 +452,28 @@ def _draw_ollama(p, s):
         p.drawEllipse(QPointF(s * cx, s * 0.45), s * 0.04, s * 0.04)
 
 
+def _draw_ben3(p, s):
+    """人像 + 四角取景框：BEN3 抠图 / 抠视频"""
+    pen = QPen(QColor("#FFFFFF"), max(1.4, s * 0.07))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    a, b, ln = s * 0.20, s * 0.80, s * 0.14
+    for x, y, dx, dy in ((a, a, 1, 1), (b, a, -1, 1), (a, b, 1, -1), (b, b, -1, -1)):
+        p.drawLine(QPointF(x, y), QPointF(x + dx * ln, y))
+        p.drawLine(QPointF(x, y), QPointF(x, y + dy * ln))
+    _w(p)
+    p.drawEllipse(QPointF(s * 0.50, s * 0.41), s * 0.10, s * 0.10)
+    path = QPainterPath()
+    path.moveTo(s * 0.30, s * 0.72)
+    path.quadTo(s * 0.50, s * 0.46, s * 0.70, s * 0.72)
+    path.closeSubpath()
+    p.drawPath(path)
+
+
 def _draw_yun(p, s):
-    """箱子 + 斜箭头：文件传输站"""
+    """箱子 + 斜箭头：中转站"""
     _w(p)
     p.drawRoundedRect(QRectF(s * 0.18, s * 0.48, s * 0.36, s * 0.28), 2.0, 2.0)
     pen = QPen(QColor("#FFFFFF"), max(1.6, s * 0.075))
@@ -514,6 +546,24 @@ def _draw_boot(p, s):
     p.drawLine(QPointF(s * 0.50, s * 0.22), QPointF(s * 0.50, s * 0.46))
 
 
+def _draw_marks(p, s):
+    """书签丝带：矩形加底部 V 形缺口。"""
+    path = QPainterPath()
+    left = s * 0.34
+    right = s * 0.66
+    top = s * 0.20
+    bottom = s * 0.80
+    path.moveTo(left, top)
+    path.lineTo(right, top)
+    path.lineTo(right, bottom)
+    path.lineTo(s * 0.50, s * 0.64)
+    path.lineTo(left, bottom)
+    path.closeSubpath()
+    p.setPen(Qt.NoPen)
+    p.setBrush(QBrush(QColor("#FFFFFF")))
+    p.drawPath(path)
+
+
 def _draw_video_proc(p, s):
     """画面框 + 声波：从视频抽出音频。"""
     _w(p)
@@ -555,10 +605,12 @@ _DRAWERS = {
     "gallery": _draw_gallery,
     "download": _draw_download,
     "boot": _draw_boot,
+    "marks": _draw_marks,
     "paste": _draw_paste,
     "voice": _draw_voice_clone,
     "auk": _draw_auk,
     "text_edit": _draw_text_edit,
+    "quick_input": _draw_quick_input,
     "digital_human": _draw_digital_human,
     "prompt": _draw_prompt,
     "points": _draw_points,
@@ -570,17 +622,19 @@ _DRAWERS = {
     "dup_clean": _draw_dup_clean,
     "tz_fx": _draw_tz_fx,
     "ollama": _draw_ollama,
+    "ben3": _draw_ben3,
     "yun": _draw_yun,
     "region_rec": _draw_region_rec,
     "img_proc": _draw_img_proc,
+    "media": _draw_video_proc,
     "video_proc": _draw_video_proc,
     "about": _draw_about,
 }
 
 
-def _raster_nav(key: str, px: int) -> QPixmap:
+def _raster_nav(key: str, px: int, on=True) -> QPixmap:
     px = max(1, int(px))
-    cache_key = ("nav", key, px)
+    cache_key = ("nav", key, px, on)
     hit = _RASTER_CACHE.get(cache_key)
     if hit is not None:
         return hit
@@ -588,7 +642,14 @@ def _raster_nav(key: str, px: int) -> QPixmap:
     pm.fill(Qt.transparent)
     p = _new_painter(pm)
     s = float(px)
-    c0, c1 = side_nav_colors(key)
+    # Badge tints are independent from the original switch colors.
+    c0, c1 = {
+        "quick_input": ("#539cff", "#2563eb"),
+        "text_edit": ("#ffda51", "#e9a619"), "media": ("#478bff", "#1463e5"),
+        "disk_analysis": ("#558aff", "#2163cf"), "paste": ("#ffba51", "#e68613"),
+    }.get(key, side_nav_colors(key))
+    if not on:
+        c0, c1 = "#adadb2", "#707077"
     _fill_badge(p, s, c0, c1)
     drawer = _DRAWERS.get(key)
     if drawer:
@@ -675,11 +736,79 @@ def paint_header_clock_icon(size: int = 18, color: str = "#9fb0d7") -> QIcon:
     return QIcon(_BlitIconEngine(lambda px, c=col: _raster_clock(px, c), size))
 
 
-def paint_side_nav_icon(key: str, size: int = 20) -> QIcon:
+def _raster_bubble(px: int, enabled: bool) -> QPixmap:
+    """对话气泡图标：开=青绿到靛蓝渐变；关=灰冷色，像冻结。"""
+    px = max(1, int(px))
+    cache_key = ("bubble", px, bool(enabled))
+    hit = _RASTER_CACHE.get(cache_key)
+    if hit is not None:
+        return hit
+    pm = QPixmap(px, px)
+    pm.fill(Qt.transparent)
+    p = _new_painter(pm)
+    s = float(px)
+
+    body = QPainterPath()
+    body.addRoundedRect(QRectF(s * 0.12, s * 0.10, s * 0.76, s * 0.58), s * 0.16, s * 0.16)
+    tail = QPainterPath()
+    tail.moveTo(s * 0.30, s * 0.60)
+    tail.lineTo(s * 0.22, s * 0.88)
+    tail.lineTo(s * 0.50, s * 0.62)
+    tail.closeSubpath()
+    shape = body.united(tail)
+
+    if enabled:
+        g = QLinearGradient(s * 0.18, s * 0.10, s * 0.86, s * 0.78)
+        g.setColorAt(0.0, QColor("#38BDF8"))
+        g.setColorAt(0.45, QColor("#6366F1"))
+        g.setColorAt(1.0, QColor("#F59E0B"))
+        p.setBrush(QBrush(g))
+        p.setPen(QPen(QColor("#1E3A8A"), max(1.0, s * 0.06)))
+        p.drawPath(shape)
+        # 高光
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(QColor(255, 255, 255, 90)))
+        p.drawEllipse(QRectF(s * 0.22, s * 0.16, s * 0.28, s * 0.16))
+        # 气泡内三道短横，像文字
+        pen = QPen(QColor(255, 255, 255, 230), max(1.2, s * 0.07))
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        y0 = s * 0.28
+        for i, w in enumerate((0.42, 0.34, 0.26)):
+            y = y0 + i * s * 0.10
+            p.drawLine(QPointF(s * 0.28, y), QPointF(s * (0.28 + w), y))
+    else:
+        p.setBrush(QBrush(QColor("#64748B")))
+        p.setPen(QPen(QColor("#475569"), max(1.0, s * 0.06)))
+        p.drawPath(shape)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(QColor(15, 23, 42, 40)))
+        p.drawEllipse(QRectF(s * 0.22, s * 0.16, s * 0.28, s * 0.16))
+        pen = QPen(QColor("#CBD5E1"), max(1.2, s * 0.07))
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        y0 = s * 0.28
+        for i, w in enumerate((0.42, 0.34, 0.26)):
+            y = y0 + i * s * 0.10
+            p.drawLine(QPointF(s * 0.28, y), QPointF(s * (0.28 + w), y))
+
+    p.end()
+    _RASTER_CACHE[cache_key] = pm
+    return pm
+
+
+def paint_header_bubble_icon(size: int = 18, enabled: bool = True) -> QIcon:
+    """顶栏「气泡」开关：开=彩色对话泡，关=灰色冻结。"""
+    size = max(14, int(size))
+    on = bool(enabled)
+    return QIcon(_BlitIconEngine(lambda px, e=on: _raster_bubble(px, e), size))
+
+
+def paint_side_nav_icon(key: str, size: int = 20, *, on=True) -> QIcon:
     """绘制侧栏导航彩色图标。key 见 _NAV_COLORS / _DRAWERS。"""
     size = max(14, int(size))
     k = str(key or "")
-    return QIcon(_BlitIconEngine(lambda px, kk=k: _raster_nav(kk, px), size))
+    return QIcon(_BlitIconEngine(lambda px, kk=k: _raster_nav(kk, px, on), size))
 
 
 def side_nav_icon_size() -> QSize:

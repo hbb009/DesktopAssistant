@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 from pages.page_douyin import DouyinProgressLine
 
 from styles.style_all import (
+    ThemedTabPage,
     theme,
     fmt,
     tk,
@@ -4725,6 +4726,120 @@ def _build_gallery_record_bar(page, *, visible: bool = True) -> QWidget:
     return bar
 
 
+def _gallery_card_scroll(page):
+    """图源卡真正画在哪个滚动区。
+
+    pixiv / hitomi / nhentai 把布局借到可见页之后，隐藏页自己的滚动区宽度是 0。
+    还按那个宽度去算，可见列表的高度会停在空白边距，卡片被裁没。
+    """
+    lay = getattr(page, "_card_layout", None)
+    host = lay.parentWidget() if lay is not None else None
+    own = getattr(page, "card_scroll", None)
+    if host is not None and (own is None or own.widget() is not host):
+        w = host.parent()
+        while w is not None and not isinstance(w, QScrollArea):
+            w = w.parent()
+        if isinstance(w, QScrollArea):
+            return w
+    return own
+
+
+def _gallery_relayout_cards(page):
+    sc = _gallery_card_scroll(page)
+    lay = getattr(page, "_card_layout", None)
+    if sc is None or lay is None:
+        return
+    inner = sc.widget()
+    if inner is None:
+        return
+    lay.invalidate()
+    for _ in range(2):
+        w = max(1, sc.viewport().width() or sc.width() or inner.width() or 1)
+        need_h = max(0, int(lay.heightForWidth(w)))
+        if inner.minimumHeight() != need_h:
+            inner.setMinimumHeight(need_h)
+        inner.updateGeometry()
+    inner.update()
+    try:
+        sc.viewport().update()
+    except Exception:
+        pass
+
+
+def _gallery_push_pending_card(page, item: dict):
+    """下载队列里多一张还没落盘的图，图源列表就多一张卡。"""
+    if not isinstance(item, dict):
+        return None
+    name = str(item.get("name") or item.get("index") or "").strip()
+    if not name:
+        return None
+    by = getattr(page, "_card_by_name", None)
+    if not isinstance(by, dict):
+        page._card_by_name = {}
+        by = page._card_by_name
+    if name in by:
+        return by[name]
+    stems = getattr(page, "_stream_stems", None)
+    if stems is not None and _stem_hit(stems, name):
+        return None
+    card = GalleryNameCard(item)
+    card.set_downloaded(False)
+    card.set_selected(True)
+    if not isinstance(getattr(page, "_name_cards", None), list):
+        page._name_cards = []
+    page._name_cards.append(card)
+    by[name] = card
+    lay = getattr(page, "_card_layout", None)
+    if lay is not None:
+        lay.addWidget(card)
+    # 父控件已经显示时，setParent 会把新卡藏起来。
+    # FlowLayout 会跳过隐藏项，列表高度就停在空白，看起来像没卡。
+    card.show()
+    try:
+        page._relayout_name_cards()
+    except Exception:
+        pass
+    return card
+
+
+def _gallery_drop_done_card(page, name: str) -> bool:
+    """这一张已经下完：从列表拿走，后面的卡补上。"""
+    name = str(name or "").strip()
+    if not name:
+        return False
+    by = getattr(page, "_card_by_name", None) or {}
+    card = by.get(name)
+    if card is None:
+        return False
+    try:
+        del page._card_by_name[name]
+    except Exception:
+        pass
+    names = getattr(page, "_name_cards", None)
+    if isinstance(names, list):
+        try:
+            names.remove(card)
+        except ValueError:
+            pass
+    lay = getattr(page, "_card_layout", None)
+    if lay is not None:
+        try:
+            lay.removeWidget(card)
+        except Exception:
+            pass
+    try:
+        card.hide()
+        card.setParent(None)
+        card.deleteLater()
+    except Exception:
+        pass
+    try:
+        page._relayout_name_cards()
+    except Exception:
+        pass
+    return True
+
+
 class _GalleryEHentaiPage(QWidget):
     """网页图集：解析图源 + 一键下载。（原 PageGallery 主体，现作为「e-hentai.org」分页内容）"""
 
@@ -4989,20 +5104,7 @@ class _GalleryEHentaiPage(QWidget):
         结果：只能看到前 2～3 行、无纵向滚动条，表现为「内容卡显示不全」。
         两遍计算：滚动条出现后视口变窄，行数可能增加。
         """
-        sc = getattr(self, "card_scroll", None)
-        lay = getattr(self, "_card_layout", None)
-        if sc is None or lay is None:
-            return
-        inner = sc.widget()
-        if inner is None:
-            return
-        lay.invalidate()
-        for _ in range(2):
-            w = max(1, sc.viewport().width() or sc.width() or inner.width() or 1)
-            need_h = max(0, int(lay.heightForWidth(w)))
-            if inner.minimumHeight() != need_h:
-                inner.setMinimumHeight(need_h)
-            inner.updateGeometry()
+        _gallery_relayout_cards(self)
 
     # ── 主题 / 日志 ──────────────────────────────────────────────────────────
 
@@ -5564,6 +5666,7 @@ class _GalleryEHentaiPage(QWidget):
         self._stream_title = ""
         self._stream_source = ""
         self._stream_buffer = []
+        self._stream_stems = None
 
     def _disk_has_all_pages(self, title: str, filecount: int) -> bool:
         """作品目录里 0001..filecount 是否都还有文件。删掉之后必须返回 False。"""
@@ -5611,6 +5714,8 @@ class _GalleryEHentaiPage(QWidget):
                 q.put_nowait(dict(it))
             except Exception:
                 pass
+            else:
+                _gallery_push_pending_card(self, it)
 
     def _close_stream_feed(self):
         q = getattr(self, "_stream_q", None)
@@ -5648,6 +5753,7 @@ class _GalleryEHentaiPage(QWidget):
             return
         folder = gallery_folder_path(self._save_root(), title or "gallery")
         stems = folder_image_stems(folder)
+        self._stream_stems = stems
         have = sum(1 for n in range(1, filecount + 1) if _stem_hit(stems, f"{n:04d}"))
         if have >= filecount:
             self._stream_hold = True
@@ -5692,7 +5798,16 @@ class _GalleryEHentaiPage(QWidget):
         try:
             q.put_nowait(dict(item))
         except Exception:
-            pass
+            return
+        _gallery_push_pending_card(self, item)
+
+    def _sync_stream_cards(self, images: list):
+        """解析收口只补还没落盘、列表里也没有的页。已经刷掉的不要再画回来。"""
+        stems = folder_image_stems(self._gallery_dir())
+        self._stream_stems = stems
+        for it in images or []:
+            if isinstance(it, dict):
+                _gallery_push_pending_card(self, it)
 
     def _open_stream_worker(self) -> bool:
         if self._dl_worker and self._dl_worker.isRunning():
@@ -6630,8 +6745,7 @@ class _GalleryEHentaiPage(QWidget):
             return
 
         if getattr(self, "_stream_active", False) and not getattr(self, "_fill_only_names", None):
-            imgs = info.get("images") or []
-            self._fill_name_cards(imgs)
+            self._sync_stream_cards(info.get("images") or [])
             self._update_action_buttons()
             self._auto_dl = False
             self._close_stream_feed()
@@ -7065,6 +7179,7 @@ class _GalleryEHentaiPage(QWidget):
             self._name_cards.append(card)
             self._card_by_name[name] = card
             self._card_layout.addWidget(card)
+            card.show()
         total = len(self._name_cards)
         if total:
             self._set_status(
@@ -7107,20 +7222,7 @@ class _GalleryEHentaiPage(QWidget):
             )
 
     def _on_item_done(self, name: str):
-        card = (self._card_by_name or {}).get(name)
-        if card is not None:
-            card.set_downloaded(True, keep_selected=False)
-        if self._card_by_name:
-            done_n = sum(
-                1 for c in self._card_by_name.values()
-                if getattr(c, "_downloaded", False)
-            )
-            total = len(self._card_by_name)
-            pct = int(done_n * 100 / max(1, total))
-            self._set_status(
-                f"{pct}% · 已下 {done_n}/{total}",
-                self._progress_gradient_color(pct),
-            )
+        _gallery_drop_done_card(self, name)
         # 序列补全气泡：单张成功/跳过累加
         if getattr(self, "_fill_only_names", None) is not None or getattr(
             self, "_fill_active_once", False
@@ -7518,12 +7620,12 @@ def _paint_pixiv_icon(size: int = 20, selected: bool = True, dark: bool = True) 
 
 
 def _apply_gallery_tab_bg(widget, object_name: str):
-    """子页底色对齐 Tab pane（panel_2）。"""
+    """子页透出下载助手背景。"""
     widget.setObjectName(object_name)
     widget.setAttribute(Qt.WA_StyledBackground, True)
-    widget.setAutoFillBackground(True)
+    widget.setAutoFillBackground(False)
     widget.setStyleSheet(
-        f"#{object_name}{{background:{tk('panel_2')};border:none;}}"
+        f"#{object_name}{{background:transparent;border:none;}}"
     )
 
 
@@ -7762,20 +7864,7 @@ class _GalleryPixivPage(QWidget):
 
     def _relayout_name_cards(self):
         """批量增删内容卡后强制刷新滚动区内容高度（与 EH 页同因）。"""
-        sc = getattr(self, "card_scroll", None)
-        lay = getattr(self, "_card_layout", None)
-        if sc is None or lay is None:
-            return
-        inner = sc.widget()
-        if inner is None:
-            return
-        lay.invalidate()
-        for _ in range(2):
-            w = max(1, sc.viewport().width() or sc.width() or inner.width() or 1)
-            need_h = max(0, int(lay.heightForWidth(w)))
-            if inner.minimumHeight() != need_h:
-                inner.setMinimumHeight(need_h)
-            inner.updateGeometry()
+        _gallery_relayout_cards(self)
 
     def refresh_theme(self, *_):
         restyle_folder_path_edit(self.save_edit, getattr(self, "_sv_icon", None))
@@ -8379,7 +8468,7 @@ class _GalleryPixivPage(QWidget):
         """同名目录：只要保存根下已有同名文件夹，本次下载改用「原名01」…「原名99」。
 
         不同作品常撞同一标题；旧逻辑按文件名续下，会把新作品混进旧目录。
-        序列补全必须写回原目录，不走这套。下完仍按文件大小比对，真重复则删新目录。
+        序列补全必须写回原目录，不走这套。下完核对完整目录和文件内容，相同才删新目录。
         """
         images = list(images or [])
         save_dir = self._save_root()
@@ -8412,7 +8501,7 @@ class _GalleryPixivPage(QWidget):
         self._dup_compare_dir = folder
         self._log(
             f"目录「{old_leaf}」已存在：本次下载改为「{new_leaf}」，"
-            "完成后按文件大小判定是否真重复",
+            "完成后比对图集内容，相同才去重",
             "blue",
         )
         return {"title": new_leaf, "skip_existing": True}
@@ -8803,7 +8892,7 @@ class _GalleryPixivPage(QWidget):
         self._emit_nav_progress(True, pct, mode="progress")
 
     def _maybe_dedupe_renamed_dir(self, folder: str) -> str:
-        """另存目录下完后按各文件大小比对；真重复则删新目录。"""
+        """另存目录下完后核对目录结构和每个文件的内容，相同才删新目录。"""
         can = getattr(self, "_dup_compare_dir", "") or ""
         self._dup_compare_dir = ""
         if not can or not folder or not os.path.isdir(folder):
@@ -8885,20 +8974,7 @@ class _GalleryPixivPage(QWidget):
                     set_batch_progress_note("失败")
 
     def _on_item_done(self, name: str):
-        card = (self._card_by_name or {}).get(name)
-        if card is not None:
-            card.set_downloaded(True, keep_selected=False)
-        if self._card_by_name:
-            done_n = sum(
-                1 for c in self._card_by_name.values()
-                if getattr(c, "_downloaded", False)
-            )
-            total = len(self._card_by_name)
-            pct = int(done_n * 100 / max(1, total))
-            self._set_status(
-                f"{pct}% · 已下 {done_n}/{total}",
-                self._progress_gradient_color(pct),
-            )
+        _gallery_drop_done_card(self, name)
 
     def _on_dl_detail(self, detail: dict):
         """记录失败项，并把刷新后的 url 写回 _info，方便下次补全。"""
@@ -9059,6 +9135,7 @@ class _GalleryPixivPage(QWidget):
             self._name_cards.append(card)
             self._card_by_name[name] = card
             self._card_layout.addWidget(card)
+            card.show()
         total = len(self._name_cards)
         if total:
             self._set_status(
@@ -9549,7 +9626,7 @@ class _GalleryHitomiPage(_GalleryPixivPage):
         if _should_skip_by_record(self, zip_name):
             self._mark_already_downloaded(zip_name)
             return
-        # 与抖音相同：不弹窗。同名 zip 先加序号打包，下完按大小判定真重复。
+        # 与抖音相同：不弹窗。同名 zip 先加序号打包，下完比对实际内容。
         # 有未完成暂存时不改名，否则接着下会写进另一个目录。
         skip_existing = False
         self._dup_compare_zip = ""
@@ -9566,7 +9643,7 @@ class _GalleryHitomiPage(_GalleryPixivPage):
                     self._dup_compare_zip = canonical
                     self._log(
                         f"同名 zip 已存在 → 改存为 {os.path.basename(new_zip)}，"
-                        "完成后按大小判定是否真重复",
+                        "完成后比对文件内容，相同才去重",
                         "blue",
                     )
             except Exception as e:
@@ -9807,7 +9884,7 @@ class _GalleryNhentaiPage(_GalleryHitomiPage):
                     self._dup_compare_zip = canonical
                     self._log(
                         f"同名 zip 已存在 → 改存为 {os.path.basename(new_zip)}，"
-                        "完成后按大小判定是否真重复",
+                        "完成后比对文件内容，相同才去重",
                         "blue",
                     )
             except Exception as e:
@@ -9902,7 +9979,7 @@ def _paint_hitomi_icon(size: int = 20, selected: bool = True, dark: bool = True)
 _GALLERY_MIRROR_KEYS = ("pixiv", "hitomi", "nhentai")
 
 
-class PageGallery(QWidget):
+class PageGallery(ThemedTabPage):
     """图集下载：界面是原来的 e-hentai.org。
 
     pixiv、hitomi.la、nhentai.net 仍用各自的页面对象解析和下载，控件画在这一页上。
@@ -10039,7 +10116,6 @@ class PageGallery(QWidget):
         except Exception:
             pass
 
-        theme.changed.connect(self.refresh_theme)
 
     def _attach_visible_mirror(self, page, key: str):
         """隐藏页的日志和状态抄到当前这一页。解析和下载仍在原来的页面对象里跑。"""

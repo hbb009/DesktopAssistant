@@ -118,9 +118,12 @@ def create_task(parent,workflow,mode,paths,instruction,config,options=None,cance
                 node=b.add('web_fetch',url=url,catalog=mode=='catalog')
                 b.add('web_export',[node])
         elif workflow=='documents':
-            if mode not in DOC_MODES:
+            from ..pair_edit import PAIR, FOLLOW, build_steps
+            if mode in (PAIR, FOLLOW):
+                build_steps(b, sources, mode, options)
+            elif mode not in DOC_MODES:
                 raise NeedsInput('请选择支持的文档操作。')
-            if mode in ('summary','rewrite','proofread','translate','extract'):
+            elif mode in ('summary','rewrite','proofread','translate','extract'):
                 for source in sources:
                     text=store.path(source['snapshot']).read_bytes().decode('utf-8')
                     parts=[]

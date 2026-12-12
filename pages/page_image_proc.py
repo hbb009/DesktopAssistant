@@ -6,8 +6,8 @@ page_image_proc.py  —  图片处理
 
 布局（比例锁定，随窗口缩放，分区不可拖拽改）：
   · 上 60% / 下 40%
-  · 上：左 70%（拖放 / 粘贴 / 选图 / 预览） / 右 30%（缩小 · 放大 · 切割 · 抠图 · 更多修改；点中激活，其余冻结；底栏格式+保存）
-  · 下：全宽「输出预览」——纵向滚动图片卡（文件名 / 分辨率·大小同行），单击打开输出目录
+  · 上：左 70%（拖放 / 粘贴 / 选图 / OCR / 预览） / 右 30%（缩小 · 放大 · 切割 · 抠图 · 更多修改；点中激活，其余冻结；底栏格式+保存）
+  · 下：全宽「输出预览」——纵向滚动图片卡（文件名 / 分辨率·大小同行），单击在图片预览区查看
 
 输出目录：公共保存根下 ImageProc；偏好：records/user.txt → image_proc 段。
 JPG 固定最高品质（quality=100），无品质控件。
@@ -19,9 +19,13 @@ import io
 import os
 import re
 import subprocess
+import threading
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 from collections import deque
 from datetime import datetime
+import hashlib
 from typing import List, Optional, Tuple
 
 from PyQt5.QtCore import Qt, QSize, QUrl, QTimer, pyqtSignal, QThread, QRectF, QPointF, QEvent
@@ -32,7 +36,8 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFileDialog,
     QRadioButton, QButtonGroup, QSizePolicy, QApplication, QScrollArea,
-    QFrame, QGridLayout, QLayout, QToolButton,
+    QFrame, QGridLayout, QLayout, QToolButton, QDialog, QTextEdit, QMessageBox,
+    QCheckBox,
 )
 
 from styles.style_all import (
@@ -45,6 +50,8 @@ from styles.style_all import (
     BTN_DOWNLOAD_QSS,
     theme,
     tk,
+    set_message_box_selectable,
+    attach_ok_auto_close,
     CARD_LEFT_GAP,
     CARD_TOP_GAP,
     CARD_RIGHT_GAP,
@@ -63,6 +70,9 @@ log = get_logger(__name__)
 # 支持的输入扩展
 _IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
 _IMG_FILTER = "图片 (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.gif);;所有文件 (*.*)"
+
+# 与 ui_main / page_paste 相同：程序自己写入剪贴板时带上，避免再被自动粘贴吃回去
+_HISTORY_COPY_MIME = "application/x-desktop-assistant-history-copy"
 
 # JPG 最高品质（本页凡写 JPG 统一使用，不暴露滑条）
 _JPG_QUALITY = 100
@@ -150,41 +160,29 @@ def _mime_is_image(fmt: str) -> bool:
 
 
 def _clipboard_image():
-    """剪贴板里的图。先用复制的文件原件，再读位图。没有图时返回 None。"""
+    """只读取图片内容。资源管理器的文件操作即使附带缩略图也跳过。"""
     cb = QApplication.clipboard()
     if cb is None:
         return None
-    # 先把位图拷出来。后面再读 mime 时，Windows 剪贴板可能把上一次的句柄作废。
-    try:
-        qimg = cb.image()
-    except Exception:
-        qimg = None
-    if qimg is not None and (qimg.isNull() or qimg.width() <= 0 or qimg.height() <= 0):
-        qimg = None
-    try:
-        pm = None if qimg is not None else cb.pixmap()
-    except Exception:
-        pm = None
-    md = None
     try:
         md = cb.mimeData()
+        if md is None or any(url.isLocalFile() for url in md.urls()):
+            return None
+        formats = md.formats()
+        file_formats = {"shell idlist array", "filename", "filenamew", "filegroupdescriptor",
+                        "filegroupdescriptorw", "preferred dropeffect", "cf_hdrop"}
+        for fmt in formats:
+            native = fmt.lower().partition(";value=")[2].strip('"')
+            if native in file_formats or fmt.lower() in file_formats:
+                return None
+        if md.hasImage():
+            img = md.imageData()
+            if isinstance(img, QPixmap):
+                img = img.toImage()
+            if isinstance(img, QImage) and not img.isNull():
+                return img.copy()
     except Exception:
-        md = None
-    if md is not None and md.hasUrls():
-        for url in md.urls():
-            p = url.toLocalFile()
-            if p and os.path.isfile(p) and os.path.splitext(p)[1].lower() in _IMG_EXTS:
-                return ("path", p)
-    if qimg is not None:
-        return ("image", qimg)
-    if pm is not None and not pm.isNull():
-        return ("image", pm.toImage())
-    if md is None:
         return None
-    try:
-        formats = [str(f) for f in (md.formats() or [])]
-    except Exception:
-        formats = []
     for fmt in formats:
         if not _mime_is_image(fmt):
             continue
@@ -196,8 +194,81 @@ def _clipboard_image():
             continue
         im = QImage()
         if im.loadFromData(raw) and not im.isNull() and im.width() > 0:
-            return ("image", im)
+            return im
     return None
+
+
+def _pref_bool(value, default: bool = False) -> bool:
+    """user.txt 里的开关：兼容 bool / 0-1 / true-false。"""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    s = str(value).strip().lower()
+    if s in ("1", "true", "yes", "on", "y"):
+        return True
+    if s in ("0", "false", "no", "off", "n", ""):
+        return False
+    return default
+
+
+def _clipboard_seq():
+    """Windows 剪贴板世代号；读失败时返回 None。"""
+    try:
+        import ctypes
+        return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+    except Exception:
+        return None
+
+
+def _clipboard_fingerprint(img) -> Optional[tuple]:
+    """当前剪贴板图片的廉价指纹：(世代号, 内容标识)。"""
+    seq = _clipboard_seq()
+    if img is None or img.isNull():
+        return None
+    w, h = int(img.width()), int(img.height())
+    digest = ""
+    try:
+        nbytes = int(img.byteCount()) if hasattr(img, "byteCount") else int(img.sizeInBytes())
+        ptr = img.constBits() if hasattr(img, "constBits") else img.bits()
+        try:
+            ptr.setsize(nbytes)
+        except Exception:
+            pass
+        raw = bytes(ptr) if nbytes > 0 else b""
+        hh = hashlib.sha1()
+        hh.update(("%dx%d:%d" % (w, h, len(raw))).encode("ascii"))
+        if raw:
+            hh.update(raw[:4096])
+            if len(raw) > 8192:
+                mid = len(raw) // 2
+                hh.update(raw[mid:mid + 4096])
+                hh.update(raw[-4096:])
+            elif len(raw) > 4096:
+                hh.update(raw[4096:])
+        digest = hh.hexdigest()
+    except Exception:
+        try:
+            digest = "ck:%s" % int(img.cacheKey())
+        except Exception:
+            digest = "%dx%d" % (w, h)
+    return (seq, ("image", w, h, digest))
+
+
+
+def _clip_content_reliable(content) -> bool:
+    """路径或像素哈希可用时，比世代号更准。"""
+    if not content:
+        return False
+    kind = content[0] if isinstance(content, tuple) else None
+    if kind == "path":
+        return True
+    if kind == "image" and len(content) >= 4:
+        digest = str(content[3] or "")
+        return bool(digest) and not digest.startswith("ck:")
+    return False
 
 
 def _src_stem(path: str) -> str:
@@ -691,7 +762,7 @@ def _format_badge_text(path: str) -> str:
 
 
 class OutputImageCard(QFrame):
-    """输出预览卡：完整缩略图 + 文件名 / 分辨率·体积同行；单击打开目录。"""
+    """输出预览卡：完整缩略图 + 文件名 / 分辨率·体积同行；单击在图片预览区查看。"""
 
     THUMB_W = 120
     THUMB_H = 90
@@ -710,6 +781,7 @@ class OutputImageCard(QFrame):
     def __init__(self, path: str, parent=None, *, preview=None):
         super().__init__(parent)
         self.path = path
+        self.setToolTip("点击在图片预览区查看")
         self.setFixedSize(self.CARD_W, self.CARD_H)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -1076,6 +1148,8 @@ class _OutputPreviewWorker(QThread):
 
 
 class _ImagePreview(QLabel):
+    pick_requested = pyqtSignal()
+    locate_requested = pyqtSignal()
     paths_dropped = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -1087,7 +1161,8 @@ class _ImagePreview(QLabel):
         self.setMinimumSize(120, 120)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setAcceptDrops(True)
-        self.setToolTip("拖入图片，或按 Ctrl+V 粘贴")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.show_empty()
 
     def hasHeightForWidth(self):
@@ -1109,10 +1184,40 @@ class _ImagePreview(QLabel):
         self.setStyleSheet(f"QLabel{{{style}padding:0;}}")
 
     def show_empty(self):
+        self.setToolTip("点击选择图片，拖入图片，或按 Ctrl+V 粘贴")
         self._src = None
         self._checker = False
         self._apply_style()
-        self.setPixmap(file_drop_pixmap(self))
+        self.clear()
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._src is not None:
+            return
+        icon = file_drop_pixmap(self, 32)
+        line_height = self.fontMetrics().height()
+        top = (self.height() - icon.height() - 8 - line_height) // 2
+        painter = QPainter(self)
+        painter.drawPixmap((self.width() - icon.width()) // 2, top, icon)
+        painter.setPen(QColor(tk("text_mut")))
+        painter.drawText(0, top + icon.height() + 8, self.width(), line_height,
+                         Qt.AlignCenter, "拖入图片，或点击选择")
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            if self._src is None:
+                self.pick_requested.emit()
+            else:
+                self.locate_requested.emit()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.pick_requested.emit()
+            return
+        super().keyPressEvent(event)
 
     @staticmethod
     def _checkerboard(w: int, h: int, cell: int = 10) -> QPixmap:
@@ -1134,7 +1239,7 @@ class _ImagePreview(QLabel):
         pm = QPixmap(path)
         # 仅 PNG 文件走灰白格（抠图结果也是 .png）
         checker = os.path.splitext(path or "")[1].lower() == ".png"
-        return self.set_pixmap(pm, checker=checker)
+        return not pm.isNull() and self.set_pixmap(pm, checker=checker)
 
     def set_pixmap(self, pm: QPixmap, checker: Optional[bool] = None) -> bool:
         if pm is None or pm.isNull():
@@ -1142,6 +1247,7 @@ class _ImagePreview(QLabel):
             return False
         was_empty = self._src is None
         self._src = pm
+        self.setToolTip("点击定位源文件，按 Enter 选择其他图片")
         if was_empty:
             self._apply_style()
         if checker is None:
@@ -1803,8 +1909,235 @@ class _RatioCol(QWidget):
             self._placing = False
 
 
+class _ImgProcOcrWorker(QThread):
+    """仅接收磁盘路径；禁止把 QPixmap / QWidget 传入子线程。"""
+
+    finished_ok = pyqtSignal(str, str)  # text, engine
+    finished_err = pyqtSignal(str)
+
+    def __init__(self, png_path: str, *, cleanup: bool = True, parent=None):
+        super().__init__(parent)
+        self._path = png_path
+        self._cleanup = bool(cleanup)
+        self._cancel = False
+
+    def stop(self):
+        self._cancel = True
+        try:
+            self.requestInterruption()
+        except Exception:
+            pass
+
+    def run(self):
+        path = self._path
+        try:
+            if self._cancel or self.isInterruptionRequested():
+                return
+            from utils.ocr_util import ocr_image_path
+            text, eng = ocr_image_path(path)
+            if self._cancel or self.isInterruptionRequested():
+                return
+            self.finished_ok.emit(text, eng)
+        except Exception as e:
+            if not self._cancel:
+                self.finished_err.emit("%s: %s" % (type(e).__name__, e))
+        finally:
+            if self._cleanup and path:
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+
+
+class _ImgProcOcrDialog(QDialog):
+    """提取文字结果窗：可编辑文本 + 复制全部，样式跟随当前主题。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("提取文字")
+        self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
+        self.setMinimumSize(420, 320)
+        self.resize(480, 380)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        self.lbl = QLabel("引擎：…")
+        self.lbl.setWordWrap(False)
+        self.lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.led = QLabel("识别中")
+        self.led.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        head.addWidget(self.lbl, 1)
+        head.addWidget(self.led, 0, Qt.AlignRight | Qt.AlignVCenter)
+        lay.addLayout(head)
+        self.edit = QTextEdit()
+        self.edit.setReadOnly(False)
+        self.edit.setPlaceholderText("识别结果将显示在这里…")
+        lay.addWidget(self.edit, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.btn_copy = QPushButton("复制全部")
+        self.btn_copy.setObjectName("primary")
+        self.btn_copy.clicked.connect(self._copy)
+        self.btn_close = QPushButton("关闭")
+        self.btn_close.clicked.connect(self.accept)
+        row.addWidget(self.btn_copy)
+        row.addWidget(self.btn_close)
+        lay.addLayout(row)
+        self.btn_copy.setEnabled(False)
+        self._apply_theme()
+
+    def _apply_theme(self):
+        try:
+            panel, text = tk("panel"), tk("text")
+            mut, border = tk("text_mut"), tk("border")
+            inp, p3, b3 = tk("input_bg"), tk("panel_3"), tk("border_3")
+            sel, accent = tk("sel_bg"), tk("accent")
+        except Exception:
+            panel, text, mut = "#ffffff", "#334155", "#64748b"
+            border, inp, p3 = "#e2e8f0", "#f8fafc", "#f1f5f9"
+            b3, sel, accent = "#cbd5e1", "#eef2ff", "#6366f1"
+        self.setStyleSheet(
+            "QDialog{background:%s;color:%s;}"
+            "QTextEdit{background:%s;color:%s;border:1px solid %s;"
+            "border-radius:8px;padding:8px;font-size:13px;}"
+            "QLabel{color:%s;background:transparent;}"
+            "QPushButton{background:%s;color:%s;border:1px solid %s;"
+            "border-radius:8px;padding:6px 14px;min-height:28px;}"
+            "QPushButton:hover{background:%s;}"
+            "QPushButton#primary{background:%s;color:#fff;border-color:%s;}"
+            % (panel, text, inp, text, border, mut, p3, text, b3, sel, accent, accent)
+        )
+        state = getattr(self, "_led_state", "busy")
+        self._set_led(state)
+
+    def _set_led(self, state: str):
+        self._led_state = state if state in ("busy", "ok", "bad") else "bad"
+        cap = {
+            "busy": ("识别中", "#eab308"),
+            "ok": ("完成", "#22c55e"),
+            "bad": ("不可用", "#ef4444"),
+        }
+        text, color = cap[self._led_state]
+        self.led.setText(text)
+        self.led.setStyleSheet(
+            "QLabel{color:%s;background:transparent;font-size:12px;}" % color
+        )
+
+    def set_loading(self, hint: str = ""):
+        engine = (hint or "").strip()
+        if engine.startswith("引擎：") or engine.startswith("引擎:"):
+            self.lbl.setText(engine)
+        else:
+            self.lbl.setText("引擎：%s" % engine if engine else "引擎：…")
+        self._set_led("busy")
+        self.edit.setPlainText("")
+        self.btn_copy.setEnabled(False)
+
+    def set_result(self, text: str, engine: str):
+        eng_map = {
+            "paddleocr-vl": "本地 PaddleOCR-VL-1.6",
+            "none": "无引擎",
+        }
+        self.lbl.setText("引擎：%s" % eng_map.get(engine, engine))
+        self.edit.setPlainText(text or "")
+        failed = (engine == "none") or str(text or "").startswith("❌")
+        self._set_led("bad" if failed else "ok")
+        self.btn_copy.setEnabled(bool(text) and not str(text).startswith("❌"))
+
+    def set_error(self, msg: str):
+        self.lbl.setText("引擎：不可用")
+        self._set_led("bad")
+        self.edit.setPlainText(msg)
+        self.btn_copy.setEnabled(False)
+
+    def _copy(self):
+        page = self.parent()
+        begin = getattr(page, "_begin_clip_suppress", None)
+        end = getattr(page, "_end_clip_suppress", None)
+        if callable(begin):
+            try:
+                begin()
+            except Exception:
+                pass
+        try:
+            QApplication.clipboard().setText(self.edit.toPlainText())
+        finally:
+            # 等过本页约 250ms 的剪贴板防抖，避免把本次「复制文字」当成新图贴回来
+            if callable(end):
+                QTimer.singleShot(350, end)
+        base = self.lbl.text().split(" ·")[0]
+        self.lbl.setText(base + " · 已复制")
+
 # ── 主页面 ─────────────────────────────────────────────────────────────────
+
+class _AutoPasteTick(QCheckBox):
+    """「粘贴」按钮左侧的自动粘贴勾，跟随主题手绘，避免系统原生勾跑偏。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ImgProcAutoPasteChk")
+        self.setText("")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedSize(18, 18)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        self.update()
+
+    def leaveEvent(self, e):
+        super().leaveEvent(e)
+        self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        try:
+            bd = QColor(tk("border"))
+            acc = QColor(tk("accent"))
+            txt = QColor(tk("text"))
+        except Exception:
+            bd = QColor("#25345c")
+            acc = QColor("#3a8ee0")
+            txt = QColor("#d7def7")
+        hover = self.underMouse() and self.isEnabled()
+        checked = self.isChecked()
+        r = QRectF(1.0, 1.0, w - 2.0, h - 2.0)
+        if checked:
+            fill = QColor(acc)
+            if not self.isEnabled():
+                fill.setAlpha(120)
+            p.setBrush(QBrush(fill))
+            p.setPen(QPen(acc, 1))
+        elif hover:
+            fill = QColor(acc)
+            fill.setAlpha(40)
+            p.setBrush(QBrush(fill))
+            p.setPen(QPen(acc, 1))
+        else:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(bd, 1))
+        p.drawRoundedRect(r, 3.5, 3.5)
+        if checked:
+            mark = QColor("#ffffff") if self.isEnabled() else txt
+            p.setPen(QPen(mark, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            path = QPainterPath()
+            path.moveTo(w * 0.22, h * 0.52)
+            path.lineTo(w * 0.42, h * 0.72)
+            path.lineTo(w * 0.78, h * 0.28)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+        p.end()
+
+
 class PageImageProc(QWidget):
+    open_station_requested = pyqtSignal()
+    transfer_finished = pyqtSignal(str, bool)
     def __init__(self):
         super().__init__()
         self.setObjectName("PageRoot")
@@ -1845,6 +2178,17 @@ class PageImageProc(QWidget):
         self._fmt_before_clip = "jpg"
         self._clip_jpg_after_matting = False
         self._fmt_quiet = False
+        self._ocr_worker: Optional[QThread] = None
+        self._ocr_dlg = None
+        self._paste_clip_fp = None
+        self._paste_origin = False
+        self._auto_paste_guard = False
+        self._clip_watch_connected = False
+        self._clip_suppress = 0
+        self._clip_debounce = QTimer(self)
+        self._clip_debounce.setSingleShot(True)
+        self._clip_debounce.setInterval(250)
+        self._clip_debounce.timeout.connect(self._on_clip_watch_settled)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -1906,12 +2250,18 @@ class PageImageProc(QWidget):
         box.setSpacing(6)
 
         self.preview = _ImagePreview()
+        self.preview.pick_requested.connect(self._on_pick_file)
+        self.preview.locate_requested.connect(self._locate_preview)
         self.preview.paths_dropped.connect(self._load_image)
         box.addWidget(self.preview, 1)
 
         foot_row = QHBoxLayout()
         foot_row.setContentsMargins(0, 0, 0, 0)
         foot_row.setSpacing(8)
+        self.btn_ocr = apply_medium_button(QPushButton("OCR"))
+        self.btn_ocr.setToolTip("识别图片中的文字")
+        self.btn_ocr.clicked.connect(self._on_ocr_clicked)
+        foot_row.addWidget(self.btn_ocr, 0, Qt.AlignLeft | Qt.AlignVCenter)
         self.lbl_meta = _ElideLabel("")
         self.lbl_meta.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.lbl_meta.setStyleSheet(
@@ -1927,11 +2277,28 @@ class PageImageProc(QWidget):
         self.lbl_meta_info.hide()
         foot_row.addWidget(self.lbl_meta_info, 0)
         self.btn_paste = apply_medium_button(QPushButton("粘贴"))
+        self.btn_paste.setStyleSheet("QPushButton { padding-left: 23px; padding-right: 4px; }")
+        self.btn_paste.setFixedWidth(max(88, self.btn_paste.sizeHint().width()))
         self.btn_paste.clicked.connect(self._on_paste_clicked)
-        foot_row.addWidget(self.btn_paste, 0, Qt.AlignRight | Qt.AlignVCenter)
-        self.btn_pick = apply_medium_button(QPushButton("选择图片"))
-        self.btn_pick.clicked.connect(self._on_pick_file)
-        foot_row.addWidget(self.btn_pick, 0, Qt.AlignRight | Qt.AlignVCenter)
+        self.chk_auto_paste = _AutoPasteTick(self.btn_paste)
+        paste_layout = QHBoxLayout(self.btn_paste)
+        paste_layout.setContentsMargins(4, 0, 0, 0)
+        paste_layout.addWidget(self.chk_auto_paste, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        self.chk_auto_paste.setToolTip("自动粘贴剪贴板图片")
+        self.chk_auto_paste.toggled.connect(self._on_auto_paste_toggled)
+        foot_row.addWidget(self.btn_paste)
+        self.btn_transfer = apply_medium_button(QPushButton("中转站"))
+        self.btn_transfer.setStyleSheet(
+            "QPushButton { background-color: #f6c84e; color: #342600; border: 1px solid #ad8017; }"
+            "QPushButton:hover { background-color: #ffdb72; }"
+            "QPushButton:pressed { background-color: #e6b539; }"
+            "QPushButton:disabled { background-color: #e4d8b5; color: #70664b; }"
+        )
+        self.btn_transfer.setToolTip("将当前图片放入中转站的文件箱")
+        self.btn_transfer.clicked.connect(self._send_to_station)
+        self.transfer_finished.connect(self._transfer_done)
+        self._transferring = False
+        foot_row.addWidget(self.btn_transfer)
         self.btn_clear = _ClearPreviewBtn()
         self.btn_clear.clicked.connect(self._clear_preview)
         foot_row.addWidget(self.btn_clear, 0, Qt.AlignRight | Qt.AlignVCenter)
@@ -2381,9 +2748,18 @@ class PageImageProc(QWidget):
         self._style_upscale_model_btns()
         self._style_geom_btns()
         self._style_upscale_scale_slider()
+        dlg = getattr(self, "_ocr_dlg", None)
+        if dlg is not None:
+            try:
+                dlg._apply_theme()
+            except Exception:
+                pass
         btn_c = getattr(self, "btn_clear", None)
         if btn_c is not None:
             btn_c.update()
+        chk = getattr(self, "chk_auto_paste", None)
+        if chk is not None:
+            chk.update()
         btn_s = getattr(self, "btn_save", None)
         if btn_s is not None:
             _apply_save_button(btn_s)
@@ -2432,6 +2808,7 @@ class PageImageProc(QWidget):
             "upscale_model": self._upscale_model_id(),
             "upscale_scale": self._upscale_scale(),
             "active_op": self._active_op if self._active_op in _OP_KEYS else "scale",
+            "auto_paste": self._auto_paste_enabled(),
         }
 
     def apply_settings(self, d: dict):
@@ -2464,6 +2841,14 @@ class PageImageProc(QWidget):
             self.radio_save_png.setChecked(True)
         else:
             self.radio_save_jpg.setChecked(True)
+
+        chk = getattr(self, "chk_auto_paste", None)
+        if chk is not None and "auto_paste" in d:
+            chk.blockSignals(True)
+            try:
+                chk.setChecked(_pref_bool(d.get("auto_paste"), False))
+            finally:
+                chk.blockSignals(False)
 
         mid = str(d.get("upscale_model") or _UPSCAYL_DEFAULT).strip()
         if mid not in _UPSCAYL_IDS:
@@ -2500,6 +2885,46 @@ class PageImageProc(QWidget):
             self._reload_output_cards()
 
     # ── 输入 ────────────────────────────────────────────────
+    def _send_to_station(self):
+        if self._transferring or not self._src_path:
+            return
+        from utils import yun_host
+
+        source = Path(self._src_path)
+        edited = self._work_img.copy() if self._work_dirty else None
+        self._transferring = True
+        self.btn_transfer.setEnabled(False)
+
+        def upload():
+            try:
+                if not yun_host.remote_active():
+                    state = yun_host.ensure()
+                    if not state["ok"]:
+                        raise RuntimeError(state["message"])
+                if edited is None:
+                    yun_host.upload(source)
+                else:
+                    with TemporaryDirectory() as folder:
+                        path = Path(folder) / (source.stem + ".png")
+                        edited.save(path, "PNG")
+                        yun_host.upload(path)
+            except Exception as exc:
+                self.transfer_finished.emit(f"传输失败：{exc}", False)
+            else:
+                self.transfer_finished.emit("图片已放入文件箱", True)
+            finally:
+                if edited is not None:
+                    edited.close()
+
+        threading.Thread(target=upload, daemon=True).start()
+
+    def _transfer_done(self, message, ok):
+        self._transferring = False
+        self._update_actions_enabled()
+        self._status(message, ok=ok, hint=message)
+        if ok:
+            self.open_station_requested.emit()
+
     def _on_pick_file(self):
         start = ""
         if self._src_path and os.path.isfile(self._src_path):
@@ -2530,8 +2955,10 @@ class PageImageProc(QWidget):
         self._sync_edit_frames()
         self._set_op_status("已载入图片")
         if from_clip:
+            self._paste_origin = True
             self._apply_clip_jpg()
         else:
+            self._paste_origin = False
             self._release_clip_jpg()
 
     def _refresh_meta(self):
@@ -2633,9 +3060,17 @@ class PageImageProc(QWidget):
             except Exception:
                 pass
 
+        ocr_running = False
+        w = getattr(self, "_ocr_worker", None)
+        try:
+            ocr_running = w is not None and w.isRunning()
+        except Exception:
+            ocr_running = False
         _en(getattr(self, "btn_save", None), bool(active) and ok and not busy)
+        _en(self.btn_transfer, ok and not busy and not self._transferring)
         _en(getattr(self, "btn_clear", None), ok)
         _en(getattr(self, "btn_paste", None), not busy)
+        _en(getattr(self, "btn_ocr", None), ok and not busy and not ocr_running)
         _en(getattr(self, "radio_save_png", None), not busy)
         _en(getattr(self, "radio_save_jpg", None), not busy and active != "matting")
         for b in (
@@ -2656,10 +3091,13 @@ class PageImageProc(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         QApplication.instance().installEventFilter(self)
+        self._sync_clip_watch()
+        QTimer.singleShot(0, self._maybe_auto_paste)
 
     def hideEvent(self, event):
         QApplication.instance().removeEventFilter(self)
         super().hideEvent(event)
+        self._sync_clip_watch()
 
     def dragEnterEvent(self, e: QDragEnterEvent):
         if e.mimeData() and e.mimeData().hasUrls():
@@ -2729,22 +3167,328 @@ class PageImageProc(QWidget):
             w = w.parentWidget()
         return False
 
+    def _ensure_ocr_dialog(self) -> "_ImgProcOcrDialog":
+        dlg = getattr(self, "_ocr_dlg", None)
+        if dlg is not None:
+            try:
+                dlg.isVisible()
+                return dlg
+            except RuntimeError:
+                self._ocr_dlg = None
+        self._ocr_dlg = _ImgProcOcrDialog(self)
+        return self._ocr_dlg
+
+    def _prepare_ocr_png(self) -> str:
+        # 主线程把当前图写成临时 PNG，供 OCR 子线程使用（勿把 QPixmap 传入线程）。
+        from utils.ocr_util import pixmap_to_png_path
+
+        if self._work_img is not None:
+            pm = _pil_to_qpixmap(self._work_img)
+            if pm is None or pm.isNull():
+                raise RuntimeError("工作图无法导出")
+            return pixmap_to_png_path(pm)
+        path = self._src_path
+        if not path or not os.path.isfile(path):
+            raise RuntimeError("没有可识别的图片")
+        pm = QPixmap(path)
+        if pm.isNull():
+            img = _open_pil(path)
+            pm = _pil_to_qpixmap(img)
+        if pm is None or pm.isNull():
+            raise RuntimeError("无法读取当前图片")
+        return pixmap_to_png_path(pm)
+
+    def _on_ocr_clicked(self):
+        w = getattr(self, "_ocr_worker", None)
+        if w is not None and w.isRunning():
+            dlg = getattr(self, "_ocr_dlg", None)
+            if dlg is not None:
+                try:
+                    dlg.show()
+                    dlg.raise_()
+                    dlg.activateWindow()
+                except Exception:
+                    pass
+            return
+        if not self._require_src():
+            return
+
+        from utils.ocr_util import (
+            is_local_ocr_ready, missing_local_ocr_message, ocr_engine_hint,
+        )
+
+        if not is_local_ocr_ready():
+            box = QMessageBox(self)
+            box.setWindowTitle("需要安装 OCR")
+            box.setIcon(QMessageBox.Information)
+            box.setText("尚未安装本地 OCR 引擎")
+            box.setInformativeText(missing_local_ocr_message())
+            set_message_box_selectable(box)
+            btn_about = box.addButton("打开系统总览…", QMessageBox.AcceptRole)
+            btn_ok = box.addButton("知道了", QMessageBox.RejectRole)
+            attach_ok_auto_close(box, btn_ok)
+            box.exec_()
+            if box.clickedButton() is btn_about:
+                try:
+                    for top in QApplication.topLevelWidgets():
+                        if hasattr(top, "_goto_overview_page"):
+                            top._goto_overview_page()
+                            break
+                except Exception:
+                    log.debug("打开系统总览安装 OCR 失败", exc_info=True)
+            return
+
+        try:
+            path = self._prepare_ocr_png()
+            hint = ocr_engine_hint()
+        except Exception as e:
+            dlg = self._ensure_ocr_dialog()
+            dlg.set_error("准备图像失败：%s" % e)
+            dlg.show()
+            dlg.raise_()
+            return
+
+        dlg = self._ensure_ocr_dialog()
+        dlg.set_loading("引擎：%s" % hint)
+        dlg.show()
+        dlg.raise_()
+
+        worker = _ImgProcOcrWorker(path, cleanup=True, parent=None)
+        self._ocr_worker = worker
+        worker.finished_ok.connect(self._on_ocr_ok)
+        worker.finished_err.connect(self._on_ocr_err)
+        worker.finished.connect(self._on_ocr_thread_finished)
+        worker.start()
+        self._update_actions_enabled()
+        self._status("正在识别文字…", hint="OCR")
+
+    def _on_ocr_ok(self, text: str, eng: str):
+        dlg = getattr(self, "_ocr_dlg", None)
+        if dlg is not None:
+            try:
+                dlg.set_result(text, eng)
+                dlg.show()
+                dlg.raise_()
+            except RuntimeError:
+                self._ocr_dlg = None
+        failed = (eng == "none") or str(text or "").startswith("❌")
+        if failed:
+            self._status("文字识别失败", ok=False, hint="OCR")
+        else:
+            self._status("文字识别完成", hint="OCR")
+
+    def _on_ocr_err(self, msg: str):
+        dlg = getattr(self, "_ocr_dlg", None)
+        if dlg is not None:
+            try:
+                dlg.set_error(msg)
+                dlg.show()
+                dlg.raise_()
+            except RuntimeError:
+                self._ocr_dlg = None
+        self._status("文字识别失败", ok=False, hint="OCR")
+
+    def _on_ocr_thread_finished(self):
+        w = self.sender()
+        if w is self._ocr_worker:
+            self._ocr_worker = None
+        if w is not None:
+            try:
+                w.deleteLater()
+            except Exception:
+                pass
+        self._update_actions_enabled()
+
+    def _stop_ocr_worker(self):
+        w = getattr(self, "_ocr_worker", None)
+        self._ocr_worker = None
+        if w is None:
+            return
+        try:
+            w.stop()
+        except Exception:
+            pass
+        try:
+            from utils.qthread_util import stop_qthread
+            stop_qthread(w, name="imgproc-ocr")
+        except Exception:
+            log.exception("停止 OCR 线程失败")
+
+    def _on_auto_paste_toggled(self, _checked: bool = False):
+        self._notify_prefs()
+        self._sync_clip_watch()
+
+    def _auto_paste_enabled(self) -> bool:
+        chk = getattr(self, "chk_auto_paste", None)
+        try:
+            return bool(chk is not None and chk.isChecked())
+        except Exception:
+            return False
+
+    def _same_clipboard(self, fp) -> bool:
+        """同一份剪贴板图：先比内容指纹。世代号只在指纹不可靠时作补充。"""
+        last = getattr(self, "_paste_clip_fp", None)
+        if not fp or not last:
+            return False
+        try:
+            last_seq, last_content = last
+            seq, content = fp
+        except Exception:
+            return fp == last
+        if content == last_content:
+            return True
+        # Qt 自设或 offscreen 时 Win32 世代号可能不变，不能只凭世代号判相同。
+        if _clip_content_reliable(content) and _clip_content_reliable(last_content):
+            return False
+        if seq is not None and last_seq is not None and seq == last_seq:
+            return True
+        return False
+
+    def _begin_clip_suppress(self):
+        self._clip_suppress = int(getattr(self, "_clip_suppress", 0) or 0) + 1
+
+    def _end_clip_suppress(self):
+        self._clip_suppress = max(0, int(getattr(self, "_clip_suppress", 0) or 0) - 1)
+
+    def _clip_should_ignore(self) -> bool:
+        """程序自己写入剪贴板、或主窗已有抑制标记时，不要自动贴。"""
+        if int(getattr(self, "_clip_suppress", 0) or 0) > 0:
+            return True
+        try:
+            w = self.window()
+        except Exception:
+            w = None
+        if w is not None:
+            if int(getattr(w, "_clip_suppress", 0) or 0) > 0:
+                return True
+            if int(getattr(w, "_f7_sel_suppress", 0) or 0) > 0:
+                return True
+            cap = getattr(w, "_sel_capture", None)
+            if getattr(cap, "busy", False):
+                return True
+        try:
+            cb = QApplication.clipboard()
+            md = cb.mimeData() if cb is not None else None
+            if md is not None and md.hasFormat(_HISTORY_COPY_MIME):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _stop_clip_watch(self):
+        """关闭页面时无条件断开剪贴板监听。"""
+        timer = getattr(self, "_clip_debounce", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+        if not getattr(self, "_clip_watch_connected", False):
+            return
+        try:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.dataChanged.disconnect(self._on_clip_watch)
+        except Exception:
+            pass
+        self._clip_watch_connected = False
+
+    def _sync_clip_watch(self):
+        """只在本页可见且勾上自动粘贴时监听 dataChanged。"""
+        want = bool(self._auto_paste_enabled() and self.isVisible())
+        cb = None
+        try:
+            cb = QApplication.clipboard()
+        except Exception:
+            cb = None
+        connected = bool(getattr(self, "_clip_watch_connected", False))
+        if want and cb is not None and not connected:
+            try:
+                cb.dataChanged.connect(self._on_clip_watch)
+                self._clip_watch_connected = True
+            except Exception:
+                log.debug("图片处理接入剪贴板监听失败", exc_info=True)
+                self._clip_watch_connected = False
+            return
+        if (not want) and connected:
+            if cb is not None:
+                try:
+                    cb.dataChanged.disconnect(self._on_clip_watch)
+                except Exception:
+                    pass
+            self._clip_watch_connected = False
+            timer = getattr(self, "_clip_debounce", None)
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+
+    def _on_clip_watch(self):
+        if not self._auto_paste_enabled() or not self.isVisible():
+            return
+        if self._upscale_busy or self._matting_busy:
+            return
+        if self._clip_should_ignore():
+            return
+        timer = getattr(self, "_clip_debounce", None)
+        if timer is not None:
+            timer.start()
+
+    def _on_clip_watch_settled(self):
+        if not self._auto_paste_enabled() or not self.isVisible():
+            return
+        if self._upscale_busy or self._matting_busy:
+            return
+        self._maybe_auto_paste(from_watch=True)
+
+    def _maybe_auto_paste(self, *, from_watch: bool = False):
+        """勾上自动粘贴时：切到本页，或已停在本页时新复制了图片，就贴进来。"""
+        if not self._auto_paste_enabled() or not self.isVisible():
+            return
+        if self._upscale_busy or self._matting_busy:
+            return
+        if from_watch and self._clip_should_ignore():
+            return
+        if getattr(self, "_auto_paste_guard", False):
+            return
+        self._auto_paste_guard = True
+        try:
+            got = _clipboard_image()
+            if got is None:
+                return
+            fp = _clipboard_fingerprint(got)
+            if (
+                self._same_clipboard(fp)
+                and getattr(self, "_paste_origin", False)
+                and (self._src_path or "")
+            ):
+                return
+            self._try_paste_clipboard(got)
+        except Exception:
+            log.debug("自动粘贴失败", exc_info=True)
+        finally:
+            self._auto_paste_guard = False
+
     def _on_paste_clicked(self):
         if self._upscale_busy or self._matting_busy:
             return
         if not self._try_paste_clipboard():
             self._status("剪贴板里没有图片", ok=False, hint="没有图片")
 
-    def _try_paste_clipboard(self) -> bool:
-        got = _clipboard_image()
+    def _try_paste_clipboard(self, got=None) -> bool:
+        if got is None:
+            got = _clipboard_image()
         if got is None:
             return False
-        kind, payload = got
-        if kind == "path":
-            return self._save_pasted_jpg(path=payload)
-        return self._save_pasted_jpg(qimg=payload)
+        fp = _clipboard_fingerprint(got)
+        ok = self._save_pasted_jpg(got)
+        if ok:
+            self._paste_clip_fp = fp
+            self._paste_origin = True
+        return ok
 
-    def _save_pasted_jpg(self, path: str = "", qimg: QImage = None) -> bool:
+    def _save_pasted_jpg(self, qimg: QImage) -> bool:
         """剪贴板里的图直接写成输出目录里的 JPG，并出现在输出预览。"""
         if not _has_pillow():
             self._status("未安装 Pillow，请 pip install Pillow", ok=False, hint="缺少组件")
@@ -2752,11 +3496,10 @@ class PageImageProc(QWidget):
         out_dir = self._ensure_out_dir()
         if not out_dir:
             return False
-        stem = _src_stem(path) if path else "剪贴板"
-        dst = _op_save_path(out_dir, stem, "粘贴", ".jpg")
+        dst = _op_save_path(out_dir, "剪贴板", "粘贴", ".jpg")
         img = None
         try:
-            img = _open_pil(path) if path else _qimage_to_pil(qimg)
+            img = _qimage_to_pil(qimg)
             _save_jpg(img, dst)
         except Exception as e:
             log.exception("粘贴保存失败")
@@ -2831,13 +3574,30 @@ class PageImageProc(QWidget):
             self._status(f"输出目录不可用：{e}", ok=False, hint="目录不可用")
             return ""
 
-    def _open_path_dir(self, path: str):
-        """单击图片卡：打开该文件所在目录。"""
-        if not path:
+    def _locate_preview(self):
+        if not os.path.isfile(self._src_path):
+            self._status("源文件已移动或删除", ok=False, hint="找不到源文件")
             return
-        folder = path if os.path.isdir(path) else os.path.dirname(path)
-        if folder and os.path.isdir(folder):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(folder)))
+        path = os.path.abspath(self._src_path)
+        if os.name == "nt":
+            try:
+                subprocess.Popen(["explorer", "/select,", path])
+                return
+            except OSError:
+                pass
+        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
+
+    def _preview_output(self, path: str):
+        if self._upscale_busy or self._matting_busy:
+            self._set_op_status("图片处理中，请稍后切换")
+            return
+        if self._work_dirty and os.path.isfile(path):
+            if QMessageBox.question(
+                self, "切换图片", "当前图片有未保存的修改，放弃修改并切换图片？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+        self._load_image(path)
 
     # ── 输出预览卡 ──────────────────────────────────────────
     def _add_output_cards(self, paths, *, scroll: bool = True, silent: bool = False, previews=None):
@@ -2861,8 +3621,8 @@ class PageImageProc(QWidget):
             if key in existing:
                 continue
             card = OutputImageCard(path, preview=previews.get(path) if previews is not None else None)
-            card.clicked_open.connect(self._open_path_dir)
-            card.edit_requested.connect(self._load_image)
+            card.clicked_open.connect(self._preview_output)
+            card.edit_requested.connect(self._preview_output)
             card.delete_requested.connect(self._delete_output)
             self._out_lay.addWidget(card)
             self._out_cards.append(card)
@@ -3416,6 +4176,7 @@ class PageImageProc(QWidget):
         self._cleanup_matting_temp()
         self._discard_work()
         self._src_path = ""
+        self._paste_origin = False
         try:
             self.preview.show_empty()
         except Exception:
@@ -3442,6 +4203,7 @@ class PageImageProc(QWidget):
         """主窗关闭：停掉放大子进程，避免 QThread 残留。"""
         from utils.qthread_util import stop_qthreads
 
+        self._stop_clip_watch()
         self._cancel_output_preview()
         stop_qthreads(list(self._output_workers))
         w = self._upscale_worker
@@ -3459,6 +4221,7 @@ class PageImageProc(QWidget):
             except Exception:
                 log.exception("停止放大线程失败")
         self._cleanup_upscale_temp()
+        self._stop_ocr_worker()
         self._stop_matting_worker()
         mw = getattr(self, "_matting_worker", None)
         self._matting_worker = None

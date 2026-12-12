@@ -1,10 +1,10 @@
 /* =========================================================
-   桌面助手 v9.20 — app.qss（扁平深色 · 对应 temp1 壳层结构）
+   桌面助手 v9.21 — app.qss（扁平深色 · 对应 temp1 壳层结构）
    设计基色：
-     --bg:        #0b1124
-     --panel:     #141b33
-     --border:    #25345c
-     --text:      #d7def7
+     --bg:        #202329
+     --panel:     #30353e
+     --border:    #494f58
+     --text:      #f2f3f7
      --accent:    #6366f1
    ========================================================= */
 
@@ -18,14 +18,16 @@
 QLabel, QTextBrowser, QTextEdit, QPlainTextEdit {
   background: transparent;
   border: none;
-  color: #d7def7;
+  color: #f2f3f7;
 }
 
 /* 窗口深色底 */
-QWidget { background: #0b1124; color: #d7def7; }
+QWidget { color: #f2f3f7; }
+QDialog, QMainWindow { background: #202329; }
+QWidget#qt_scrollarea_viewport { background: transparent; }
 QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 
-#AppRoot { background: #0b1124; }
+#AppRoot { background: #202329; }
 
 /* ===== 侧栏（深色浮动卡） ===== */
 /* 侧栏：无大圆角外框（与主内容区解耦，仅保留透明底） */
@@ -43,37 +45,32 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 }
 #SideBrandTitle {
   background: transparent;
-  color: #e6edff;
+  color: #f8f9fc;
   font-family: "等线", "Microsoft YaHei UI", "微软雅黑";
   font-size: 14px;
   font-weight: 700;
 }
 #SideBrandSub {
   background: transparent;
-  color: #6f7fa8;
+  color: #aab1be;
   font-family: "等线", "Microsoft YaHei UI", "微软雅黑";
   font-size: 12px;
   font-weight: 400;
 }
 #SideSectionLabel {
   background: transparent;
-  color: #5a6a8a;
+  color: #969eae;
   font-size: 11px;
   font-weight: 600;
 }
-#SideSep {
-  background: #25345c;
-  max-height: 1px;
-  min-height: 1px;
-  border: none;
-}
+
 /* 设置按钮：与侧栏菜单同热区规范，字重/内边距固定防闪动 */
 #SideBar QPushButton#SideFootBtn,
 #SideFootBtn {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 10px;
-  color: #9fb0d7;
+  color: #c1c6d2;
   text-align: left;
   padding: 0 8px;
   /* 底栏「系统总览」行高：与侧栏导航行一致 26px；
@@ -89,7 +86,7 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 #SideFootBtn:hover {
   background: rgba(255, 255, 255, 0.12);
   border: 1px solid transparent;
-  color: #e6edff;
+  color: #f8f9fc;
   font-weight: 600;
 }
 #SideBar QPushButton#SideFootBtn:pressed,
@@ -127,9 +124,9 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 #SideBar QPushButton#SideThemeBtn,
 #SideThemeBtn {
   background: rgba(255,255,255,0.04);
-  border: 1px solid #25345c;
+  border: 1px solid #494f58;
   border-radius: 6px;
-  color: #9fb0d7;
+  color: #c1c6d2;
   font-size: 13px;
   font-weight: 500;
   padding: 0px;
@@ -147,8 +144,8 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 }
 /* ===== 主内容区 ===== */
 #ContentRoot {
-  background: #141b33;
-  border: 1px solid #25345c;
+  background: #30353e;
+  border: 1px solid #494f58;
   border-radius: 14px;
 }
 #ContentRoot QWidget#StackArea,
@@ -165,7 +162,7 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 }
 #PageTitle {
   background: transparent;
-  color: #e6edff;
+  color: #f8f9fc;
   font-weight: 700;
   font-size: 18px;
   border: none;
@@ -173,14 +170,14 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 }
 /* 顶栏搜索：高度与 LinkIcon 一致（34px） */
 #HeaderSearch {
-  background: #0e1530;
-  border: 1px solid #25345c;
+  background: #252a32;
+  border: 1px solid #494f58;
   border-radius: 10px;
   min-height: 34px;
   max-height: 34px;
 }
 #HeaderSearch:hover {
-  border-color: #2d4070;
+  border-color: #565d67;
   background: #101a36;
 }
 #HeaderSearchInput {
@@ -188,7 +185,7 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
   border: none;
   padding: 0;
   margin: 0;
-  color: #d7def7;
+  color: #f2f3f7;
   font-size: 12px;
   font-weight: 500;
   selection-background-color: #1f3a8a;
@@ -201,26 +198,26 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 #HeaderSearchIcon {
   background: transparent;
   border: none;
-  color: #9fb0d7;
+  color: #c1c6d2;
   font-size: 16px;
   font-weight: 600;
   padding: 0;
 }
 /* 右侧外链：1:1 方形（34×34） */
 #ThemeBar QPushButton#LinkIcon {
-  background: #0e1530;
-  border: 1px solid #25345c;
+  background: #252a32;
+  border: 1px solid #494f58;
   border-radius: 8px;
   padding: 0px;
   margin: 0px;
-  color: #9fb0d7;
+  color: #c1c6d2;
   font-size: 11px;
   font-weight: 600;
 }
 #ThemeBar QPushButton#LinkIcon:hover {
   background: rgba(99,102,241,0.16);
   border-color: rgba(99,102,241,0.4);
-  color: #e6edff;
+  color: #f8f9fc;
 }
 #ThemeBar QPushButton#LinkIcon[clockOn="true"] {
   background: rgba(245, 158, 11, 0.16);
@@ -232,6 +229,16 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
   border-color: rgba(59, 130, 246, 0.45);
   color: #60a5fa;
 }
+#ThemeBar QPushButton#LinkIcon[bubbleOn="false"] {
+  background: #0b1020;
+  border-color: #1c2744;
+  color: #5c6a88;
+}
+#ThemeBar QPushButton#LinkIcon[bubbleOn="false"]:hover {
+  background: rgba(100, 116, 139, 0.16);
+  border-color: rgba(100, 116, 139, 0.40);
+  color: #94a3b8;
+}
 
 /* 兼容旧 TopBar */
 #TopBar {
@@ -241,20 +248,20 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 #TopBar QLabel#PageTitle {
   background: transparent;
   border: none;
-  color: #e6edff;
+  color: #f8f9fc;
   font-weight: 700;
   font-size: 18px;
 }
 #ThemeTagline {
   background: transparent;
-  color: #e6edff;
+  color: #f8f9fc;
   font-weight: 700;
   font-size: 18px;
 }
 #ThemeCapsule { background: transparent; border: none; }
 #ThemeCapsuleText {
   background: transparent;
-  color: #9fb0d7;
+  color: #c1c6d2;
   font-size: 14px;
   font-weight: 600;
 }
@@ -266,7 +273,7 @@ QScrollArea, QAbstractScrollArea { background: transparent; border: none; }
 QPushButton {
   background: rgba(255,255,255,0.06);
   border: 1px solid rgba(255,255,255,0.22);
-  color: #cfe0ff;
+  color: #fafafd;
   border-radius: 8px;
   font-size: 14px;             /* 全局普通按钮字号 */
   font-weight: 600;
@@ -330,7 +337,7 @@ QTextEdit[role="card-body"],
 QPlainTextEdit[role="card-body"] {
   background: transparent;
   border: none;
-  color: #d7def7;
+  color: #f2f3f7;
   line-height: 1.8;         /* 更舒适的行距 */
 }
 
@@ -366,8 +373,8 @@ QGroupBox#CardRes QProgressBar[variant="thin"]::chunk {
 
 /* 5) 输入框（下拉 QComboBox 由 style_all.build_combo_qss 全站统一） */
 QLineEdit, QPlainTextEdit, QTextEdit {
-  background: #0e1530;
-  border: 1px solid #2a3965;
+  background: #252a32;
+  border: 1px solid #515761;
   border-radius: 8px;
   padding: 6px 10px;
   selection-background-color: #1f3a8a;
@@ -386,11 +393,11 @@ QGroupBox QLineEdit[pathStyle="folder"],
 QFrame QLineEdit[pathStyle="folder"],
 QGroupBox[titleVariant="accent"] QLineEdit[pathStyle="folder"],
 QFrame[funcCard="1"] QLineEdit[pathStyle="folder"] {
-  background: #0e1530;
-  border: 1px solid #2a3965;
+  background: #252a32;
+  border: 1px solid #515761;
   border-radius: 8px;
   padding: 3px 10px;
-  color: #d7def7;
+  color: #f2f3f7;
   font-size: 13px;
   selection-background-color: #1f3a8a;
 }
@@ -407,8 +414,8 @@ QGroupBox QLineEdit[pathStyle="folder"]:read-only,
 QFrame QLineEdit[pathStyle="folder"]:read-only,
 QGroupBox[titleVariant="accent"] QLineEdit[pathStyle="folder"]:read-only,
 QFrame[funcCard="1"] QLineEdit[pathStyle="folder"]:read-only {
-  background: #0a1428;
-  color: #9fb0d7;
+  background: #303640;
+  color: #c1c6d2;
 }
 /* 6) 滚动条（纵向全站统一：6px 细条 · 上下圆头 · 橙色；横向保留旧样式）--- */
 QScrollBar:vertical {
@@ -448,17 +455,17 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 /* ===== SideBar 主菜单：悬停/选中热区更明显；字重/内边距固定防文字闪动 ===== */
 #SideBar QPushButton[kind="side"] {
   font-size: 13px;
-  font-weight: 600;              /* 各态统一，勿改粗细 */
+  font-weight: 400;              /* 各态统一，勿改粗细 */
   text-align: left;
   padding: 0 8px 0 6px;          /* 左略收：给彩色图标 + 文案留位 */
   /* 侧栏行高：与 ui_main._apply_side_nav_metrics 的 setFixedHeight 同步，勿单独改动 */
-  min-height: 26px;
-  max-height: 26px;
+
+
   margin: 1px 4px;               /* 上下 1px：按钮间距 4px；左右仍收 4px */
   background: transparent;
   border: 1px solid transparent; /* 始终占 1px，避免显隐位移 */
   border-radius: 10px;
-  color: #9fb0d7;
+  color: #c1c6d2;
   outline: none;
 }
 /* 带右侧开关的菜单：右侧多留空（开关约 36px + 边距） */
@@ -519,8 +526,8 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 #SideBar QPushButton[kind="side"]:hover {
   background: rgba(255, 255, 255, 0.12);  /* 半透明热区，更明显 */
   border: 1px solid transparent;
-  color: #e6edff;
-  font-weight: 600;
+  color: #f8f9fc;
+  font-weight: 400;
   padding: 0 8px 0 6px;
 }
 #SideBar QPushButton[kind="side"][active="true"],
@@ -528,7 +535,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
   background: rgba(99, 102, 241, 0.32);   /* 选中热区更明显 */
   border: 1px solid transparent;
   color: #c7d2fe;
-  font-weight: 600;                       /* 不加重，防左右闪 */
+  font-weight: 400;                       /* 不加重，防左右闪 */
   padding: 0 8px 0 6px;
 }
 /* 已选中再悬停：仍保持选中热区，略加深 */
@@ -537,28 +544,28 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
   background: rgba(99, 102, 241, 0.40);
   border: 1px solid transparent;
   color: #e0e7ff;
-  font-weight: 600;
+  font-weight: 400;
   padding: 0 8px 0 6px;
 }
 #SideBar QPushButton[kind="side"]:disabled {
   color: rgba(159,176,215,0.4);
   background: transparent;
   border: 1px solid transparent;
-  font-weight: 600;
-  padding: 0 8px;
+  font-weight: 400;
+  padding: 0 8px 0 6px;
 }
 #SideBar QPushButton[kind="side"]:pressed {
   background: rgba(255, 255, 255, 0.16);
   border: 1px solid transparent;
-  font-weight: 600;
-  padding: 0 8px;
+  font-weight: 400;
+  padding: 0 8px 0 6px;
 }
 /* 拖拽排序中：虚线上框提示，可在任意分区位置放置 */
 #SideBar QPushButton[kind="side"][dragging="true"] {
   background: rgba(99, 102, 241, 0.22);
   border: 1px dashed #6366f1;
   color: #c7d2fe;
-  font-weight: 600;
+  font-weight: 400;
   padding: 0 8px 0 6px;
 }
 
@@ -566,7 +573,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
    取代原生标题，视觉上贴近卡片内部正文顶端，外层圆角矩形保持完整不被打断。 */
 QLabel[role="card-title"] {
   background: transparent;
-  color: #9fb0d7;
+  color: #c1c6d2;
   font-size: 12px;
   font-weight: 600;
   padding: 0;
@@ -602,8 +609,8 @@ QGroupBox#CardVer QTextBrowser * {
 /* v9.9：标题已内嵌到卡片内部，margin-top/padding-top 收窄 */
 QGroupBox#CardFastAuto,
 QGroupBox#CardFastManual {
-  background: #0f1430;
-  border: 1px solid #25345c;
+  background: #252933;
+  border: 1px solid #494f58;
   border-radius: 12px; /* 功能区标准卡 · style_all.CARD_RADIUS */
   margin-top: 0px;
   padding-top: 4px;
@@ -614,8 +621,8 @@ QGroupBox#CardFastManual::title {
   subcontrol-position: top left;
   left: 14px;
   padding: 4px 6px;
-  background: #0f1430;
-  color: #9fb0d7;
+  background: #252933;
+  color: #c1c6d2;
   font-size: 12px;
   font-weight: 600;
 }
@@ -623,7 +630,7 @@ QGroupBox#CardFastManual::title {
 /* 分组内提示文字：对齐 CalcFieldLabel */
 QGroupBox#CardFastAuto QLabel[typo="muted"],
 QGroupBox#CardFastManual QLabel[typo="muted"] {
-  color: #9fb0d7;
+  color: #c1c6d2;
   font-size: 13px;
   background: transparent;
 }
@@ -631,13 +638,13 @@ QGroupBox#CardFastManual QLabel[typo="muted"] {
 /* 复选框文字颜色统一 */
 QGroupBox#CardFastAuto QCheckBox,
 QGroupBox#CardFastManual QCheckBox {
-  color: #cfe0ff;
+  color: #fafafd;
   font-size: 14px;
 }
 
 /* 路径标题标签 */
 QLabel[typo="h3"] {
-  color: #cfe0ff;
+  color: #fafafd;
   font-weight: 600;
   font-size: 14px;
 }
@@ -650,12 +657,13 @@ QListView#PasteClipboardHistory {
   show-decoration-selected: 1;
 }
 QListView#PasteClipboardHistory::item {
+  /* 右侧给删除图标留位 */
   color: #e3ecff;
   background: #182239;
   border: 1px solid #526685;
   border-radius: 4px;
   margin: 3px 0;
-  padding: 2px 8px;
+  padding: 2px 26px 2px 8px;
 }
 QListView#PasteClipboardHistory::item:hover {
   background: #253d62;
@@ -672,7 +680,7 @@ QListWidget#FastSaveList {
   background: transparent;
   border: none;
   outline: none;
-  color: #9fb0d7;
+  color: #c1c6d2;
 }
 QListWidget#FastSaveList::item,
 QListView#FastSaveList::item {
@@ -680,7 +688,7 @@ QListView#FastSaveList::item {
   padding: 3px 10px 3px 8px;
   margin: 1px 0;
   background: transparent;
-  color: #cfe0ff;
+  color: #fafafd;
   border: none;
   border-left: 4px solid transparent;
   border-radius: 4px;
@@ -716,8 +724,8 @@ QGroupBox#CardShotHotkey,
 QGroupBox#CardShotOutput,
 QGroupBox#CardShotLog,
 QGroupBox#CardShotPreview {
-  background: #0f1430;
-  border: 1px solid #25345c;
+  background: #252933;
+  border: 1px solid #494f58;
   border-radius: 12px; /* 功能区标准卡 · style_all.CARD_RADIUS */
   margin-top: 0px;
 }
@@ -726,14 +734,14 @@ QListWidget#ShotList {
   background: transparent;
   border: none;
   outline: none;
-  color: #9fb0d7;
+  color: #c1c6d2;
   font-size: 14px;
 }
 QListWidget#ShotList::item {
   padding: 3px 10px 3px 8px;
   margin: 1px 0;
   background: transparent;
-  color: #cfe0ff;
+  color: #fafafd;
   border: none;
   border-left: 4px solid transparent;
   border-radius: 4px;
@@ -758,16 +766,16 @@ QListWidget#ShotList::item:selected:!active {
 QListWidget[recordStyle="dashed"] {
   background: transparent;
   border: none;
-  border-top: 1px dashed #25345c;
+  border-top: 1px dashed #494f58;
   border-radius: 0px;
-  color: #9fb0d7;
+  color: #c1c6d2;
 }
 QListWidget[recordStyle="dashed"]::item {
   background: transparent;
   border: none;
   padding: 2px 4px;
   margin: 0px;
-  color: #cfe0ff;
+  color: #fafafd;
 }
 QListWidget[recordStyle="dashed"]::item:hover {
   background: rgba(255,255,255,0.04);
@@ -794,10 +802,10 @@ QFrame[funcCard="1"] QTextEdit[recordStyle="simple"],
 QFrame[funcCard="1"] QTextEdit#DouyinLogBox[recordStyle="simple"] {
   background: transparent;
   border: none;
-  border-top: 1px dashed #25345c;
+  border-top: 1px dashed #494f58;
   border-radius: 0px;
   padding: 4px 2px 2px 2px;
-  color: #9fb0d7;
+  color: #c1c6d2;
   /* 故意不写 font-size */
 }
 QListWidget[recordStyle="simple"]::item {
@@ -807,7 +815,7 @@ QListWidget[recordStyle="simple"]::item {
   border-radius: 4px;
   padding: 5px 8px 5px 6px;
   margin: 1px 0;
-  color: #cfe0ff;
+  color: #fafafd;
 }
 QListWidget[recordStyle="simple"]::item:hover {
   background: rgba(255,255,255,0.06);
@@ -837,7 +845,7 @@ QListWidget#VoiceCloneRecords::item {
 QTextEdit[recordStyle="simple"],
 QTextEdit#DouyinLogBox[recordStyle="simple"] {
   selection-background-color: #1f3a8a;
-  selection-color: #e6edff;
+  selection-color: #f8f9fc;
 }
 
 /* ── 【记录区竖向滚动条标准】来源：截图工具「截图与操作记录」
@@ -943,7 +951,7 @@ QLineEdit[inputStyle="underline"] {
   background: transparent;
   border: none;
   border-radius: 0px;
-  border-bottom: 1px dashed #25345c;
+  border-bottom: 1px dashed #494f58;
   padding: 2px 2px;
 }
 QLineEdit[inputStyle="underline"]:focus {
@@ -966,7 +974,7 @@ QGroupBox[titleVariant="accent"] QPushButton[kind="mini"],
 QFrame[funcCard="1"] QPushButton[kind="mini"] {
   background: rgba(255,255,255,0.06);
   border: 1px solid rgba(255,255,255,0.42);
-  color: #cfe0ff;
+  color: #fafafd;
   padding: 0 8px;
   min-height: 22px;
   max-height: 22px;
@@ -982,7 +990,7 @@ QGroupBox[titleVariant="accent"] QPushButton[kind="mini"]:hover,
 QFrame[funcCard="1"] QPushButton[kind="mini"]:hover {
   background: rgba(255,255,255,0.10);
   border-color: rgba(255,255,255,0.30);
-  color: #e6edff;
+  color: #f8f9fc;
 }
 QPushButton[kind="mini"]:pressed,
 QGroupBox QPushButton[kind="mini"]:pressed,
@@ -1045,7 +1053,7 @@ QGroupBox[titleVariant="accent"] QPushButton[kind="medium"],
 QFrame[funcCard="1"] QPushButton[kind="medium"] {
   background: rgba(255,255,255,0.06);
   border: 1px solid rgba(255,255,255,0.22);
-  color: #cfe0ff;
+  color: #fafafd;
   padding: 0 12px;
   /* QSS 高度不含 1px 上下边框：27 + 2 = 实测 29，与 pathStyle=folder 齐平 */
   min-height: 27px;
@@ -1062,7 +1070,7 @@ QGroupBox[titleVariant="accent"] QPushButton[kind="medium"]:hover,
 QFrame[funcCard="1"] QPushButton[kind="medium"]:hover {
   background: rgba(255,255,255,0.10);
   border-color: rgba(255,255,255,0.30);
-  color: #e6edff;
+  color: #f8f9fc;
 }
 QPushButton[kind="medium"]:pressed,
 QGroupBox QPushButton[kind="medium"]:pressed,
@@ -1200,7 +1208,7 @@ QFrame[funcCard="1"] QPushButton[kind="live"]:disabled {
 /* 提示文字（typo="muted"）：原规则要求外层是 QGroupBox#CardFastAuto/Manual，
    v9.9 迁移到 QFrame 卡片（make_card）后不再匹配，这里补一条不限外层类型的通用规则 */
 QLabel[typo="muted"] {
-  color: #9fb0d7;
+  color: #c1c6d2;
   font-size: 13px;
   background: transparent;
 }
@@ -1212,8 +1220,8 @@ QGroupBox#CardVer QTextBrowser { background: transparent; border: none; }
 /* 用法：QGroupBox.setProperty("titleVariant","accent") */
 /* v9.9：标题已内嵌到卡片内部（install_card_title），margin-top/padding-top 收窄 */
 QGroupBox[titleVariant="accent"] {
-    background: #0f1430;
-    border: 1px solid #25345c;
+    background: #252933;
+    border: 1px solid #494f58;
     border-radius: 12px; /* 功能区标准卡 · style_all.CARD_RADIUS */
     margin-top: 0px;
     padding-top: 4px;
@@ -1224,8 +1232,8 @@ QGroupBox[titleVariant="accent"]::title {
     subcontrol-position: top left;
     left: 14px;
     padding: 4px 6px;
-    background: #0f1430;
-    color: #9fb0d7;
+    background: #252933;
+    color: #c1c6d2;
     font-size: 12px;
     font-weight: 600;
 }
@@ -1236,12 +1244,12 @@ QGroupBox[titleVariant="accent"] * {
 /* 组内 QLabel 透明背景 */
 QGroupBox[titleVariant="accent"] QLabel {
     background: transparent;
-    color: #cfe0ff;
+    color: #fafafd;
 }
 /* 组内输入框对齐全局规则；下拉走全站 build_combo_qss */
 QGroupBox[titleVariant="accent"] QLineEdit {
-    background: #0e1530;
-    border: 1px solid #2a3965;
+    background: #252a32;
+    border: 1px solid #515761;
     border-radius: 6px;
     padding: 4px 8px;
     color: #e8eaf0;
@@ -1252,16 +1260,16 @@ QGroupBox[titleVariant="accent"] QLineEdit:focus {
 }
 /* 组内复选框 */
 QGroupBox[titleVariant="accent"] QCheckBox {
-    color: #cfe0ff;
+    color: #fafafd;
     background: transparent;
     font-size: 14px;
 }
 /* 组内列表 */
 QGroupBox[titleVariant="accent"] QListWidget {
-    background: #0b1124;
-    border: 1px solid #25345c;
+    background: #202329;
+    border: 1px solid #494f58;
     border-radius: 6px;
-    color: #9fb0d7;
+    color: #c1c6d2;
 }
 /* 组内进度条轨道 */
 QGroupBox[titleVariant="accent"] QProgressBar {
@@ -1295,8 +1303,8 @@ QGroupBox#RevImageInfo QLabel {
 /* v9.9.5：输入参数 + 计算结果 合并为一个区域（CalcTopBox），中间用竖线分隔 */
 QGroupBox#CalcTopBox,
 QGroupBox#RecordsBox {
-    background: #0f1430;
-    border: 1px solid #25345c;
+    background: #252933;
+    border: 1px solid #494f58;
     border-radius: 12px; /* 功能区标准卡 · style_all.CARD_RADIUS */
     margin-top: 0px;
     padding-top: 4px;
@@ -1307,16 +1315,16 @@ QGroupBox#RecordsBox::title {
     subcontrol-position: top left;
     left: 14px;
     padding: 4px 6px;
-    background: #0f1430;
-    color: #9fb0d7;
+    background: #252933;
+    color: #c1c6d2;
     font-size: 12px;
     font-weight: 600;
 }
 
 /* 输入参数／计算结果 之间的竖直分隔线：低对比度，不抢视觉重心 */
 QFrame#CalcTopDivider {
-    color: #25345c;
-    background: #25345c;
+    color: #494f58;
+    background: #494f58;
     max-width: 1px;
     min-width: 1px;
 }
@@ -1328,13 +1336,13 @@ QFrame#CalcTopDivider {
 QFrame#RatioHSep,
 QFrame#RatioDashSep,
 QFrame#RatioSep {
-    background: #25345c;
+    background: #494f58;
     border: none;
     max-height: 3px;
     min-height: 3px;
 }
 QFrame#RatioVSep {
-    background: #25345c;
+    background: #494f58;
     border: none;
     max-width: 3px;
     min-width: 3px;
@@ -1342,8 +1350,8 @@ QFrame#RatioVSep {
 
 /* 输入框（objectName="CalcInput"，不污染全局） */
 QLineEdit#CalcInput {
-    background: #0e1530;
-    border: 1px solid #2a3965;
+    background: #252a32;
+    border: 1px solid #515761;
     border-radius: 6px;
     padding: 4px 10px;
     color: #e8eaf0;
@@ -1400,17 +1408,17 @@ QPushButton#SaveBtn:enabled:pressed{ background: rgba(60,180,120,0.10); }
 QFrame#MetricCard {
     background: transparent;
     border: none;
-    border-bottom: 1px solid #25345c;
+    border-bottom: 1px solid #494f58;
     border-radius: 0;
 }
 QFrame#MetricCard QLabel#MetricLabel {
     background: transparent;
-    color: #9fb0d7;
+    color: #c1c6d2;
     font-size: 14px;
 }
 QFrame#MetricCard QLabel#MetricValue {
     background: transparent;
-    color: #cfe0ff;
+    color: #fafafd;
     font-size: 15px;
     font-weight: 700;
 }
@@ -1468,11 +1476,11 @@ QFrame#RecordCard[editing="true"] {
     border-left-color: #f0a542;
     border-radius: 6px;
 }
-QLabel#RecordName   { font-size:15px; font-weight:700; color:#cfe0ff; }
-QLabel#RecordDate   { font-size:12px; color:#9fb0d7; }
-QLabel#RecordSub    { font-size:13px; color:#9fb0d7; }
+QLabel#RecordName   { font-size:15px; font-weight:700; color:#fafafd; }
+QLabel#RecordDate   { font-size:12px; color:#c1c6d2; }
+QLabel#RecordSub    { font-size:13px; color:#c1c6d2; }
 QLabel#RecordResult { font-size:13px; color:#afc6ff; }
-QLabel#RecordEmpty  { color:#9fb0d7; font-size:14px; padding:40px 0; }
+QLabel#RecordEmpty  { color:#c1c6d2; font-size:14px; padding:40px 0; }
 
 /* 编辑 / 删除按钮 */
 QPushButton#RecordEditBtn {
@@ -1562,30 +1570,30 @@ QPushButton#RecordDelBtn:disabled:hover {
 
 /* 积分计算页：字段标签 */
 QLabel#CalcFieldLabel {
-    color: #9fb0d7;
+    color: #c1c6d2;
     font-size: 13px;
 }
 
 /* 记录表头 */
 QWidget#RecordHeader {
     background: rgba(255,255,255,0.03);
-    border-bottom: 1px solid #25345c;
+    border-bottom: 1px solid #494f58;
 }
 QLabel#RecordHeaderCell {
-    color: #9fb0d7;
+    color: #c1c6d2;
     font-size: 12px;
     font-weight: 600;
 }
 /* 表头首列：图标 + 分区名（生图记录/生视频记录），替代原来的独立小标题行 */
 QLabel#RecordSectionHeaderCell {
-    color: #9fb0d7;
+    color: #c1c6d2;
     font-size: 13px;
     font-weight: 700;
 }
 /* 表头下分隔线 */
 QFrame#RecordDivider {
-    color: #25345c;
-    background: #25345c;
+    color: #494f58;
+    background: #494f58;
     max-height: 1px;
 }
 
@@ -1652,12 +1660,12 @@ QPushButton#SideLed:hover:!checked {
 
 /* 进度条 */
 QProgressBar {
-    background: #0e1530;
-    border: 1px solid #2a3965;
+    background: #252a32;
+    border: 1px solid #515761;
     border-radius: 6px;
     height: 12px;
     text-align: center;
-    color: #d7def7;
+    color: #f2f3f7;
     font-size: 12px;
 }
 QProgressBar::chunk {
@@ -1673,8 +1681,8 @@ QGroupBox#CalcTopBox QLineEdit#PasteThemeInput,
 QGroupBox#CalcTopBox QTextEdit#PasteContentEdit,
 QLineEdit#PasteThemeInput,
 QTextEdit#PasteContentEdit {
-    background: #0e1530;
-    border: 1px solid #2a3965;
+    background: #252a32;
+    border: 1px solid #515761;
     border-radius: 6px;
     padding: 6px 10px;
     color: #e8eaf0;
@@ -1691,7 +1699,7 @@ QGroupBox#CalcTopBox QTextEdit#PasteContentEdit:focus,
 QLineEdit#PasteThemeInput:focus,
 QTextEdit#PasteContentEdit:focus {
     border: 1px solid #3b82f6;
-    background: #0e1530;
+    background: #252a32;
 }
 /* 粘贴助手录入：字号 14，四边内边距 4px。
    文本编辑页的 PasteContentEdit 没有 pasteEntry，保持上面的 13px。 */
@@ -1766,3 +1774,118 @@ QWidget#RatioScrollHost QPushButton#RatioChip:checked:hover {
   color: #ffffff;
 }
 
+
+/* 图片处理页：「粘贴」左侧自动粘贴勾 */
+QCheckBox#ImgProcAutoPasteChk {
+  background: transparent;
+  border: none;
+  spacing: 0;
+  padding: 0;
+  min-width: 18px;
+  max-width: 18px;
+  min-height: 18px;
+  max-height: 18px;
+  color: #fafafd;
+}
+QCheckBox#ImgProcAutoPasteChk::indicator {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid rgba(255,255,255,0.35);
+  background: rgba(255,255,255,0.06);
+}
+QCheckBox#ImgProcAutoPasteChk::indicator:hover {
+  border-color: rgba(255,255,255,0.50);
+  background: rgba(255,255,255,0.10);
+}
+QCheckBox#ImgProcAutoPasteChk::indicator:checked {
+  background: #3a8ee0;
+  border-color: #3a8ee0;
+}
+QWidget#ImgProcPasteBox {
+  background: transparent;
+  border: none;
+}
+
+/* Quick input panels share the focused editor outline and theme surface. */
+QListWidget#QuickSimilar, QGroupBox#QuickKeyboard {
+  background: #252a32;
+  border: 1px solid #3b82f6;
+  border-radius: 8px;
+  padding: 4px;
+}
+QGroupBox#QuickKeyboard { margin-top: 1.1em; padding-top: 4px; }
+QGroupBox#QuickKeyboard::title { subcontrol-origin: margin; subcontrol-position: top left; left: 8px; top: 0; padding: 0; }
+
+#QuickCandidateBar { background: #303034; border-radius: 5px; }
+#QuickCandidateBar QPushButton { color: #ededee; background: transparent;
+    border: 0; border-radius: 3px; padding: 0; min-width: 0; }
+
+#QuickCandidateBar QPushButton:disabled { color: #78787c; }
+#QuickCandidateBar QPushButton:hover { background: #434349;
+    border-left: 3px solid #4dc5f1; }
+QListWidget#QuickSimilar::item { background: #303034; color: #ededee; border-radius: 3px;
+    border-left: 3px solid transparent; padding: 3px 5px; }
+QListWidget#QuickSimilar::item:hover, QListWidget#QuickSimilar::item:selected { background: #434349;
+    color: #ededee; border-left: 3px solid #4dc5f1; }
+
+/* v9.21 window and navigation */
+#AppRoot { background: transparent; }
+#SideBar { border-top-left-radius: 18px; border-bottom-left-radius: 18px; }
+#ContentRoot { border-radius: 0; border-top-right-radius: 18px; border-bottom-right-radius: 18px; }
+#SideBar QPushButton[kind="side"] { font-size:14px; font-weight:400; border-radius:7px; }
+#SideBrandTitle { font-size:16px; }
+#PageTitle { font-size:21px; }
+#HeaderSearch, #ThemeBar QPushButton#LinkIcon { border-radius:16px; }
+
+#SideBar { background:rgba(13,20,32,94); border:1px solid rgba(255,255,255,29); }
+#ContentRoot { background:rgba(37,38,43,80); border:1px solid rgba(255,255,255,35); border-left:none; }
+#SideBar QPushButton[kind="side"] { color:#f2f4f9; }
+#SideBar QPushButton[kind="side"][active="true"], #SideBar QPushButton#SideFootBtn[active="true"] {
+ background:rgba(147,173,242,50); border-color:rgba(255,255,255,12); color:white;
+}
+#SideBar QPushButton[kind="side"]:hover { background:rgba(255,255,255,28); }
+#HeaderSearch, #ThemeBar QPushButton#LinkIcon {
+ background:rgba(255,255,255,24); color:#f6f7fa; border:1px solid rgba(255,255,255,35);
+}
+#HeaderSearchInput, #HeaderSearchIcon {background:transparent;color:#ebedf5;}
+#ThemeBar QPushButton#LinkIcon:hover {background:rgba(255,255,255,50);}
+QLineEdit, QTextEdit, QPlainTextEdit, QPlainTextEdit#QuickEditor, QListWidget#QuickSimilar,
+#QuickCandidateBar, #PasteClipboardHistory, #PasteAssistBox {
+ background:rgba(255,255,255,23); border:1px solid rgba(255,255,255,43); border-radius:10px; color:#f6f7fa;
+}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QPlainTextEdit#QuickEditor:focus {border-color:#7daaf0;}
+QLineEdit[ratioAmount="true"], QLineEdit#CalcInput {background:rgba(255,255,255,39); border-radius:10px;}
+QPushButton[role="nav"], QPushButton#CharChip, QPushButton#RatioResChip, #QuickKeyboard QPushButton {
+ background:rgba(255,255,255,29); border:1px solid rgba(255,255,255,39); color:#f7f8fb; border-radius:8px;
+}
+QPushButton[role="nav"]:hover, QPushButton#CharChip:hover, QPushButton#RatioResChip:hover,
+#QuickKeyboard QPushButton:hover { background:rgba(255,255,255,49); }
+QGroupBox#QuickKeyboard { background:transparent; border:none; }
+#QuickKeyboard QPushButton {background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(255,255,255,54),stop:1 rgba(255,255,255,34));border-radius:6px;}
+#QuickKeyboard QPushButton:pressed, #QuickKeyboard QPushButton:checked { background:#446ecb; }
+QListWidget#QuickSimilar::item {background:rgba(255,255,255,22);border:1px solid rgba(255,255,255,16);border-radius:5px;}
+#PasteClipboardHistory::item {margin:2px; border-radius:7px; background:rgba(255,255,255,18);}
+#PasteClipboardHistory::item:selected {background:rgba(81,138,233,100);}
+QScrollBar:vertical {background:transparent;width:10px;}
+QScrollBar::handle:vertical {background:rgba(235,235,245,82);border-radius:4px;min-height:28px;}
+QScrollBar::handle:vertical:hover {background:rgba(235,235,245,138);}
+
+#RatioScrollHost QLineEdit, #RatioScrollHost QPushButton[role="nav"], #RatioScrollHost QPushButton#CharChip {
+ background:rgba(255,255,255,32);border:1px solid rgba(255,255,255,48);border-radius:9px;color:#f7f8fa;
+}
+#RatioScrollHost QLineEdit:focus {border-color:#7ab5ff;}
+#RatioScrollHost QPushButton[role="nav"]:hover, #RatioScrollHost QPushButton#CharChip:hover {background:rgba(255,255,255,56);}
+QLineEdit#PasteThemeInput[pasteEntry="1"], QTextEdit#PasteContentEdit[pasteEntry="1"] {
+ background:rgba(255,255,255,22);border-radius:9px;border:1px solid rgba(255,255,255,40);
+}
+QLineEdit#PasteThemeInput[pasteEntry="1"]:focus, QTextEdit#PasteContentEdit[pasteEntry="1"]:focus {border-color:#7daaf0;}
+#RatioScrollHost QPushButton#CharChip {font-size:18px;font-weight:400;}
+#RatioScrollHost QPushButton[role="nav"] {font-weight:400;}
+#RatioScrollHost QLineEdit {font-size:15px;}
+
+#QuickKeyboard QPushButton {font-weight:400;}
+
+/* Edge-to-edge window. Only the inner navigation divider remains. */
+#SideBar {border:none;border-radius:0;border-right:1px solid rgba(145,150,163,35);}
+#ContentRoot {border:none;border-radius:0;}

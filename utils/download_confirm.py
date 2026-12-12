@@ -9,8 +9,8 @@
 from __future__ import annotations
 
 import os
-import shutil
-from typing import List, Optional, Sequence, Union
+import stat
+from typing import List, NamedTuple, Optional, Sequence, Union
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget
@@ -175,59 +175,68 @@ def same_name_file_siblings(canonical_path: str) -> List[str]:
     return out
 
 
+class _EntryStamp(NamedTuple):
+    mode: int
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+
+
+def _entry_stamp(path):
+    info = os.lstat(path)
+    if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))):
+        raise OSError(f"跳过非常规文件或目录：{path}")
+    return _EntryStamp(info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _same_file_contents(first, second):
+    with open(first, "rb") as left, open(second, "rb") as right:
+        while True:
+            chunk = left.read(1024 * 1024)
+            if chunk != right.read(1024 * 1024):
+                return False
+            if not chunk:
+                return True
+
+
+def _keep_rank(path, canonical, stamp):
+    # 两个加序号的下载同时结束，也必须选中同一份保留。原名优先，然后选较早的文件。
+    path = os.path.normcase(os.path.abspath(path))
+    return (path != os.path.normcase(os.path.abspath(canonical)), stamp.ctime_ns, path)
+
+
 def dedupe_by_size_after_rename(
     canonical_path: str,
     new_path: str,
     log_emit=None,
 ) -> str:
-    """同名加序号下载完成后：若与任一已有同名文件大小相同 → 真重复，删新文件。
-
-    返回应保留的路径（真重复时返回已有文件；否则返回 new_path）。
-    """
-    if not new_path or not os.path.isfile(new_path):
-        return new_path
+    """大小初筛后逐字节比对，只清理确认相同的另存文件。"""
     try:
-        new_size = os.path.getsize(new_path)
-    except Exception:
+        before = _entry_stamp(new_path)
+        if not stat.S_ISREG(before.mode) or not before.size:
+            return new_path
+    except (OSError, TypeError):
         return new_path
-    if new_size <= 0:
-        return new_path
-
-    new_abs = os.path.normcase(os.path.abspath(new_path))
     for sib in same_name_file_siblings(canonical_path):
         try:
-            sib_abs = os.path.normcase(os.path.abspath(sib))
-        except Exception:
-            continue
-        if sib_abs == new_abs:
-            continue
-        try:
-            if not os.path.isfile(sib):
+            other = _entry_stamp(sib)
+            if os.path.samefile(sib, new_path) or before.size != other.size:
                 continue
-            if os.path.getsize(sib) != new_size:
+            if _keep_rank(sib, canonical_path, other) >= _keep_rank(new_path, canonical_path, before):
                 continue
-        except Exception:
-            continue
-        try:
+            if not _same_file_contents(sib, new_path):
+                continue
+            if before != _entry_stamp(new_path) or other != _entry_stamp(sib):
+                continue
             os.remove(new_path)
-        except Exception:
-            _emit_dedupe_log(
-                log_emit,
-                f"同名且大小相同（{new_size} B）→ 判定为重复，但删除 "
-                f"{os.path.basename(new_path)} 失败，请手动处理",
-            )
-            return new_path
-        _emit_dedupe_log(
-            log_emit,
-            f"同名且大小相同（{new_size} B）→ 判定为重复，已删除 "
-            f"{os.path.basename(new_path)}，保留 {os.path.basename(sib)}",
-        )
+        except OSError:
+            continue
+        _emit_dedupe_log(log_emit, f"内容完全相同，保留 {os.path.basename(sib)}")
         return sib
-
-    _emit_dedupe_log(
-        log_emit,
-        f"同名但大小不同 → 仅作品名重复，已另存为 {os.path.basename(new_path)}",
-    )
+    _emit_dedupe_log(log_emit, f"保留另存文件 {os.path.basename(new_path)}")
     return new_path
 
 
@@ -261,26 +270,19 @@ def same_name_dir_siblings(canonical_dir: str) -> List[str]:
     return out
 
 
-def _dir_file_sizes(folder: str) -> dict:
-    """相对路径 → 字节数；跳过点文件。空目录返回空 dict。"""
-    folder = (folder or "").rstrip("\\/")
-    out = {}
-    if not folder or not os.path.isdir(folder):
-        return out
-    try:
-        for root, _dirs, files in os.walk(folder):
-            for fn in files:
-                if fn.startswith("."):
-                    continue
-                full = os.path.join(root, fn)
-                try:
-                    rel = os.path.relpath(full, folder).replace("\\", "/")
-                    out[rel] = os.path.getsize(full)
-                except Exception:
-                    continue
-    except Exception:
-        return {}
-    return out
+def _tree_snapshot(folder):
+    """收集所有条目（包括隐藏文件和空目录）；任何无法检查的条目都中止比较。"""
+    entries = {}
+    pending = [""]
+    while pending:
+        relative = pending.pop()
+        path = os.path.join(folder, relative) if relative else folder
+        stamp = _entry_stamp(path)
+        entries[relative] = stamp
+        if stat.S_ISDIR(stamp.mode):
+            with os.scandir(path) as children:
+                pending.extend(os.path.join(relative, entry.name) for entry in children)
+    return entries
 
 
 def dedupe_dir_by_size_after_rename(
@@ -288,45 +290,54 @@ def dedupe_dir_by_size_after_rename(
     new_dir: str,
     log_emit=None,
 ) -> str:
-    """另存目录下载完成后：各文件名与大小都相同 → 真重复，删新目录。"""
+    """目录结构和每个文件内容都相同才清理另存图集。"""
     new_dir = (new_dir or "").rstrip("\\/")
     if not new_dir or not os.path.isdir(new_dir):
         return new_dir
-    new_map = _dir_file_sizes(new_dir)
-    if not new_map:
+    try:
+        before = _tree_snapshot(new_dir)
+    except OSError:
         return new_dir
-
-    new_abs = os.path.normcase(os.path.abspath(new_dir))
+    files = [name for name, stamp in before.items() if stat.S_ISREG(stamp.mode)]
+    if not files:
+        return new_dir
     for sib in same_name_dir_siblings(canonical_dir):
         try:
-            sib_abs = os.path.normcase(os.path.abspath(sib))
-        except Exception:
-            continue
-        if sib_abs == new_abs:
-            continue
-        sib_map = _dir_file_sizes(sib)
-        if not sib_map or sib_map != new_map:
+            if os.path.samefile(sib, new_dir):
+                continue
+            other = _tree_snapshot(sib)
+            if _keep_rank(sib, canonical_dir, other[""]) >= _keep_rank(new_dir, canonical_dir, before[""]):
+                continue
+            if before.keys() != other.keys():
+                continue
+            if any(stat.S_IFMT(stamp.mode) != stat.S_IFMT(other[name].mode)
+                   for name, stamp in before.items()):
+                continue
+            if any(before[name].size != other[name].size for name in files):
+                continue
+            if not all(_same_file_contents(os.path.join(new_dir, name), os.path.join(sib, name))
+                       for name in files):
+                continue
+            if before != _tree_snapshot(new_dir) or other != _tree_snapshot(sib):
+                continue
+        except OSError:
             continue
         try:
-            shutil.rmtree(new_dir)
-        except Exception:
-            _emit_dedupe_log(
-                log_emit,
-                f"同名且各文件大小相同 → 判定为重复，但删除目录 "
-                f"{os.path.basename(new_dir)} 失败，请手动处理",
-            )
+            # 只删比较过的条目；比较结束后新出现的文件也会被保留。
+            for name in files:
+                victim, kept = os.path.join(new_dir, name), os.path.join(sib, name)
+                if _entry_stamp(victim) != before[name] or _entry_stamp(kept) != other[name]:
+                    raise OSError("图集在比较后发生变化")
+                os.remove(victim)
+            for name in reversed(before):
+                if stat.S_ISDIR(before[name].mode):
+                    os.rmdir(os.path.join(new_dir, name))
+        except OSError as exc:
+            _emit_dedupe_log(log_emit, f"图集清理已停止：{exc}")
             return new_dir
-        _emit_dedupe_log(
-            log_emit,
-            f"同名且各文件大小相同 → 判定为重复，已删除 "
-            f"{os.path.basename(new_dir)}，保留 {os.path.basename(sib)}",
-        )
+        _emit_dedupe_log(log_emit, f"图集文件内容完全相同，保留 {os.path.basename(sib)}")
         return sib
-
-    _emit_dedupe_log(
-        log_emit,
-        f"同名但内容不同 → 仅作品名重复，已另存为 {os.path.basename(new_dir)}",
-    )
+    _emit_dedupe_log(log_emit, f"保留另存目录 {os.path.basename(new_dir)}")
     return new_dir
 
 

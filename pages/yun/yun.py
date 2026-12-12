@@ -1,7 +1,9 @@
-"""Yun local file station. Windows, Python 3.11+, standard library only."""
+"""Yun local file station. Windows, Python 3.11+, optional Pillow image thumbnails."""
 import argparse
 import codecs
 from contextlib import contextmanager, ExitStack
+from functools import lru_cache
+from io import BytesIO
 import hashlib
 from http import HTTPStatus
 from http.cookies import SimpleCookie
@@ -34,6 +36,22 @@ PAIR_TIMEOUT = 15 * 60
 AVATAR_COUNT = 80
 HOST_LABEL = 'Windows 电脑'
 AVATAR_RE = re.compile(r'^[0-9a-fA-F]{1,16}$')
+
+
+_thumbnail_slots = threading.BoundedSemaphore(2)
+
+
+@lru_cache(maxsize=192)
+def thumbnail_bytes(path, modified_ns, size):
+    from PIL import Image, ImageOps
+    with _thumbnail_slots, Image.open(path) as picture:
+        if picture.width * picture.height > 40_000_000:
+            raise ValueError("图片尺寸过大")
+        picture.thumbnail((200, 144))
+        thumb = ImageOps.exif_transpose(picture).convert("RGBA")
+        buffer = BytesIO()
+        thumb.save(buffer, format="PNG")
+        return buffer.getvalue()
 
 
 def available_avatar(used):
@@ -219,9 +237,9 @@ class Station:
 
     def set_shared_document(self, text):
         if not isinstance(text, str):
-            raise Problem(400, '共享文本格式有误。')
+            raise Problem(400, '写字板格式有误。')
         if len(text) > 64000:
-            raise Problem(400, '共享文本最多 64000 个字符。')
+            raise Problem(400, '写字板最多 64000 个字符。')
         with self.lock:
             with self.db() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -552,7 +570,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/doc' and post:
             raw = self.payload().get('text', '')
             if not isinstance(raw, str):
-                raise Problem(400, '共享文本格式有误。')
+                raise Problem(400, '写字板格式有误。')
             return self.reply(self.st.set_shared_document(raw))
         if path == '/api/text' and post:
             body = self.payload().get('text')
@@ -568,7 +586,7 @@ class Handler(BaseHTTPRequestHandler):
         if match and post:
             self.st.delete(int(match[1]))
             return self.reply({})
-        match = re.fullmatch(r'/api/(download|preview|text)/(\d{1,18})', path)
+        match = re.fullmatch(r'/api/(download|preview|thumbnail|text)/(\d{1,18})', path)
         if match and not post:
             return self.retrieve(*match.groups())
         raise Problem(404, '找不到此项目。')
@@ -625,6 +643,16 @@ class Handler(BaseHTTPRequestHandler):
         file = self.st.stored_file(row['path'])
         if not file.is_file():
             raise Problem(404, '原文件已移动或删除。')
+        if action == 'thumbnail':
+            if category(row['kind'], row['name'], row['mime']) != 'image':
+                raise Problem(404, '没有缩略图。')
+            try:
+                stat = file.stat()
+                raw = thumbnail_bytes(file, stat.st_mtime_ns, stat.st_size)
+            except (ImportError, OSError, ValueError, SyntaxError) as exc:
+                raise Problem(415, '此图片无法生成缩略图。') from exc
+            self.headers_for(200, 'image/png', len(raw))
+            return self.wfile.write(raw)
         with file.open('rb') as src:
             preview = action=='preview'
             if preview and mime=='plain':
@@ -717,7 +745,7 @@ def main():
         try:
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
-            print('此数据目录已有传输站运行。')
+            print('此数据目录已有中转站运行。')
             if not args.no_browser:
                 webbrowser.open(local)
             return
@@ -732,7 +760,7 @@ def main():
         for srv in servers:
             srv.station = station
             threading.Thread(target=srv.serve_forever,daemon=True).start()
-        print(f'Yun 文件传输站\n电脑控制台  {local}\n局域网地址  {url}\n数据目录    {root}\n关闭窗口或按 Ctrl+C 停止服务。',flush=True)
+        print(f'Yun 中转站\n电脑控制台  {local}\n局域网地址  {url}\n数据目录    {root}\n关闭窗口或按 Ctrl+C 停止服务。',flush=True)
         if not args.no_browser:
             webbrowser.open(local)
         try:

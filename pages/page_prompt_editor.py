@@ -2917,10 +2917,6 @@ class _PromptSheet(QWidget):
             pass
         self._hist_head = self._snapshot()
         self._click_filter_on = False
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
-            self._click_filter_on = True
         try:
             self.destroyed.connect(self._teardown_click_filter)
         except Exception:
@@ -6347,7 +6343,24 @@ class _PromptSheet(QWidget):
         pal.setColor(QPalette.Base, QColor(bg))
         edit.setPalette(pal)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._click_filter_on:
+            QApplication.instance().installEventFilter(self)
+            self._click_filter_on = True
+        if getattr(self, "_theme_pending", False):
+            self.restyle_theme()
+
+    def hideEvent(self, event):
+        if self._click_filter_on:
+            QApplication.instance().removeEventFilter(self)
+            self._click_filter_on = False
+        super().hideEvent(event)
+
     def restyle_theme(self, *_):
+        self._theme_pending = not self.isVisible()
+        if self._theme_pending:
+            return
         self._prune_dead()
         for bar, lab in zip(self._title_bars, self._labels):
             self._style_field_bar(bar, lab)

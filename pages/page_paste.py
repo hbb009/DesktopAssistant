@@ -50,19 +50,19 @@ from PyQt5.QtCore import (
     QPropertyAnimation, QEasingCurve,
 )
 from PyQt5.QtGui import (
-    QFont, QFontMetrics, QColor, QDrag, QPixmap, QPainter, QPainterPath, QPen, QBrush, QPolygonF,
+    QFont, QFontMetrics, QColor, QDrag, QPixmap, QPainter, QPainterPath, QPen, QBrush,
     QIcon, QCursor, QLinearGradient, QRadialGradient,
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QAbstractButton,
     QListView, QLineEdit, QTextEdit, QScrollArea, QFrame, QMessageBox,
     QSizePolicy, QApplication, QLayout, QButtonGroup, QAbstractScrollArea,
-    QGraphicsOpacityEffect, QStyledItemDelegate,
+    QGraphicsOpacityEffect, QStyledItemDelegate, QToolTip,
 )
 
 log = get_logger(__name__)
 
-# 色块基准边长（旧圆点 22px）；录入菱形 = 一半×1.5，筛选圆 = 30%/70%
+# 色块基准边长（旧圆点 22px）；录入圆点 = 一半×1.5，筛选圆 = 30%/70%
 _SWATCH_BASE = 22
 
 # ── 路径 ─────────────────────────────────────────────────────────────────────
@@ -805,11 +805,11 @@ def _lighten(hex_color: str, factor: float = 0.14) -> str:
     ).name()
 
 
-# ── 自绘色块：录入菱形 / 筛选圆点 ─────────────────────────────────────────────
-class DiamondSwatch(QAbstractButton):
-    """录入区色块：菱形；边长 = 旧圆点一半 × 1.5。
+# ── 自绘色块：录入圆点 / 筛选圆点 ─────────────────────────────────────────────
+class EntrySwatch(QAbstractButton):
+    """录入区色块：圆点；边长 = 旧圆点一半 × 1.5。
 
-    选中态：菱形略放大 + 高对比描边（亮色用深环，避免白边在浅底上「变小」）。
+    选中态：圆点略放大 + 高对比描边（亮色用深环，避免白边在浅底上「变小」）。
     """
 
     # 旧基准 22 的一半 = 11，再 ×1.5 → 17
@@ -824,7 +824,7 @@ class DiamondSwatch(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(self.SLOT, self.SLOT)
         self.setProperty("swatch", color_hex)
-        # 透明底：菱形外四角不套全局 QWidget 画布色
+        # 透明底：圆点外四角不套全局 QWidget 画布色
         self.setAutoFillBackground(False)
         self.setStyleSheet("background: transparent; border: none;")
 
@@ -843,57 +843,13 @@ class DiamondSwatch(QAbstractButton):
         else:
             scale = 1.0
         half = self.SIZE / 2.0 * scale
-        poly = QPolygonF([
-            QPointF(cx, cy - half),
-            QPointF(cx + half, cy),
-            QPointF(cx, cy + half),
-            QPointF(cx - half, cy),
-        ])
-
-        # 亮色主题下选中用深色环；深色主题用亮环
-        is_dark = True
-        try:
-            is_dark = bool(theme.is_dark)
-        except Exception:
-            is_dark = True
-
-        p.setBrush(QBrush(QColor(self._color)))
         if checked:
-            if is_dark:
-                ring = QColor("#ffffff")
-            else:
-                # 浅底上白描边几乎看不见，还会像把色块「削小」
-                ring = QColor("#0f172a")
-            pen = QPen(ring, 2.2)
-            pen.setJoinStyle(Qt.MiterJoin)
-            p.setPen(pen)
-            p.drawPolygon(poly)
-            # 内圈高光：加深选中感，不缩小色面
-            if not is_dark:
-                p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(255, 255, 255, 180), 1.2))
-                inset = half * 0.78
-                poly_in = QPolygonF([
-                    QPointF(cx, cy - inset),
-                    QPointF(cx + inset, cy),
-                    QPointF(cx, cy + inset),
-                    QPointF(cx - inset, cy),
-                ])
-                p.drawPolygon(poly_in)
-        elif hover:
-            if is_dark:
-                pen = QPen(QColor(255, 255, 255, 210), 1.4)
-            else:
-                pen = QPen(QColor(15, 23, 42, 140), 1.4)
-            p.setPen(pen)
-            p.drawPolygon(poly)
+            ring = QColor("#ffffff" if theme.is_dark else "#0f172a")
         else:
-            if is_dark:
-                pen = QPen(QColor(255, 255, 255, 70), 1.0)
-            else:
-                pen = QPen(QColor(15, 23, 42, 55), 1.0)
-            p.setPen(pen)
-            p.drawPolygon(poly)
+            ring = QColor(255,255,255,190 if hover else 45)
+        p.setPen(QPen(ring, 2 if checked else 1))
+        p.setBrush(QColor(self._color))
+        p.drawEllipse(QRectF(cx-half, cy-half, 2*half, 2*half))
         p.end()
 
     def enterEvent(self, e):
@@ -971,7 +927,7 @@ class CircleFilterSwatch(QAbstractButton):
 
 # ── 录入区：七色选色条 ───────────────────────────────────────────────────────
 class ColorPickerBar(QWidget):
-    """七色菱形，单选。边长约为旧圆点一半 × 1.5。"""
+    """七色圆点，单选。边长约为旧圆点一半 × 1.5。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -989,7 +945,7 @@ class ColorPickerBar(QWidget):
         lay.setSpacing(6)
 
         for i, (hex_c, name) in enumerate(CARD_COLORS):
-            btn = DiamondSwatch(hex_c)
+            btn = EntrySwatch(hex_c)
             self._group.addButton(btn, i)
             lay.addWidget(btn, 0, Qt.AlignVCenter)
 
@@ -1002,7 +958,7 @@ class ColorPickerBar(QWidget):
 
     def _on_clicked(self, btn):
         self._color = btn.property("swatch") or DEFAULT_COLOR
-        # 菱形自绘，勾选态在 paintEvent 里读 isChecked()
+        # 圆点自绘，勾选态在 paintEvent 里读 isChecked()
         for b in self._group.buttons():
             b.update()
 
@@ -1271,6 +1227,11 @@ class ThemeCard(QFrame):
         self._apply_style(self._record.get("color") or DEFAULT_COLOR, selected=selected)
 
     def _apply_style(self, color: str, selected: bool = False):
+        # Keep stored tag colors intact. Soften the tile surface only.
+        tint = QColor(color)
+        if tint.isValid():
+            h, sat, v, _ = tint.getHsv()
+            color = QColor.fromHsv(h, round(sat*.88), round(v*.91)).name()
         hover = _lighten(color, 0.10)
         # 边框始终同宽，只改颜色——选中时若宽度切换，流式排布会抖一下
         if selected:
@@ -1279,13 +1240,13 @@ class ThemeCard(QFrame):
         else:
             border = "rgba(255,255,255,0.14)"
             hover_border = "rgba(255,255,255,0.55)"
-        border_w = 3
+        border_w = 2
         # 注意：hover 不改变 width/height/padding/margin，只改颜色与边框色
         self.setStyleSheet(f"""
             QFrame#ThemeCard {{
                 background-color: {color};
                 border: {border_w}px solid {border};
-                border-radius: 6px;
+                border-radius: 9px;
             }}
             QFrame#ThemeCard:hover {{
                 background-color: {hover};
@@ -1710,28 +1671,135 @@ class _StatusLine(QLabel):
 
 
 class _PasteHistoryFrameDelegate(QStyledItemDelegate):
-    """最新一条复制记录画淡蓝外框。其它行仍用原来的列表样式。"""
+    """最新一条复制记录画淡蓝外框。每条右侧有删除图标。"""
+
+    deleteRequested = pyqtSignal(int)
+
+    _ICON = 16
+    _PAD_RIGHT = 6
+    _HIT = 20
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._view = parent if isinstance(parent, QListView) else None
+        self._pressed_delete_row = -1
+        self._hover_delete_row = -1
+        self._suppress_click = False
+        if self._view is not None:
+            vp = self._view.viewport()
+            if vp is not None:
+                vp.installEventFilter(self)
+
+    def consume_click(self) -> bool:
+        flag = bool(self._suppress_click)
+        self._suppress_click = False
+        return flag
+
+    def delete_rect(self, option_rect) -> QRect:
+        r = QRect(option_rect)
+        hit = self._HIT
+        icon = self._ICON
+        cx = r.right() - self._PAD_RIGHT - icon // 2
+        cy = r.center().y()
+        return QRect(cx - hit // 2, cy - hit // 2, hit, hit)
+
+    def hit_delete(self, option_rect, pos) -> bool:
+        if option_rect is None or pos is None:
+            return False
+        return self.delete_rect(option_rect).contains(pos)
+
+    def _icon_color(self, hover: bool) -> str:
+        return "#ef4444" if hover else "#f87171"
 
     def paint(self, painter, option, index):
         super().paint(painter, option, index)
         model = index.model()
-        if model is None or index.row() != model.rowCount() - 1:
-            return
+        if model is not None and index.row() == model.rowCount() - 1:
+            painter.save()
+            try:
+                painter.setRenderHint(QPainter.Antialiasing, True)
+                painter.setClipRect(option.rect)
+                color = QColor("#7dd3fc" if theme.is_dark else "#60a5fa")
+                pen = QPen(color)
+                pen.setWidthF(2.0)
+                painter.setPen(pen)
+                painter.setBrush(Qt.NoBrush)
+                # 对齐列表样式：上下留 3px，圆角 4px。2px 线盖住原来的 1px 边。
+                rect = QRectF(option.rect).adjusted(1.0, 4.0, -1.0, -4.0)
+                if rect.width() > 4 and rect.height() > 4:
+                    painter.drawRoundedRect(rect, 4.0, 4.0)
+            finally:
+                painter.restore()
+
+        hover = index.row() == self._hover_delete_row
+        icon = _trash_icon(self._ICON, self._icon_color(hover))
+        hit = self.delete_rect(option.rect)
+        glyph = QRect(0, 0, self._ICON, self._ICON)
+        glyph.moveCenter(hit.center())
         painter.save()
         try:
-            painter.setRenderHint(QPainter.Antialiasing, True)
-            painter.setClipRect(option.rect)
-            color = QColor("#7dd3fc" if theme.is_dark else "#60a5fa")
-            pen = QPen(color)
-            pen.setWidthF(2.0)
-            painter.setPen(pen)
-            painter.setBrush(Qt.NoBrush)
-            # 对齐列表样式：上下留 3px，圆角 4px。2px 线盖住原来的 1px 边。
-            rect = QRectF(option.rect).adjusted(1.0, 4.0, -1.0, -4.0)
-            if rect.width() > 4 and rect.height() > 4:
-                painter.drawRoundedRect(rect, 4.0, 4.0)
+            icon.paint(painter, glyph, Qt.AlignCenter)
         finally:
             painter.restore()
+
+    def helpEvent(self, event, view, option, index):
+        if event is not None and event.type() == QEvent.ToolTip:
+            if self.hit_delete(option.rect, event.pos()):
+                QToolTip.showText(event.globalPos(), "删除这条记录", view)
+                return True
+        return super().helpEvent(event, view, option, index)
+
+    def _set_hover_row(self, row: int):
+        if row == self._hover_delete_row:
+            return
+        view = self._view
+        old = self._hover_delete_row
+        self._hover_delete_row = row
+        if view is None or view.model() is None:
+            return
+        vp = view.viewport()
+        if vp is None:
+            return
+        model = view.model()
+        for r in (old, row):
+            if r is None or r < 0 or r >= model.rowCount():
+                continue
+            vp.update(view.visualRect(model.index(r, 0)))
+
+    def eventFilter(self, obj, event):
+        view = self._view
+        if view is not None and obj is view.viewport() and event is not None:
+            typ = event.type()
+            if typ == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                idx = view.indexAt(event.pos())
+                if idx.isValid() and self.hit_delete(view.visualRect(idx), event.pos()):
+                    self._pressed_delete_row = idx.row()
+                    self._suppress_click = True
+                    return True
+                self._pressed_delete_row = -1
+            elif typ == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                idx = view.indexAt(event.pos())
+                row = self._pressed_delete_row
+                self._pressed_delete_row = -1
+                if (
+                    row >= 0
+                    and idx.isValid()
+                    and idx.row() == row
+                    and self.hit_delete(view.visualRect(idx), event.pos())
+                ):
+                    self._suppress_click = True
+                    self.deleteRequested.emit(row)
+                    return True
+            elif typ == QEvent.MouseMove:
+                idx = view.indexAt(event.pos())
+                hover = -1
+                if idx.isValid() and self.hit_delete(view.visualRect(idx), event.pos()):
+                    hover = idx.row()
+                self._set_hover_row(hover)
+            elif typ in (QEvent.Leave, QEvent.HoverLeave):
+                self._set_hover_row(-1)
+        return super().eventFilter(obj, event)
+
 
 
 class PagePaste(QWidget):
@@ -1845,7 +1913,7 @@ class PagePaste(QWidget):
         self.clipboard_history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.clipboard_history.setTextElideMode(Qt.ElideRight)
         self.clipboard_history.setFrameShape(QFrame.NoFrame)
-        self.clipboard_history.setAccessibleDescription("单击记录复制原文")
+        self.clipboard_history.setAccessibleDescription("单击记录复制原文；点右侧删除图标可去掉该条")
 
         divider = QFrame()
         divider.setFixedWidth(1)
@@ -2457,7 +2525,7 @@ class PagePaste(QWidget):
                 return False
             if isinstance(w, (QLineEdit, QTextEdit)):
                 return False
-            # 颜色菱形/圆点、以及其它功能按钮
+            # 颜色圆点/圆点、以及其它功能按钮
             if isinstance(w, (QPushButton, QAbstractButton)):
                 return False
             if w is self:
@@ -2627,12 +2695,12 @@ class PagePaste(QWidget):
             is_dark = bool(theme.is_dark)
         except Exception:
             pass
-        bg = "#0e1530" if is_dark else "#ffffff"
+        bg = "rgba(255,255,255,22)" if is_dark else "#ffffff"
         fg = "#e8eaf0" if is_dark else "#1f2937"
         # 与 app.qss 里 pasteEntry 一致：14px，四边内边距 4px。
         # 选中卡片只改边框颜色，粗细仍是默认 1px。
         common = (
-            f"background:{bg};border:1px solid {color};border-radius:6px;"
+            f"background:{bg};border:1px solid {color};border-radius:9px;"
             f"padding:4px;color:{fg};font-size:14px;"
         )
         theme_w.setStyleSheet(

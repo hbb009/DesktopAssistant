@@ -1,0 +1,15 @@
+LIBRARY quick_tip_v17
+EXPORTS
+    DllGetClassObject
+    DllCanUnloadNow
+    RegisterTip
+    DllRegisterServer PRIVATE
+    DllUnregisterServer PRIVATE
+    Capture
+    QuickProfileActive
+    QuickProfileEnabled
+    DisableQuickProfile
+    QuickThreadHook
+    SwitchWindowThread
+    ReleaseThreadHooks
+    SwitchProfile

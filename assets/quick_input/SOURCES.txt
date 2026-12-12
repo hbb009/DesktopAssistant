@@ -1,0 +1,5 @@
+The compressed dictionaries contain the original UTF-8 Rime dictionary files.
+Wubi 86: https://github.com/rime/rime-wubi/blob/master/wubi86.dict.yaml
+See LICENSE-wubi and the original author credits inside the dictionary.
+Simplified Pinyin: https://github.com/rime/rime-pinyin-simp/blob/master/pinyin_simp.dict.yaml
+See LICENSE-pinyin-simp. Dictionary derived from Android Open Source Project PinyinIME.

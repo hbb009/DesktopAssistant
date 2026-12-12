@@ -11,7 +11,7 @@ import ctypes
 # ── 打包后语音转写子进程：必须在 import PyQt5 之前退出 ──────────────
 # Windows 上 QApplication/Qt DLL 与 ctranslate2 同进程会 access violation。
 # 开发：python -m utils.whisper_job <meta.json>
-# 打包：mainv920.exe --whisper-job <meta.json>
+# 打包：mainv921.exe --whisper-job <meta.json>
 if "--qwen-voice-job" in sys.argv:
     from utils.qwen_voice_job import main as _qwen_voice_main
     raise SystemExit(_qwen_voice_main(sys.argv[sys.argv.index("--qwen-voice-job") + 1]))
@@ -25,14 +25,14 @@ if "--whisper-job" in sys.argv:
 # 主进程里的 Qt 会与 Paddle / OpenCV 抢 DLL，
 # 常见表现是空 ImportError，「检测」和识字都失败。
 # 开发：python -m utils.ocr_job <meta.json>
-# 打包：mainv920.exe --ocr-job <meta.json>
+# 打包：mainv921.exe --ocr-job <meta.json>
 if "--ocr-job" in sys.argv:
     _oj_args = [a for a in sys.argv[1:] if a != "--ocr-job"]
     from utils.ocr_job import main as _ocr_job_main
     raise SystemExit(_ocr_job_main(_oj_args))
 
 # 常驻 OCR 服务（管线只加载一次，后续截图识别复用）：
-# 打包：mainv920.exe --ocr-server
+# 打包：mainv921.exe --ocr-server
 if "--ocr-server" in sys.argv:
     from utils.ocr_job import server_main as _ocr_server_main
     raise SystemExit(_ocr_server_main())
@@ -40,7 +40,7 @@ if "--ocr-server" in sys.argv:
 # ── 语音克隆子进程：同样必须在 import PyQt5 之前退出 ──────────────
 # 主进程里的 Qt 会与 PyTorch / onnxruntime 抢 DLL。
 # 开发：python -m utils.cosyvoice_job <meta.json>
-# 打包：mainv920.exe --cosyvoice-job <meta.json>
+# 打包：mainv921.exe --cosyvoice-job <meta.json>
 if "--cosyvoice-job" in sys.argv:
     _cj_args = [a for a in sys.argv[1:] if a != "--cosyvoice-job"]
     from utils.cosyvoice_job import main as _cosyvoice_job_main
@@ -48,7 +48,7 @@ if "--cosyvoice-job" in sys.argv:
 
 # 阅读器朗读：模型常驻，避免每点一次都重新加载。
 # 开发：python -m utils.cosyvoice_job --serve
-# 打包：mainv920.exe --cosyvoice-serve
+# 打包：mainv921.exe --cosyvoice-serve
 if "--cosyvoice-serve" in sys.argv:
     from utils.cosyvoice_job import serve_main as _cosyvoice_serve_main
     raise SystemExit(_cosyvoice_serve_main())
@@ -57,7 +57,7 @@ if "--cosyvoice-serve" in sys.argv:
 # 加新功能不要动已经在用的语音克隆 / 听写 / 下载。为 AuK 升级全局
 # transformers 曾让 CosyVoice 生成乱声，缺的包装在这个子进程里解决。
 # 开发：python -m utils.auk_job --serve
-# 打包：mainv920.exe --auk-job --serve
+# 打包：mainv921.exe --auk-job --serve
 if "--auk-job" in sys.argv:
     _aj_args = [a for a in sys.argv[1:] if a != "--auk-job"]
     from utils.auk_job import main as _auk_job_main
@@ -66,15 +66,23 @@ if "--auk-job" in sys.argv:
 # ── 抠图子进程：同样必须在 import PyQt5 之前退出 ──────────────
 # 主进程里的 Qt 会与 onnxruntime 抢 DLL。
 # 开发：python -m utils.matting_job <meta.json>
-# 打包：mainv920.exe --matting-job <meta.json>
+# 打包：mainv921.exe --matting-job <meta.json>
 if "--matting-job" in sys.argv:
     _mj_args = [a for a in sys.argv[1:] if a != "--matting-job"]
     from utils.matting_job import main as _matting_job_main
     raise SystemExit(_matting_job_main(_mj_args))
 
+# ── BEN3 抠图 / 抠视频子进程：在 import PyQt5 之前退出，torch 只在这里加载 ──
+# 开发：python mainv921.py --ben3-job <meta.json>
+# 打包：mainv921.exe --ben3-job <meta.json>
+if "--ben3-job" in sys.argv:
+    _bj_args = [a for a in sys.argv[1:] if a != "--ben3-job"]
+    from utils.ben3_job import main as _ben3_job_main
+    raise SystemExit(_ben3_job_main(_bj_args))
+
 # ── 界面缩放：必须在创建 QApplication 之前写入 QT_SCALE_FACTOR ──────────
 # 「关于」弹窗改倍数 → 写 user.txt → 重启；此处读偏好并设全局缩放。
-# v9.13 重构时曾漏掉这段，导致选 1.5× 等后重启仍停在 1×；入口为 mainv920.py。
+# v9.13 重构时曾漏掉这段，导致选 1.5× 等后重启仍停在 1×；入口为 mainv921.py。
 _UI_SCALE_OPTIONS = (0.75, 1.0, 1.25, 1.5)
 
 
@@ -273,7 +281,7 @@ def _relaunch_as_admin():
     """用管理员权限重新启动当前脚本，然后退出当前进程。
 
     默认不再自动提权（减少 UAC 弹窗与杀软误报）。
-    需要时：python mainv920.py --as-admin
+    需要时：python mainv921.py --as-admin
     视频处理右列的目录映射也可单独勾选「以管理员权限执行」。
     """
     script = os.path.abspath(sys.argv[0])
@@ -295,8 +303,8 @@ def _relaunch_as_admin():
 if "--as-admin" in sys.argv and not _is_admin():
     _relaunch_as_admin()
 
-from PyQt5.QtCore import QEvent, QObject
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QTimer
+from PyQt5.QtWidgets import QApplication, QDialog, QMenu
 from ui_main import MainWindow
 
 
@@ -307,9 +315,155 @@ class _BlockHoverToolTip(QObject):
     """
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.ToolTip:
+        kind = event.type()
+        if kind == QEvent.ToolTip:
             return True
+        if kind == QEvent.Show and isinstance(obj, (QDialog, QMenu)) and obj.parentWidget() is None:
+            sheet = getattr(QApplication.instance(), "_assistant_sheet", "")
+            if sheet and not getattr(obj, "_assistant_popup", False):
+                obj._assistant_popup = True
+                obj._assistant_local_css = obj.styleSheet()
+                obj.setStyleSheet(sheet + obj._assistant_local_css)
         return False
+
+
+
+class _NativeCloseFilter(QAbstractNativeEventFilter):
+    """记录发给主窗的 WM_CLOSE / 会话结束消息，不拦截。"""
+
+    _WM_NAMES = {
+        0x0010: "WM_CLOSE",
+        0x0011: "WM_QUERYENDSESSION",
+        0x0016: "WM_ENDSESSION",
+    }
+    _ENDSESSION_FLAGS = (
+        (0x00000001, "ENDSESSION_CLOSEAPP"),
+        (0x40000000, "ENDSESSION_CRITICAL"),
+        (0x80000000, "ENDSESSION_LOGOFF"),
+    )
+
+    def __init__(self, win):
+        super().__init__()
+        self._win = win
+
+    def nativeEventFilter(self, eventType, message):
+        try:
+            if eventType not in ("windows_generic_MSG", "windows_dispatcher_MSG"):
+                return False, 0
+            try:
+                from ctypes import wintypes
+            except Exception:
+                return False, 0
+            msg = wintypes.MSG.from_address(int(message))
+            mid = int(msg.message)
+            name = self._WM_NAMES.get(mid)
+            if not name:
+                return False, 0
+            try:
+                main_hwnd = int(self._win.winId()) if self._win is not None else 0
+            except Exception:
+                main_hwnd = 0
+            hwnd_raw = getattr(msg, "hWnd", None)
+            if hwnd_raw is None:
+                hwnd_raw = getattr(msg, "hwnd", None)
+            hwnd = int(hwnd_raw or 0)
+            if main_hwnd and hwnd and hwnd != main_hwnd:
+                return False, 0
+            wparam = int(msg.wParam or 0)
+            lparam = int(msg.lParam or 0)
+            flags = []
+            if mid in (0x0011, 0x0016):
+                for bit, label in self._ENDSESSION_FLAGS:
+                    if lparam & bit:
+                        flags.append(label)
+            extra = ""
+            if mid == 0x0016:
+                extra = " ending=%s" % bool(wparam)
+            if flags:
+                extra += " flags=%s" % "|".join(flags)
+            try:
+                from ui_main import _foreground_window_info
+                fg = _foreground_window_info()
+            except Exception:
+                fg = "?"
+            log.info(
+                "系统消息 %s hwnd=%s main_hwnd=%s wParam=%s lParam=%s%s fg=%s",
+                name, hwnd, main_hwnd, wparam, lparam, extra, fg,
+            )
+        except Exception:
+            pass
+        return False, 0
+
+
+def _process_rss_mb():
+    try:
+        class _PMC(ctypes.Structure):
+            _fields_ = (
+                ("cb", ctypes.c_ulong),
+                ("PageFaultCount", ctypes.c_ulong),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            )
+
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.GetProcessMemoryInfo.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+        ]
+        psapi.GetProcessMemoryInfo.restype = ctypes.c_int
+        if psapi.GetProcessMemoryInfo(
+            k32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb
+        ):
+            return int(pmc.WorkingSetSize // (1024 * 1024))
+    except Exception:
+        pass
+    return None
+
+
+def _log_heartbeat():
+    try:
+        rss = _process_rss_mb()
+        log.info("心跳 pid=%s rss_mb=%s", os.getpid(), rss)
+    except Exception:
+        pass
+
+
+def _on_about_to_quit():
+    try:
+        log.info("即将退出 aboutToQuit")
+    except Exception:
+        pass
+
+
+def _install_close_trace(app, win):
+    """安装关窗/会话消息过滤、即将退出日志和 5 分钟心跳。失败不影响运行。"""
+    try:
+        app.aboutToQuit.connect(_on_about_to_quit)
+    except Exception:
+        pass
+    try:
+        flt = _NativeCloseFilter(win)
+        app.installNativeEventFilter(flt)
+        app._da_close_filter = flt
+    except Exception:
+        pass
+    try:
+        timer = QTimer(app)
+        timer.setInterval(5 * 60 * 1000)
+        timer.timeout.connect(_log_heartbeat)
+        timer.start()
+        app._da_heartbeat_timer = timer
+    except Exception:
+        pass
 
 
 def _patch_windows_fonts(app):
@@ -351,12 +505,12 @@ def _final_teardown(app, win, code):
     """事件循环结束后的收尾，最后用 os._exit 直接结束进程。
 
     窗口已关、各页 shutdown 已在 closeEvent 里做过。这里再兜底停掉仍在跑的后台线程
-    （全局键盘监听、速存图片浏览器监控、传输站），然后跳过 Python 解释器收尾——
+    （全局键盘监听、速存图片浏览器监控、中转站），然后跳过 Python 解释器收尾——
     收尾阶段 sip/Qt 对象与仍在运行的线程竞争，曾在退出时触发 sip 访问违规。
     """
     steps = (
         ("速存图片浏览器监控", lambda: win.page_fast._browser_image_save.configure(False)),
-        ("传输站", lambda: __import__("utils.yun_host", fromlist=["shutdown"]).shutdown()),
+        ("中转站", lambda: __import__("utils.yun_host", fromlist=["shutdown"]).shutdown()),
         ("键盘监听", lambda: __import__("keyboard").unhook_all()),
         ("事件队列", lambda: app.processEvents()),
     )
@@ -392,7 +546,7 @@ def _final_teardown(app, win, code):
 
 if __name__ == "__main__":
     log.info(
-        "启动桌面助手 v9.20 admin=%s frozen=%s argv=%s "
+        "启动桌面助手 v9.21 admin=%s frozen=%s argv=%s "
         "ui_scale=%s QT_SCALE_FACTOR=%s",
         _is_admin(),
         getattr(sys, "frozen", False),
@@ -423,6 +577,13 @@ if __name__ == "__main__":
     try:
         win = MainWindow()
         win.show()
+        try:
+            _install_close_trace(app, win)
+        except Exception:
+            try:
+                log.exception("安装退出追踪失败")
+            except Exception:
+                pass
         code = app.exec_()
     except Exception:
         log.exception("主程序异常退出")

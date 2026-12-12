@@ -6,13 +6,15 @@ from __future__ import annotations
 
 import calendar
 import math
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from time import monotonic
 
-from PyQt5.QtCore import Qt, QRectF, QPointF, QTimer
+from PyQt5.QtCore import Qt, QRectF, QPointF, QTimer, QTime
 from PyQt5.QtGui import QPainter, QColor, QPen, QBrush, QPainterPath
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QGridLayout,
-    QSizePolicy, QButtonGroup,
+    QSizePolicy, QButtonGroup, QTabWidget, QPushButton,
+    QApplication, QDialog, QListWidget, QListWidgetItem,
 )
 
 from styles.style_all import (
@@ -22,6 +24,7 @@ from styles.style_all import (
 )
 from pages.page_paste import CARD_COLORS
 from pages.settings_section import GuidePageDot
+from pages.page_timezone_fx import TimeSpinner
 
 _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
 
@@ -507,8 +510,8 @@ class WeatherCard(QWidget):
         self.lbl_city.setStyleSheet(
             f"color:{strong}; font-size:28px; font-weight:800; background:transparent; border:none;"
         )
-        badge_bg = "rgba(245,185,66,0.16)" if theme.is_dark else "#EEF2FF"
-        badge_fg = "#F5B942" if theme.is_dark else "#4F46E5"
+        badge_bg = tk("sel_bg")
+        badge_fg = tk("sel_text")
         self.lbl_badge.setStyleSheet(
             f"color:{badge_fg}; background:{badge_bg}; border:none;"
             "border-radius:8px; padding:0 12px; font-size:28px; font-weight:800;"
@@ -584,6 +587,200 @@ class _ClockColorBar(QWidget):
             b.update()
 
 
+def _duration_text(seconds):
+    hours, remainder = divmod(int(seconds), 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+class ClockTools(QTabWidget):
+    def __init__(self, weather):
+        super().__init__()
+        self.setObjectName("ClockTools")
+        weather.setObjectName("ClockToolPage")
+        weather.setAttribute(Qt.WA_StyledBackground, True)
+        self.setDocumentMode(True)
+        self.setTabPosition(QTabWidget.South)
+        self.tabBar().setExpanding(True)
+        self.tabBar().setDrawBase(False)
+        self.addTab(weather, "天气")
+        self.elapsed = 0.0
+        self.started = None
+        self.deadline = None
+
+        watch = self._page("计时")
+        self._label(watch, "累计用时")
+        self.watch_label = self._label(watch, "00:00:00")
+        self.watch_label.setObjectName("ClockReadout")
+        actions = QHBoxLayout()
+        actions.setAlignment(Qt.AlignCenter)
+        watch.addLayout(actions)
+        self.watch_button = self._button(actions, "开始计时", self._toggle_watch)
+        self._button(actions, "重置", self._reset_watch).setObjectName("ClockSecondary")
+
+        timer = self._page("定时")
+        self.duration = self._time_input(timer, "倒计时时长", QTime(0, 5))
+        self.timer_label = self._label(timer, "等待开始")
+        self.timer_button = self._button(timer, "开始倒计时", self._toggle_timer)
+
+        alarm = self._page("闹钟")
+        columns = QHBoxLayout()
+        columns.setSpacing(12)
+        alarm.addLayout(columns)
+        editor = QVBoxLayout()
+        columns.addLayout(editor)
+        self.alarm_time = self._time_input(editor, "响铃时间", QTime.currentTime().addSecs(60))
+        self.alarm_button = self._button(editor, "添加闹钟", self._add_alarm)
+        pending = QVBoxLayout()
+        columns.addLayout(pending)
+        self._label(pending, "待响闹钟")
+        self.alarms = QListWidget()
+        self.alarms.setObjectName("ClockAlarms")
+        self.alarms.setAccessibleName("待响闹钟")
+        self.alarms.setMinimumWidth(132)
+        self.alarms.setMinimumHeight(64)
+        pending.addWidget(self.alarms)
+        self.cancel_alarm = self._button(pending, "取消选中", self._cancel_alarm)
+        self.cancel_alarm.setEnabled(False)
+        self.alarms.currentRowChanged.connect(lambda row: self.cancel_alarm.setEnabled(row >= 0))
+
+    def _page(self, title):
+        page = QWidget()
+        page.setObjectName("ClockToolPage")
+        page.setAttribute(Qt.WA_StyledBackground, True)
+        layout = QVBoxLayout(page)
+        layout.setAlignment(Qt.AlignCenter)
+        layout.setContentsMargins(6, 8, 6, 8)
+        layout.setSpacing(8)
+        self.addTab(page, title)
+        return layout
+
+    def _label(self, layout, text):
+        label = QLabel(text)
+        label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(label)
+        return label
+
+    def _button(self, layout, text, action):
+        button = QPushButton(text)
+        button.clicked.connect(action)
+        layout.addWidget(button, 0, Qt.AlignHCenter)
+        return button
+
+    def _time_input(self, layout, title, value):
+        self._label(layout, title)
+        field = TimeSpinner()
+        field.setAccessibleName(title)
+        field.set_time(value.hour(), value.minute(), value.second())
+        layout.addWidget(field, 0, Qt.AlignHCenter)
+        return field
+
+    def refresh_theme(self):
+        self.duration.refresh_theme()
+        self.alarm_time.refresh_theme()
+        self.setStyleSheet(f"""
+            QTabWidget#ClockTools, QTabWidget#ClockTools::pane, QStackedWidget,
+            QWidget#ClockToolPage, QTabBar {{ border: none; background: transparent; }}
+            QTabBar::tab {{ color: {tk('text_mut')}; background: transparent;
+                border: none; border-top: 2px solid {tk('border')};
+                padding: 5px 6px; font-weight: 600; }}
+            QTabBar::tab:hover {{ background: {tk('panel_2')}; }}
+            QTabBar::tab:selected {{ color: {tk('sel_text')}; background: {tk('sel_bg')};
+                border-top-color: {tk('accent')}; }}
+            QLabel {{ color: {tk('text_mut')}; background: transparent; border: none; }}
+            QListWidget#ClockAlarms {{ color: {tk('text')}; background: transparent;
+                border: 1px solid {tk('border')}; border-radius: 6px; }}
+            QListWidget#ClockAlarms::item {{ padding: 4px; }}
+            QListWidget#ClockAlarms::item:selected {{ background: {tk('sel_bg')}; color: {tk('sel_text')}; }}
+            QLabel#ClockReadout {{ font-family: Consolas; font-size: 36px;
+                font-weight: bold; color: {tk('text_strong')}; }}
+            QPushButton {{ background: {tk('sel_bg')}; color: {tk('sel_text')};
+                border: 1px solid {tk('border')}; border-radius: 6px;
+                padding: 5px 14px; font-weight: 600; }}
+            QPushButton#ClockSecondary {{ color: {tk('text_mut')}; background: {tk('panel_2')}; }}
+            QPushButton:hover, QPushButton#ClockSecondary:hover {{ background: {tk('sel_bg_hover')}; }}
+            QPushButton:focus {{ border-color: {tk('accent')}; }}
+        """)
+
+    def _toggle_watch(self):
+        if self.started is None:
+            self.started = monotonic()
+            self.watch_button.setText("暂停")
+        else:
+            self.elapsed += monotonic() - self.started
+            self.started = None
+            self.watch_label.setText(_duration_text(self.elapsed))
+            self.watch_button.setText("继续")
+
+    def _reset_watch(self):
+        self.started = None
+        self.elapsed = 0.0
+        self.watch_label.setText("00:00:00")
+        self.watch_button.setText("开始计时")
+
+    def _toggle_timer(self):
+        if self.deadline is None:
+            seconds = QTime(0, 0).secsTo(QTime(*self.duration.get_time()))
+            if not seconds:
+                self.timer_label.setText("请设置大于零的时长")
+                return
+            self.deadline = monotonic() + seconds
+            self.timer_label.setText(_duration_text(seconds))
+        else:
+            self.deadline = None
+            self.timer_label.setText("已取消")
+        self.duration.setEnabled(self.deadline is None)
+        self.timer_button.setText("开始倒计时" if self.deadline is None else "取消倒计时")
+
+    def _add_alarm(self):
+        now = datetime.now()
+        target = datetime.combine(now.date(), QTime(*self.alarm_time.get_time()).toPyTime())
+        if target <= now:
+            target += timedelta(days=1)
+        item = QListWidgetItem(target.strftime("%m-%d  %H:%M:%S"))
+        item.setData(Qt.UserRole, target)
+        row = 0
+        while row < self.alarms.count() and self.alarms.item(row).data(Qt.UserRole) <= target:
+            row += 1
+        self.alarms.insertItem(row, item)
+        self.alarms.setCurrentItem(item)
+
+    def _cancel_alarm(self):
+        row = self.alarms.currentRow()
+        if row >= 0:
+            self.alarms.takeItem(row)
+
+    def tick(self, now):
+        current = monotonic()
+        if self.started is not None:
+            self.watch_label.setText(_duration_text(self.elapsed + current - self.started))
+        messages = []
+        if self.deadline is not None:
+            remaining = max(0, math.ceil(self.deadline - current))
+            self.timer_label.setText(_duration_text(remaining))
+            if remaining == 0:
+                self.deadline = None
+                self.duration.setEnabled(True)
+                self.timer_button.setText("开始倒计时")
+                messages.append("倒计时结束")
+        while self.alarms.count():
+            target = self.alarms.item(0).data(Qt.UserRole)
+            if target > now:
+                break
+            self.alarms.takeItem(0)
+            messages.append(target.strftime("%H:%M:%S 闹钟时间到了"))
+        if messages:
+            QApplication.beep()
+            alert = QDialog(self.window())
+            alert.setWindowTitle("时间提醒")
+            layout = QVBoxLayout(alert)
+            self._label(layout, "\n".join(messages))
+            self._button(layout, "知道了", alert.accept)
+            alert.setAttribute(Qt.WA_DeleteOnClose)
+            alert.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            alert.show()
+
+
 class PageClock(QWidget):
     """电子钟主页面。"""
 
@@ -624,9 +821,9 @@ class PageClock(QWidget):
         wx_lay = QVBoxLayout(self.wx_card)
         wx_lay.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         wx_lay.setSpacing(CARD_TITLE_BODY_GAP)
-        self._wx_title = install_card_title(self.wx_card, wx_lay, "天气")
         self.weather = WeatherCard()
-        wx_lay.addWidget(self.weather, 1)
+        self.tools = ClockTools(self.weather)
+        wx_lay.addWidget(self.tools, 1)
 
         bottom.addWidget(self.cal_card, 1)
         bottom.addWidget(self.wx_card, 1)
@@ -672,14 +869,15 @@ class PageClock(QWidget):
         restyle_card_frame(self.cal_card)
         restyle_card_frame(self.wx_card)
         restyle_card_title(self._cal_title)
-        restyle_card_title(self._wx_title)
         self.calendar.refresh_theme()
         self.weather.refresh_theme()
+        self.tools.refresh_theme()
         self.color_bar.restyle_theme()
         self.clock.update()
 
     def _tick(self):
         now = datetime.now()
+        self.tools.tick(now)
         self.clock.set_time(
             f"{now.hour:02d}",
             f"{now.minute:02d}",

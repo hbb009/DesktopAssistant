@@ -1,0 +1,154 @@
+"""Direct mode regression tests. No real hooks, layout changes or keystrokes."""
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt5.QtWidgets import QApplication
+from utils import quick_input_hook as h
+
+
+class ComposerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        def replace(name):
+            p = patch.object(h, name)
+            self.addCleanup(p.stop)
+            return p.start()
+        self.api = replace("user32")
+        self.api.GetAsyncKeyState.return_value = self.api.GetKeyState.return_value = 0
+        self.send = replace("send_text")
+        self.c = h.KeyboardComposer(Mock())
+        self.c.page.engine.candidates.return_value = ["你", "尼"]
+        self.c.page.symbol_output.return_value = "，"
+        self.c._render = Mock()
+        self.c._place = Mock(return_value=(1, 2, (3, 4, 5)))
+        self.c._editable = Mock(side_effect=self.c._place)
+
+    def press(self, vk, flags=0, msg=h.WM_KEYDOWN):
+        return self.c._handle(msg, SimpleNamespace(vkCode=vk, flags=flags))
+
+    def ni(self):
+        self.assertTrue(self.press(78))
+        self.assertTrue(self.press(73))
+        self.send.assert_not_called()
+
+    def test_space(self):
+        self.ni()
+        self.press(h.VK_SPACE)
+        self.send.assert_called_once_with("你")
+        self.c.page.engine.learn.assert_called_once()
+
+    def test_back_escape(self):
+        self.ni()
+        self.assertTrue(self.press(h.VK_BACK))
+        self.assertEqual(self.c.code, "n")
+        self.press(h.VK_ESCAPE)
+        self.assertFalse(self.c.code)
+        self.send.assert_not_called()
+
+    def test_return(self):
+        self.ni()
+        self.press(h.VK_RETURN)
+        self.send.assert_called_once_with("ni")
+
+    def test_punctuation(self):
+        self.ni()
+        self.press(0xBC)
+        self.send.assert_called_once_with("你，")
+
+    def test_changed_caret_click(self):
+        self.ni()
+        self.c._place.return_value = (1, 2, (3, 6, 5))
+        self.c._click_choose(0)
+        self.send.assert_not_called()
+
+    def test_recheck(self):
+        self.ni()
+        self.c._editable.side_effect = None
+        self.c._editable.return_value = False
+        self.press(49)
+        self.send.assert_not_called()
+        self.assertFalse(self.press(65))
+
+    def test_passthrough(self):
+        self.assertFalse(self.press(65, h.LLKHF_INJECTED))
+        self.ni()
+        self.assertFalse(self.press(9))
+        self.send.assert_not_called()
+        self.assertFalse(self.c.code)
+
+    def test_shift(self):
+        self.ni()
+        self.api.GetAsyncKeyState.side_effect = lambda vk: 32768 if vk == h.VK_SHIFT else 0
+        self.assertFalse(self.press(65))
+        self.send.assert_called_once_with("ni")
+
+    def test_english(self):
+        self.press(0xA1)
+        self.press(0xA1, msg=h.WM_KEYUP)
+        self.assertFalse(self.press(65))
+        self.assertFalse(self.press(h.VK_SPACE))
+        self.assertTrue(self.press(65))
+
+    def test_literal_paging_keys(self):
+        for shift in (False, True):
+            self.api.GetAsyncKeyState.side_effect = lambda vk: 32768 if shift and vk == h.VK_SHIFT else 0
+            for vk in ([0xBB] if shift else [0xBD, 0xBB, 0x6B, 0x6D]):
+                self.assertFalse(self.press(vk))
+        self.send.assert_not_called()
+        self.c.page.symbol_output.assert_not_called()
+
+    def test_visible_candidates_only(self):
+        self.c.page.engine.candidates.return_value = list("一二三四五六七八九十")
+        self.ni()
+        with patch.object(self.c.window, "isVisible", return_value=True):
+            self.assertTrue(self.press(0xBB))
+            self.assertEqual(self.c.offset, 9)
+            self.assertTrue(self.press(0xBD))
+            self.assertEqual(self.c.offset, 0)
+        self.assertFalse(self.press(0xBD))
+        self.send.assert_called_once_with("ni")
+
+    def test_capital_word_until_separator(self):
+        for end in (h.VK_RETURN, h.VK_SPACE):
+            self.api.GetAsyncKeyState.side_effect = lambda vk: 32768 if vk == h.VK_SHIFT else 0
+            self.assertFalse(self.press(65))
+            self.api.GetAsyncKeyState.side_effect = None
+            for pos, key in enumerate([66, 0xBD, 49, 0xBE, h.VK_BACK, 67, end]):
+                self.c._place.return_value = (1, 2, (3, pos, 5))
+                self.assertFalse(self.press(key))
+            self.assertTrue(self.press(78))
+            self.press(h.VK_ESCAPE)
+        self.send.assert_not_called()
+
+    def test_send_failure(self):
+        self.ni()
+        self.send.return_value = False
+        with patch.object(h, "QApplication"), self.assertLogs(level="WARNING"):
+            self.press(50)
+        self.send.assert_called_once_with("尼")
+        self.c.page.engine.learn.assert_not_called()
+        self.c.page.external_commit.assert_not_called()
+
+    def test_layout_restore(self):
+        layout = self.c.layout
+        layout.us = 9
+        layout.target = Mock(return_value=((12, 31), 42, 4))
+        self.assertFalse(layout.ensure())
+        self.api.PostMessageW.assert_called_once_with(42, 0x50, 0, 9)
+        layout.target.return_value = ((12, 31), 43, 9)
+        self.assertTrue(layout.ensure())
+        def thread(hwnd, ptr):
+            ptr._obj.value = 31
+            return 12
+        self.api.GetWindowThreadProcessId.side_effect = thread
+        self.api.GetKeyboardLayout.return_value = 9
+        layout.restore()
+        self.api.PostMessageW.assert_called_with(43, 0x50, 0, 4)
+        self.assertFalse(layout.saved)
+

@@ -19,12 +19,12 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QStackedWidget, QSizePolicy, QLabel, QFrame, QLineEdit, QAbstractButton,
-    QScrollArea, QTabBar, QStyle, QStyleOptionTab, QGraphicsOpacityEffect,
+    QScrollArea, QTabBar, QStyle, QStyleOptionTab, QStyleOptionButton, QGraphicsOpacityEffect,
     QAbstractItemView,
 )
 
 from styles.style_all import (
-    theme, tk, sp, build_func_card_qss, restyle_all_func_cards,
+    theme, tk, sp, fmt, VIDEO_TAB_QSS, build_func_card_qss, restyle_all_func_cards,
     apply_theme_palette, build_combo_qss,
     polish_combo_widgets,
     format_ui_scale, UI_SCALE_OPTIONS,
@@ -32,9 +32,12 @@ from styles.style_all import (
 )
 from styles.side_nav_icons import (
     paint_side_nav_icon, side_nav_icon_size, qt_ui_scale,
-    paint_header_clock_icon, paint_header_rename_icon,
+    paint_header_clock_icon, paint_header_bubble_icon, paint_header_rename_icon,
 )
-from utils.user_prefs import load_user_prefs, save_user_prefs, default_prefs, DEFAULT_SIDE_ORDER
+from utils.user_prefs import (
+    load_user_prefs, save_user_prefs, default_prefs, DEFAULT_SIDE_ORDER,
+    fill_missing_side_keys,
+)
 from utils.logger import get_logger
 from utils.clock_idle import ClockIdleController
 from utils.selection_capture import F7SelectionHotkey, SelectionCapture, clip_seq
@@ -49,8 +52,8 @@ _PASTE_CLIP_HISTORY_MAX = 100
 # 小会议已拆到 D:\Back\v9.20\小会议，接线见该目录「从主程序拆出的接线.txt」。
 _PAGES_MAIN = {
     "overview", "fast", "download",
-    "boot", "paste", "img_proc", "video_proc", "voice", "auk", "text_edit", "prompt", "points", "sub_usage", "shot", "region_rec",
-    "ratio", "disk_analysis", "tz_fx", "ollama", "yun",
+    "boot", "marks", "paste", "img_proc", "media", "video_proc", "voice", "auk", "text_edit", "quick_input", "prompt", "points", "sub_usage", "shot", "region_rec",
+    "ratio", "disk_analysis", "tz_fx", "ben3", "ollama", "yun",
     "about",
 }
 
@@ -58,7 +61,7 @@ _PAGES_MAIN = {
 _WIN_MIN_W = 960
 _WIN_MIN_H = 776
 # 侧栏宽：原 200 → 196 → 190 → 166（左右边界各减 12）
-_SIDE_W = 166
+_SIDE_W = 202
 # 侧栏滚轮：每次物理拨动移动的像素（菜单按钮高 30 + 上下 margin 4，一格 ≈ 一项）
 # Windows 常把一格拆成 3 条 Wheel 事件（「滚动三行」），要靠短时合并
 _NAV_WHEEL_STEP = 38
@@ -70,34 +73,40 @@ _NAV_WHEEL_COALESCE_S = 0.09
 _SIDE_SECTION_MAP = {
     "fast": "pinned", "download": "pinned",
     "shot": "pinned", "region_rec": "pinned",
-    "boot": "assistant", "paste": "assistant", "img_proc": "assistant", "video_proc": "assistant", "points": "assistant", "sub_usage": "assistant",
-    "voice": "assistant", "auk": "assistant", "prompt": "assistant", "ollama": "assistant", "yun": "assistant",
+    "boot": "assistant", "marks": "assistant", "paste": "assistant", "img_proc": "assistant", "media": "assistant", "points": "assistant", "sub_usage": "assistant",
+    "prompt": "assistant", "ben3": "assistant", "ollama": "assistant", "yun": "assistant",
     "ratio": "assistant",
-    "text_edit": "tool", "tz_fx": "tool", "disk_analysis": "tool",
+    "text_edit": "tool", "quick_input": "tool", "tz_fx": "tool", "disk_analysis": "tool",
 }
 
 # 导航 key → 按钮属性名（key 与按钮属性名并非一一对应）
 _NAV_BTN_ATTR = {
     "fast": "btn_fast", "download": "btn_download",
-    "boot": "btn_boot", "paste": "btn_paste", "img_proc": "btn_img_proc",
-    "video_proc": "btn_video_proc",
-    "voice": "btn_voice", "auk": "btn_auk", "text_edit": "btn_text_edit",
+    "boot": "btn_boot", "marks": "btn_marks", "paste": "btn_paste", "img_proc": "btn_img_proc",
+    "media": "btn_media",
+    "text_edit": "btn_text_edit", "quick_input": "btn_quick_input",
     "prompt": "btn_prompt",
     "points": "btn_points", "sub_usage": "btn_sub_usage", "shot": "btn_shot", "region_rec": "btn_region_rec",
     "ratio": "btn_ratio", "disk_analysis": "btn_disk_analysis", "tz_fx": "btn_tz_fx",
-    "ollama": "btn_ollama", "yun": "btn_yun",
+    "ben3": "btn_ben3", "ollama": "btn_ollama", "yun": "btn_yun",
 }
+
+# 新页在旧的自定义侧栏顺序里固定插到某按钮正上方（user.txt 里没有该 key 时）
+_NAV_INSERT_BEFORE = {"ben3": "ollama"}
 
 # 页面在第一次用到时再导入。视频下载这条导入就要一秒多，不能放在窗口出现之前。
 _PAGE_LOADERS = {
     "overview": ("pages.page_overview", "PageOverview", "page_overview"),
     "fast": ("pages.page_fast_save", "PageFastSave", "page_fast"),
     "boot": ("pages.page_boot", "PageBoot", "page_boot"),
+    "marks": ("pages.page_marks", "PageMarks", "page_marks"),
     "paste": ("pages.page_paste", "PagePaste", "page_paste"),
     "img_proc": ("pages.page_image_proc", "PageImageProc", "page_img_proc"),
+    "media": ("PyQt5.QtWidgets", "QTabWidget", "page_media"),
     "video_proc": ("pages.page_video_proc", "PageVideoProc", "page_video_proc"),
     "voice": ("pages.page_voice_input", "PageVoiceInput", "page_voice"),
     "auk": ("pages.page_auk", "PageAudioProcess", "page_auk"),
+    "quick_input": ("pages.page_quick_input", "PageQuickInput", "page_quick_input"),
     "text_edit": ("pages.page_text_editor", "PageTextEditor", "page_text_editor"),
     "prompt": ("pages.page_prompt_editor", "PagePromptEditor", "page_prompt"),
     "points": ("pages.page_points_calc", "PagePointsCalc", "page_points"),
@@ -107,6 +116,7 @@ _PAGE_LOADERS = {
     "ratio": ("pages.page_ratio_calc", "PageRatioCalc", "page_ratio"),
     "disk_analysis": ("pages.page_disk_analysis", "PageDiskAnalysis", "page_disk_analysis"),
     "tz_fx": ("pages.page_timezone_fx", "PageTimezoneFx", "page_tz_fx"),
+    "ben3": ("pages.page_ben3", "PageBen3", "page_ben3"),
     "ollama": ("pages.page_ollama_chat", "PageOllamaChat", "page_ollama"),
     "yun": ("pages.page_yun", "PageYun", "page_yun"),
     "region_rec": ("pages.page_region_record", "PageRegionRecord", "page_region_rec"),
@@ -122,7 +132,10 @@ _DOWNLOAD_CHILD_ATTR = {
 
 
 # 子分页记在 user.txt 的 ui.sub_pages。值是稳定键，不记会变的页签标题。
+_MEDIA_TABS = {"video_proc": "视频处理", "auk": "音频处理", "voice": "语音录入"}
+
 _SUB_PAGE_ALLOW = {
+    "media": tuple(_MEDIA_TABS),
     "download": ("video", "audio", "gallery"),
     "auk": ("auk", "cosvoice3"),
     "disk": ("tree", "files"),
@@ -211,8 +224,8 @@ _DEFAULT_SECTION_TITLES = {
 # 与按钮一起参与拖拽占位计算，只是分项名本身不可被拖拽。
 _SIDE_SECTIONS = [
     ("pinned",    None,                  ["download", "fast", "shot", "region_rec"]),
-    ("assistant", "助手 · 主手脚",          ["boot", "paste", "img_proc", "video_proc", "voice", "auk", "points", "sub_usage", "ratio", "prompt", "ollama", "yun"]),
-    ("tool",      "工具 · 小偏门",          ["text_edit", "tz_fx", "disk_analysis"]),
+    ("assistant", "助手 · 主手脚",          ["boot", "marks", "paste", "img_proc", "media", "points", "sub_usage", "ratio", "prompt", "ben3", "ollama", "yun"]),
+    ("tool",      "工具 · 小偏门",          ["text_edit", "quick_input", "tz_fx", "disk_analysis"]),
 ]
 
 # 分区名集合（用于校验 @hdr:xxx 槽位）
@@ -489,6 +502,8 @@ class SideToggleSwitch(QAbstractButton):
     支持 setFrozen：批处理等进行中灰化锁定，保留开关真实状态、禁止点击。
     """
 
+    # Visual state changes also occur while command signals are blocked.
+    indicatorChanged = pyqtSignal(bool)
     W, H = 36, 20
     _FROZEN_TIP = "批处理进行中 · 剪贴板自动下载已暂停"
 
@@ -542,6 +557,7 @@ class SideToggleSwitch(QAbstractButton):
         self.blockSignals(False)
         self._anim.stop()
         self._knob = 1.0 if checked else 0.0
+        self.indicatorChanged.emit(checked)
         self.update()
 
     def mousePressEvent(self, e):
@@ -569,6 +585,7 @@ class SideToggleSwitch(QAbstractButton):
             self._anim.setStartValue(self._knob)
             self._anim.setEndValue(1.0 if new else 0.0)
             self._anim.start()
+            self.indicatorChanged.emit(new)
             self.clicked.emit()
             e.accept()
             return
@@ -1733,17 +1750,102 @@ class _CurrentOnlyStack(QStackedWidget):
         return w.minimumSizeHint() if w is not None else super().minimumSizeHint()
 
 
-class MainWindow(QWidget):
+
+def _foreground_window_info():
+    """前台窗口标题和所属进程，失败时返回简短原因。"""
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [
+            ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int,
+        ]
+        user32.GetWindowThreadProcessId.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong),
+        ]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+        kernel32.OpenProcess.argtypes = [
+            ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong,
+        ]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_wchar_p,
+            ctypes.POINTER(ctypes.c_ulong),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return "hwnd=0"
+        n = int(user32.GetWindowTextLengthW(hwnd) or 0)
+        buf = ctypes.create_unicode_buffer(max(n, 0) + 2)
+        user32.GetWindowTextW(hwnd, buf, len(buf))
+        title = (buf.value or "").replace("\r", " ").replace("\n", " ").strip()
+        if len(title) > 80:
+            title = title[:80] + "..."
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid_v = int(pid.value)
+        exe = "?"
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid_v)
+        if h:
+            try:
+                size = ctypes.c_ulong(32768)
+                pathbuf = ctypes.create_unicode_buffer(32768)
+                if kernel32.QueryFullProcessImageNameW(
+                    h, 0, pathbuf, ctypes.byref(size)
+                ):
+                    raw = pathbuf.value or ""
+                    exe = os.path.basename(raw) if raw else "?"
+            finally:
+                try:
+                    kernel32.CloseHandle(h)
+                except Exception:
+                    pass
+        return "title=%r pid=%s exe=%s" % (title, pid_v, exe)
+    except Exception as e:
+        try:
+            return "err=%s" % type(e).__name__
+        except Exception:
+            return "err=?"
+
+
+from styles.glass_window import GlassWindow, DragBar, TitleStrip, brand_mark
+
+
+class SideMenuButton(QPushButton):
+    """Align icon and visible glyph bounds on the same axis as the side switches."""
+    def paintEvent(self, event):
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.CE_PushButtonBevel, opt, painter, self)
+        cy = self.height() // 2
+        size = self.iconSize()
+        x = 11
+        self.icon().paint(painter, x, cy - size.height()//2, size.width(), size.height())
+        x += size.width() + 6
+        text = self.text().strip()
+        fm = painter.fontMetrics()
+        bounds = fm.tightBoundingRect(text)
+        painter.setPen(opt.palette.buttonText().color())
+        painter.drawText(x, cy - (bounds.top() + bounds.bottom() + 1)//2, text)
+
+
+class MainWindow(GlassWindow):
     _yun_station_ready = pyqtSignal()
 
     def __init__(self):
         super().__init__()
         self.setObjectName("AppRoot")
-        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAttribute(Qt.WA_StyledBackground, False)
 
         # 默认深色；浅色仍可通过侧栏 ☀/🌙 切换
         self.is_light_theme = False
-        # 界面缩放由启动时 QT_SCALE_FACTOR 整窗放大（见 mainv920）；此处只记偏好值
+        # 界面缩放由启动时 QT_SCALE_FACTOR 整窗放大（见 mainv921）；此处只记偏好值
         self._ui_scale = self._read_active_qt_scale()
         # 内部 sp()/写死像素保持设计稿 1×，避免与 QT_SCALE_FACTOR 叠乘
         try:
@@ -1754,12 +1856,12 @@ class MainWindow(QWidget):
         theme.set_theme("dark")
 
         self.setWindowIcon(QIcon(os.path.join(ASSETS_DIR, 'star.ico')))
-        self.setWindowTitle("桌面助手 v9.20")
+        self.setWindowTitle("桌面助手 v9.21")
         # 主窗最小 960×776（与 user.txt 当前一致）；不设最大，可自由放大
         self.setMinimumSize(_WIN_MIN_W, _WIN_MIN_H)
         self.resize(_WIN_MIN_W, _WIN_MIN_H)
         self._restoring_geometry = False
-        QTimer.singleShot(0, lambda: self._set_titlebar_theme(True))
+        QTimer.singleShot(0, lambda: self._set_titlebar_theme(not self.is_light_theme))
         self._apply_app_font()
 
         # 页面堆栈
@@ -1768,21 +1870,21 @@ class MainWindow(QWidget):
         self.stack.setObjectName("StackArea")
 
         # ======= 根布局：侧栏 + 主内容（扁平浮动卡片，无顶部通栏） =======
+        self.setAttribute(Qt.WA_StyledBackground, False)
         outer = QHBoxLayout(self)
-        # 最外圈边距：四边 2px
-        outer.setContentsMargins(2, 2, 2, 2)
-        outer.setSpacing(2)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        # ── 左侧侧栏（宽 166）────────────────────────────────
+        # ── 左侧侧栏（随窗口宽度切换）────────────────────────────────
         self.side_wrap = QWidget()
         self.side_wrap.setObjectName("SideBar")
+        self.side_wrap.setCursor(Qt.ArrowCursor)
         self.side_wrap.setFixedWidth(sp(_SIDE_W))
         self.side_wrap.setAttribute(Qt.WA_StyledBackground, True)
 
         side = QVBoxLayout(self.side_wrap)
-        # 左右贴齐列宽（原 8/4 已计入「各减 12」后的 166）；底边 0，让
-        # 「系统总览 / 明·暗」与右侧内容卡底边齐平
-        side.setContentsMargins(0, 12, 0, 0)
+        # 侧栏内边距与底部按钮对齐
+        side.setContentsMargins(6, 14, 6, 6)
         side.setSpacing(3)
 
         # 品牌区：左侧 star.ico（高度约等于标题+副标题两行）
@@ -1790,18 +1892,18 @@ class MainWindow(QWidget):
         brand.setObjectName("SideBrand")
         brand.setAttribute(Qt.WA_StyledBackground, True)
         brand_l = QHBoxLayout(brand)
-        brand_l.setContentsMargins(0, 0, 0, 12)
+        brand_l.setContentsMargins(9, 0, 0, 12)
         brand_l.setSpacing(7)
         self.logo = QLabel()
         self.logo.setObjectName("SideLogo")
         self.logo.setAlignment(Qt.AlignCenter)
-        self._star_pix_src = QPixmap(os.path.join(ASSETS_DIR, "star.ico"))
+        self._star_pix_src = brand_mark()
         self._apply_logo_size()
         brand_l.addWidget(self.logo, 0, Qt.AlignVCenter)
         brand_txt = QVBoxLayout()
         brand_txt.setContentsMargins(0, 0, 0, 0)
         brand_txt.setSpacing(0)
-        self.lbl_brand_title = QLabel("桌面助手 v9.20")
+        self.lbl_brand_title = QLabel("桌面助手 v9.21")
         self.lbl_brand_title.setObjectName("SideBrandTitle")
         self.lbl_brand_sub = QLabel("AI口袋瑞士军刀")
         self.lbl_brand_sub.setObjectName("SideBrandSub")
@@ -1813,7 +1915,7 @@ class MainWindow(QWidget):
 
         # 导航按钮：彩色矢量图标（圆角色底 + 白符号）+ 文案；固定 icon 尺寸，不挤字
         def _nav(key: str, label: str) -> QPushButton:
-            b = QPushButton(f" {label}")
+            b = SideMenuButton(label)
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             b.setProperty("kind", "side")
             b.setProperty("navKey", key)
@@ -1828,11 +1930,11 @@ class MainWindow(QWidget):
 
         self.btn_fast         = _nav("fast", "速存图文") if self._page_enabled("fast") else None
         self.btn_boot         = _nav("boot", "开机员") if self._page_enabled("boot") else None
+        self.btn_marks        = _nav("marks", "网站集") if self._page_enabled("marks") else None
         self.btn_paste        = _nav("paste", "粘贴助手") if self._page_enabled("paste") else None
         self.btn_img_proc     = _nav("img_proc", "图片处理") if self._page_enabled("img_proc") else None
-        self.btn_video_proc   = _nav("video_proc", "视频处理") if self._page_enabled("video_proc") else None
-        self.btn_voice        = _nav("voice", "语音录入") if self._page_enabled("voice") else None
-        self.btn_auk          = _nav("auk", "音频处理") if self._page_enabled("auk") else None
+        self.btn_media        = _nav("media", "视频音频") if self._page_enabled("media") else None
+        self.btn_quick_input = _nav("quick_input", "急速输入法") if self._page_enabled("quick_input") else None
         self.btn_text_edit    = _nav("text_edit", "文本编辑") if self._page_enabled("text_edit") else None
         self.btn_prompt       = _nav("prompt", "提示词") if self._page_enabled("prompt") else None
         self.btn_points       = _nav("points", "积分计算") if self._page_enabled("points") else None
@@ -1844,8 +1946,9 @@ class MainWindow(QWidget):
         self.btn_ratio        = _nav("ratio", "比例计算") if self._page_enabled("ratio") else None
         self.btn_disk_analysis = _nav("disk_analysis", "磁盘分析") if self._page_enabled("disk_analysis") else None
         self.btn_tz_fx        = _nav("tz_fx", "时区汇率") if self._page_enabled("tz_fx") else None
+        self.btn_ben3         = _nav("ben3", "BEN3") if self._page_enabled("ben3") else None
         self.btn_ollama       = _nav("ollama", "Ollama") if self._page_enabled("ollama") else None
-        self.btn_yun          = _nav("yun", "文件传输站") if self._page_enabled("yun") else None
+        self.btn_yun          = _nav("yun", "中转站") if self._page_enabled("yun") else None
 
         # 侧栏顺序：置顶常用 → 助手 → 工具·小偏门
         self.side_btns = [
@@ -1853,11 +1956,12 @@ class MainWindow(QWidget):
                 getattr(self, "btn_fast", None),
                 getattr(self, "btn_download", None),
                 getattr(self, "btn_boot", None),
+                getattr(self, "btn_marks", None),
                 getattr(self, "btn_paste", None), getattr(self, "btn_img_proc", None),
-                getattr(self, "btn_video_proc", None),
-                getattr(self, "btn_voice", None), getattr(self, "btn_auk", None),
-                getattr(self, "btn_text_edit", None),
+                getattr(self, "btn_media", None),
+                getattr(self, "btn_text_edit", None), getattr(self, "btn_quick_input", None),
                 getattr(self, "btn_prompt", None),
+                getattr(self, "btn_ben3", None),
                 getattr(self, "btn_ollama", None),
                 getattr(self, "btn_yun", None),
                 getattr(self, "btn_points", None), getattr(self, "btn_sub_usage", None),
@@ -1874,7 +1978,18 @@ class MainWindow(QWidget):
         # 速存绿 #22C55E · 截图/预下载青蓝 #06B6D4（与 side_nav_icons 一致）
         # 视频/图集「自动下载」开关已移除 → 改为页签条数 + 空闲自动开跑
         self.led_fast = SideToggleSwitch(on_color="#22C55E", parent=self.side_wrap) if self._page_enabled("fast") else None
+        self.led_quick = SideToggleSwitch(on_color="#3B82F6", parent=self.side_wrap) if self._page_enabled("quick_input") else None
+        if self.led_quick:
+            self.led_quick.setToolTip("跨应用急速输入 · Alt＋·")
+            self.led_quick.setAccessibleName("跨应用急速输入")
         self.led_shot = SideToggleSwitch(on_color="#06B6D4", parent=self.side_wrap) if self._page_enabled("shot") else None
+        for btn, led in ((self.btn_quick_input, self.led_quick),
+                         (self.btn_fast, self.led_fast), (self.btn_shot, self.led_shot)):
+            if btn is not None and led is not None:
+                update_icon = lambda on, b=btn: self._sync_nav_icon(b, on)
+                led.indicatorChanged.connect(update_icon)
+                led.toggled.connect(update_icon)
+                update_icon(led.isChecked())
         self.led_pre_dl = SidePreDlSlot(parent=self.side_wrap)
         self.led_pre_dl.setToolTip(
             "预下载\n"
@@ -1928,6 +2043,7 @@ class MainWindow(QWidget):
         # 右侧给开关留空（速存 / 截图）
         for _b, _k in (
             (getattr(self, "btn_fast", None), "fast"),
+            (getattr(self, "btn_quick_input", None), "quick_input"),
             (getattr(self, "btn_shot", None), "shot"),
         ):
             if _b is not None and self._page_enabled(_k):
@@ -1996,6 +2112,9 @@ class MainWindow(QWidget):
             self.nav_scroll.verticalScrollBar().installEventFilter(self)
         except Exception:
             pass
+        self._nav_align_timer = QTimer(self)
+        self._nav_align_timer.setSingleShot(True)
+        self._nav_align_timer.timeout.connect(self._reposition_leds)
         self.nav_container.installEventFilter(self)
         self._nav_wheel_last_t = 0.0
         # 菜单上的开关/角标/进度线挂到视口里，跟着按钮一起被裁切
@@ -2037,7 +2156,7 @@ class MainWindow(QWidget):
         foot = QHBoxLayout()
         foot.setContentsMargins(0, 4, 0, 0)
         foot.setSpacing(2)
-        self.btn_overview = QPushButton("系统总览")
+        self.btn_overview = SideMenuButton("系统总览")
         self.btn_overview.setObjectName("SideFootBtn")
         self.btn_overview.setCursor(Qt.PointingHandCursor)
         self.btn_overview.setFlat(True)
@@ -2052,7 +2171,7 @@ class MainWindow(QWidget):
         self.btn_overview.style().unpolish(self.btn_overview)
         self.btn_overview.style().polish(self.btn_overview)
         self.btn_overview.clicked.connect(self._goto_overview_page)
-        foot.addWidget(self.btn_overview, 1)
+        foot.addWidget(self.btn_overview, 1, Qt.AlignVCenter)
         # 旧「配置」按钮位已改成系统总览；保留别名以免其它代码还引用 btn_settings
         self.btn_settings = self.btn_overview
 
@@ -2069,6 +2188,7 @@ class MainWindow(QWidget):
 
         # 开关 / 进度线 / 录屏圆标父级已是 side_wrap
         for _led in (
+            getattr(self, "led_quick", None),
             getattr(self, "led_fast", None),
             getattr(self, "led_shot", None),
             getattr(self, "led_pre_dl", None),
@@ -2085,14 +2205,15 @@ class MainWindow(QWidget):
         # ── 右侧主内容卡片 ─────────────────────────────────────
         content_wrap = QWidget()
         content_wrap.setObjectName("ContentRoot")
+        content_wrap.setCursor(Qt.ArrowCursor)
         content_wrap.setAttribute(Qt.WA_StyledBackground, True)
 
         content_layout = QVBoxLayout(content_wrap)
-        content_layout.setContentsMargins(14, 10, 14, 10)
+        content_layout.setContentsMargins(18, 14, 16, 12)
         content_layout.setSpacing(8)
 
         # 顶栏：页面标题 + 搜索提示 + 外链
-        self.theme_bar = QWidget()
+        self.theme_bar = DragBar()
         self.theme_bar.setObjectName("ThemeBar")
         self.theme_bar.setAttribute(Qt.WA_StyledBackground, True)
         theme_h = QHBoxLayout(self.theme_bar)
@@ -2169,6 +2290,22 @@ class MainWindow(QWidget):
         theme_h.addWidget(self.btn_clock, 0, Qt.AlignVCenter)
         self._header_link_btns.append(self.btn_clock)
         self._refresh_clock_header_icon()
+
+        # 闹钟右边：鼠标气泡开关。彩色=开（默认），灰色冻结=关。
+        self.btn_bubble = QPushButton()
+        self.btn_bubble.setObjectName("LinkIcon")
+        self.btn_bubble.setCursor(Qt.PointingHandCursor)
+        self.btn_bubble.setFlat(False)
+        self.btn_bubble.setFixedSize(_hdr_h, _hdr_h)
+        self.btn_bubble.setFocusPolicy(Qt.NoFocus)
+        # 不设 ToolTip：全程序已屏蔽悬停提示，且用户嫌鼠标提示碍事
+        self.btn_bubble.clicked.connect(self._toggle_cursor_toast)
+        theme_h.addWidget(self.btn_bubble, 0, Qt.AlignVCenter)
+        self._header_link_btns.append(self.btn_bubble)
+        self.window_controls = TitleStrip(self)
+        theme_h.addWidget(self.window_controls, 0, Qt.AlignVCenter)
+        self._cursor_toast_on = True
+        self._refresh_bubble_header_icon()
         # 顶栏建完后再刷一次壳层尺寸（含搜索/外链）
         self._apply_chrome_metrics()
 
@@ -2229,6 +2366,12 @@ class MainWindow(QWidget):
         self._f7_sel_owner_snap = ""
         self._f7_hotkey = F7SelectionHotkey(self)
         self._f7_hotkey.fired.connect(self._on_f7_selection_push)
+        self._quick_system = None
+        if sys.platform == "win32" and self._page_enabled("quick_input"):
+            from utils.quick_input_system import QuickInputSystem
+            self._quick_system = QuickInputSystem(self)
+            self.led_quick.clicked.connect(self._quick_system.toggle)
+            self._quick_system.active_changed.connect(self.led_quick.setChecked)
         self._sel_capture = SelectionCapture(self)
         self._sel_capture.set_suppress_hooks(
             self._begin_f7_sel_suppress, self._end_f7_sel_suppress
@@ -2289,10 +2432,30 @@ class MainWindow(QWidget):
             self.page_audio = getattr(page, "page_audio", None)
             self.page_gallery = getattr(page, "page_gallery", None)
         page.setAttribute(Qt.WA_StyledBackground, True)
-        page.setObjectName("PageRoot")
-        self.stack.addWidget(page)
+        if key == "media":
+            page.setObjectName("VideoTabWidget")
+        elif key != "download" and (key not in _MEDIA_TABS or not page.objectName()):
+            page.setObjectName("PageRoot")
+        if key in _MEDIA_TABS:
+            host = self._ensure_page("media")
+            slot = host.widget(list(_MEDIA_TABS).index(key))
+            slot.layout().addWidget(page)
+        else:
+            self.stack.addWidget(page)
+        if key == "media":
+            for child_key, label in _MEDIA_TABS.items():
+                slot = QWidget()
+                slot.setObjectName(child_key)
+                slot.setProperty("mediaTabSurface", True)
+                slot.setAttribute(Qt.WA_StyledBackground, True)
+                QVBoxLayout(slot).setContentsMargins(0, 0, 0, 0)
+                page.addTab(slot, label)
         self._wire_page(key, page)
         self._apply_page_settings(key, page)
+        if key == "media":
+            self._refresh_media_theme()
+            theme.changed.connect(self._refresh_media_theme)
+            page.currentChanged.connect(lambda _: self._enter_media_tab())
         # 页面就绪后，按恢复后的实际状态同步侧栏开关。
         if key == "fast":
             self._sync_fast_led()
@@ -2308,7 +2471,19 @@ class MainWindow(QWidget):
             except Exception:
                 log.exception("页面创建后下发剪贴板归属失败 key=%s", key)
         log.info("创建页面 %s %.0fms", key, (time.perf_counter() - t0) * 1000)
+        if key in ("boot", "marks"):
+            self._mount_boot_sites()
         return page
+
+    def _mount_boot_sites(self):
+        """网站区从开机员挪到网站收藏夹。两页都建好才挂上。"""
+        boot = getattr(self, "page_boot", None)
+        marks = getattr(self, "page_marks", None)
+        if boot is None or marks is None:
+            return
+        mount = getattr(marks, "adopt_boot_sites", None)
+        if callable(mount):
+            mount(boot)
 
     def _wire_page(self, key: str, page):
         """页面创建后接回调。只做一次。"""
@@ -2319,6 +2494,10 @@ class MainWindow(QWidget):
             elif key == "paste":
                 page.clipboard_history.setModel(self._clipboard_history)
                 page.clipboard_history.clicked.connect(self._copy_history_record)
+                try:
+                    page._history_delegate.deleteRequested.connect(self._delete_paste_clipboard_record)
+                except Exception:
+                    log.exception("接线复制记录删除失败")
                 QTimer.singleShot(0, self._scroll_paste_clipboard_history)
                 page.whitelist_switch.setChecked(self._clipboard_whitelist_enabled)
                 page.whitelist_switch.clicked.connect(self._set_clipboard_whitelist_enabled)
@@ -2332,6 +2511,7 @@ class MainWindow(QWidget):
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
             elif key == "img_proc":
+                page.open_station_requested.connect(lambda: self._open_page("yun"))
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
@@ -2352,6 +2532,11 @@ class MainWindow(QWidget):
                 cb = getattr(cos, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
+            elif key == "quick_input":
+                page.append_requested.connect(self._move_quick_input_text)
+                page.system_switch.clicked.connect(self.led_quick.click)
+                self.led_quick.toggled.connect(page.set_system_mode)
+                page.set_system_mode(self.led_quick.isChecked())
             elif key == "text_edit":
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
@@ -2428,7 +2613,7 @@ class MainWindow(QWidget):
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
-            elif key in ("tz_fx", "ollama", "sub_usage", "boot"):
+            elif key in ("tz_fx", "ben3", "ollama", "sub_usage", "boot", "marks"):
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
@@ -2511,10 +2696,14 @@ class MainWindow(QWidget):
                 page.apply_settings(prefs.get("clock") or {})
             elif key == "tz_fx" and hasattr(page, "apply_settings"):
                 page.apply_settings(prefs.get("timezone_fx") or {})
+            elif key == "ben3" and hasattr(page, "apply_settings"):
+                page.apply_settings(prefs.get("ben3") or {})
             elif key == "ollama" and hasattr(page, "apply_settings"):
                 page.apply_settings(prefs.get("ollama_chat") or {})
             elif key == "boot" and hasattr(page, "apply_settings"):
                 page.apply_settings(prefs.get("boot") or {})
+            elif key == "marks" and hasattr(page, "apply_settings"):
+                page.apply_settings(prefs.get("marks") or {})
             elif key == "overview" and hasattr(page, "reload_from_prefs"):
                 page.reload_from_prefs()
                 about = getattr(self, "page_about", None)
@@ -2527,8 +2716,30 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("恢复子分页失败 key=%s", key)
 
+    def _refresh_media_theme(self, *_):
+        self.page_media.setStyleSheet(fmt(VIDEO_TAB_QSS) + (
+            'QWidget[mediaTabSurface="true"]'
+            f"{{background:{tk('panel_2')};border:none;}}"
+        ))
+
+    def _enter_media_tab(self):
+        host = self.page_media
+        first = "true" if host.currentIndex() == 0 else "false"
+        if host.property("firstSelected") != first:
+            host.setProperty("firstSelected", first)
+            host.style().unpolish(host)
+            host.style().polish(host)
+        key = host.currentWidget().objectName()
+        child = self._ensure_page(key)
+        if key == "auk":
+            child.on_enter()
+
     def _open_page(self, key: str):
         """侧栏点进某页：没有就现建，图片处理这时才做缩略图。"""
+        if key in _MEDIA_TABS:
+            host = self._ensure_page("media")
+            host.setCurrentIndex(list(_MEDIA_TABS).index(key))
+            key = "media"
         page = self._ensure_page(key)
         if page is None:
             return
@@ -2541,10 +2752,9 @@ class MainWindow(QWidget):
         try:
             if key == "img_proc" and hasattr(page, "ensure_output_preview"):
                 page.ensure_output_preview()
-            elif key == "auk" and hasattr(page, "on_enter"):
-                # 音频处理：进页时刷新 AUK / CosVoice3 两个子页
-                page.on_enter()
-            elif key in ("prompt", "tz_fx", "ollama", "yun", "region_rec", "overview", "boot"):
+            elif key == "media":
+                self._enter_media_tab()
+            elif key in ("prompt", "tz_fx", "ben3", "ollama", "yun", "region_rec", "overview", "boot", "marks"):
                 if hasattr(page, "on_enter"):
                     page.on_enter()
             elif key == "paste":
@@ -2553,7 +2763,7 @@ class MainWindow(QWidget):
             log.exception("页面进入回调失败 key=%s", key)
 
     def _boot_yun_station(self):
-        """程序打开后就拉起本机传输站，手机可以扫码。电脑之间仍要手动创建或加入。"""
+        """程序打开后就拉起本机中转站，手机可以扫码。电脑之间仍要手动创建或加入。"""
         import threading
 
         def run():
@@ -2567,20 +2777,20 @@ class MainWindow(QWidget):
                 if ok:
                     yun_host.warm_station()
                 log.info(
-                    "传输站后台启动 ensure=%.0fms warm=%.0fms ok=%s",
+                    "中转站后台启动 ensure=%.0fms warm=%.0fms ok=%s",
                     (t1 - t0) * 1000, (time.perf_counter() - t1) * 1000, ok,
                 )
             except Exception:
-                log.exception("打开程序时启动文件传输站失败")
+                log.exception("打开程序时启动中转站失败")
             if ok:
                 self._yun_station_ready.emit()
 
         threading.Thread(target=run, name="yun-boot", daemon=True).start()
-        # 页面骨架不等传输站：热键页建完、界面空闲后就先建好（不切换过去）
+        # 页面骨架不等中转站：热键页建完、界面空闲后就先建好（不切换过去）
         self._prebuild_yun_page()
 
     def _on_yun_station_ready(self):
-        """传输站后台启动完成：页面已建好就立刻用缓存填上名字和二维码。"""
+        """中转站后台启动完成：页面已建好就立刻用缓存填上名字和二维码。"""
         page = getattr(self, "page_yun", None)
         if page is None:
             return
@@ -2589,7 +2799,7 @@ class MainWindow(QWidget):
             if callable(fn):
                 fn()
         except Exception:
-            log.exception("传输站就绪后填充页面失败")
+            log.exception("中转站就绪后填充页面失败")
 
     def _prebuild_yun_page(self):
         """等启动期的热键页都建完、界面空闲后，再在主线程预创建页面。不切换过去。"""
@@ -2610,7 +2820,7 @@ class MainWindow(QWidget):
                 return
             QTimer.singleShot(0, lambda p=page, t=t0: self._finish_yun_prebuild(p, t))
         except Exception:
-            log.exception("预创建文件传输站页面失败")
+            log.exception("预创建中转站页面失败")
 
     def _finish_yun_prebuild(self, page, t0):
         """页面已建好：下一个事件循环里把样式一次铺好，并用缓存直接填上名字和二维码。"""
@@ -2622,9 +2832,9 @@ class MainWindow(QWidget):
             fn = getattr(page, "_apply_station_cache", None)
             if callable(fn):
                 fn()
-            log.info("文件传输站预创建完成 %.0fms", (time.perf_counter() - t0) * 1000)
+            log.info("中转站预创建完成 %.0fms", (time.perf_counter() - t0) * 1000)
         except Exception:
-            log.exception("文件传输站预创建收尾失败")
+            log.exception("中转站预创建收尾失败")
 
     def _deferred_page_step(self):
         """窗口已经显示：一次补一个热键页，避免再卡住第一帧。"""
@@ -2741,13 +2951,22 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("热键切换到截图工具页失败")
 
-    def _goto_text_editor(self, text: str = ""):
+    def _move_quick_input_text(self, text):
+        destination = self._ensure_page("text_edit")
+        if destination is None or not hasattr(self, "btn_text_edit"):
+            return
+        destination.append_quick_input(text)
+        self.page_quick_input.editor.clear()
+        self._switch(self.stack.indexOf(destination), self.btn_text_edit)
+        destination.focus_editor()
+
+    def _goto_text_editor(self, text: str = "", append: bool = False):
         """语音录入记录卡「编辑」：切到「文本编辑」页并把内容放进编辑区。"""
         try:
             page = self._ensure_page("text_edit")
             if page is None or not hasattr(self, "btn_text_edit"):
                 return
-            page.load_text(str(text or ""), append=False)
+            page.load_text(str(text or ""), append=append)
             self._switch(self.stack.indexOf(page), self.btn_text_edit)
             self.page_text_editor.focus_editor()
         except Exception:
@@ -2784,6 +3003,48 @@ class MainWindow(QWidget):
             btn.setText("")
         except Exception:
             log.exception("刷新顶栏时钟图标失败")
+
+    def is_cursor_toast_enabled(self) -> bool:
+        return bool(getattr(self, "_cursor_toast_on", True))
+
+    def _refresh_bubble_header_icon(self):
+        btn = getattr(self, "btn_bubble", None)
+        if btn is None:
+            return
+        on = self.is_cursor_toast_enabled()
+        try:
+            btn.setProperty("bubbleOn", "true" if on else "false")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+            btn.setIcon(paint_header_bubble_icon(18, enabled=on))
+            btn.setIconSize(QSize(18, 18))
+            btn.setText("")
+        except Exception:
+            log.exception("刷新顶栏气泡图标失败")
+
+    def _apply_cursor_toast_enabled(self, on: bool, persist: bool = True):
+        """同步顶栏按钮、全局鼠标气泡开关；persist 时写入 user.txt。"""
+        on = bool(on)
+        self._cursor_toast_on = on
+        try:
+            from utils.cursor_toast import set_cursor_toast_enabled
+            set_cursor_toast_enabled(on)
+        except Exception:
+            log.exception("应用鼠标气泡开关失败 on=%s", on)
+        self._refresh_bubble_header_icon()
+        if persist:
+            try:
+                prefs = getattr(self, "_user_prefs", None)
+                if isinstance(prefs, dict):
+                    ui = prefs.setdefault("ui", {})
+                    if isinstance(ui, dict):
+                        ui["cursor_toast"] = on
+                self._schedule_save_user_prefs()
+            except Exception:
+                log.exception("记录鼠标气泡开关失败")
+
+    def _toggle_cursor_toast(self):
+        self._apply_cursor_toast_enabled(not self.is_cursor_toast_enabled(), persist=True)
 
     def _set_clock_btn_active(self, active: bool):
         btn = getattr(self, "btn_clock", None)
@@ -2840,11 +3101,14 @@ class MainWindow(QWidget):
         if w is getattr(self, "page_overview",     None): return "系统总览"
         if w is getattr(self, "page_fast",         None): return "速存图文"
         if w is getattr(self, "page_boot",         None): return "开机员"
+        if w is getattr(self, "page_marks",        None): return "网站集"
         if w is getattr(self, "page_paste",        None): return "粘贴助手"
         if w is getattr(self, "page_img_proc",     None): return "图片处理"
+        if w is getattr(self, "page_media", None): return "视频音频"
         if w is getattr(self, "page_video_proc",   None): return "视频处理"
         if w is getattr(self, "page_voice",        None): return "语音录入"
         if w is getattr(self, "page_auk",          None): return "音频处理"
+        if w is getattr(self, "page_quick_input", None): return "急速输入法"
         if w is getattr(self, "page_text_editor",  None): return "文本编辑"
         if w is getattr(self, "page_points",       None): return "积分计算"
         if w is getattr(self, "page_sub_usage",    None): return "订阅用量"
@@ -2853,8 +3117,9 @@ class MainWindow(QWidget):
         if w is getattr(self, "page_ratio",       None): return "比例计算"
         if w is getattr(self, "page_disk_analysis", None): return "磁盘分析"
         if w is getattr(self, "page_tz_fx",       None): return "时区汇率"
+        if w is getattr(self, "page_ben3",        None): return "BEN3"
         if w is getattr(self, "page_ollama",      None): return "Ollama"
-        if w is getattr(self, "page_yun",         None): return "文件传输站"
+        if w is getattr(self, "page_yun",         None): return "中转站"
         if w is getattr(self, "page_region_rec",   None): return "区域录屏"
         if w is getattr(self, "page_about",        None): return "系统总览"
         if w is getattr(self, "page_clock",        None): return "电子钟"
@@ -2901,12 +3166,30 @@ class MainWindow(QWidget):
             self._schedule_save_user_prefs()
 
     def _copy_history_record(self, index):
+        page = getattr(self, "page_paste", None)
+        delegate = getattr(page, "_history_delegate", None) if page is not None else None
+        if delegate is not None and delegate.consume_click():
+            return
         text = index.data(Qt.UserRole)
         if isinstance(text, str):
             data = QMimeData()
             data.setText(text)
             data.setData(_HISTORY_COPY_MIME, b"1")
             QApplication.clipboard().setMimeData(data)
+
+    def _delete_paste_clipboard_record(self, row: int):
+        """从第一行复制记录里去掉一条，并写入用户设置。"""
+        model = getattr(self, "_clipboard_history", None)
+        if model is None:
+            return
+        try:
+            row = int(row)
+        except (TypeError, ValueError):
+            return
+        if row < 0 or row >= model.rowCount():
+            return
+        model.removeRow(row)
+        self._schedule_save_user_prefs()
 
     def _on_global_clipboard_changed(self):
         """记录每次复制的文本，白名单开启时按复制顺序送到预下载入口。"""
@@ -3154,8 +3437,14 @@ class MainWindow(QWidget):
         store = getattr(self, "_pre_dl_store", None)
         if store is None:
             return
-        # 正在处理的那条已从队列 pop 出：允许再次复制同一链接重新入队
-        ok = store.enqueue(plat, text)
+        try:
+            ok = store.enqueue(plat, text)
+        except OSError:
+            log.exception("剪贴板预下载入队保存失败 platform=%s", plat)
+            self._show_pre_dl_switch_toast(
+                "队列保存失败", hint="检查保存权限或磁盘空间后重新复制", err=1, accent="err", stay=3200,
+            )
+            return
         n = len(store.list_platform(plat))
         if ok:
             log.info(
@@ -3706,7 +3995,12 @@ class MainWindow(QWidget):
             )
             self.set_pre_dl_auto_process_enabled(False, persist=True, notify=False)
             return
-        moved = bool(store.move_to_end(plat, url))
+        try:
+            moved = bool(store.move_to_end(plat, url))
+        except OSError:
+            self._pre_dl_cancel_blocked = True
+            self._pause_pre_dl_on_write_error()
+            return
         self._pre_dl_user_cancelled = True
         self._pre_dl_cancel_blocked = False
         self._refresh_pre_dl_panels(plat)
@@ -3718,6 +4012,13 @@ class MainWindow(QWidget):
             self._show_pre_dl_switch_toast(
                 "已取消", hint="已排到队尾", skip=1, accent="info", stay=1800,
             )
+
+    def _pause_pre_dl_on_write_error(self):
+        log.exception("预下载队列写入失败，暂停自动处理")
+        self.set_pre_dl_auto_process_enabled(False, persist=True, notify=False)
+        self._show_pre_dl_switch_toast(
+            "队列保存失败", hint="已暂停，检查队列和磁盘后可重新开启", err=1, accent="err", stay=3200,
+        )
 
     def _pre_dl_finish_current(self, ok: bool = True):
         """本条结束：成功删记录；用户取消排到总队尾；解析/下载失败移入无法处理。"""
@@ -3737,30 +4038,17 @@ class MainWindow(QWidget):
         self._pre_dl_user_cancelled = False
         self._pre_dl_cancel_blocked = False
         if store is not None:
-            if user_cancelled:
-                # 点取消时已经写入 JSON 队尾，这里不再挪、也不删
-                log.info(
-                    "预下载取消收口（记录已在队尾）platform=%s url=%s",
-                    plat, url[:80],
-                )
-            elif cancel_blocked:
-                log.info(
-                    "预下载取消收口（仅剩一条未改队列）platform=%s url=%s",
-                    plat, url[:80],
-                )
-            elif ok and url:
-                removed = bool(store.remove_match(plat, url))
-                log.info(
-                    "预下载成功删记录 platform=%s removed=%s url=%s",
-                    plat, removed, url[:80],
-                )
-            elif not ok and url:
-                moved_failed = bool(store.move_to_failed(plat, url))
-                log.info(
-                    "预下载失败已移入无法处理 platform=%s moved=%s url=%s",
-                    plat, moved_failed, url[:80],
-                )
-            store.mark_finished()
+            try:
+                if not (user_cancelled or cancel_blocked) and url:
+                    if ok:
+                        removed = store.remove_match(plat, url, finished_at=time.time())
+                    else:
+                        moved_failed = store.move_to_failed(plat, url, finished_at=time.time())
+                if not (removed or moved_failed):
+                    store.mark_finished()
+            except OSError:
+                self._pause_pre_dl_on_write_error()
+                cancel_blocked = True
         log.info(
             "预下载本条结束 platform=%s ok=%s cancelled=%s blocked=%s "
             "removed=%s failed=%s",
@@ -4142,16 +4430,15 @@ class MainWindow(QWidget):
             return
         # 开：取消「下完再停」，先记冷却，3 秒后再拉第一条（关→开也重新等）
         self._pre_dl_stop_after_current = False
-        if notify and not prev:
-            self._show_pre_dl_switch_toast(
-                "已开", accent="ok", stay=1600,
-            )
         store = getattr(self, "_pre_dl_store", None)
         if store is not None:
             try:
                 store.mark_finished()
-            except Exception:
-                log.exception("打开预下载时写入冷却失败")
+            except OSError:
+                self._pause_pre_dl_on_write_error()
+                return
+        if notify and not prev:
+            self._show_pre_dl_switch_toast("已开", accent="ok", stay=1600)
         try:
             from utils.pre_download import COOLDOWN_SEC
             ms = max(0, int(float(COOLDOWN_SEC) * 1000))
@@ -4256,17 +4543,20 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("预下载启动失败 platform=%s", plat)
             # 启动失败：移入无法处理，避免反复开跑同一条
+            write_failed = False
             try:
                 store = getattr(self, "_pre_dl_store", None)
-                if store is not None:
-                    store.move_to_failed(plat, url)
+                if store is not None and not store.move_to_failed(plat, url, finished_at=time.time()):
                     store.mark_finished()
-            except Exception:
-                pass
+            except OSError:
+                write_failed = True
+                self._pause_pre_dl_on_write_error()
             self._pre_dl_running = False
             self._pre_dl_current_plat = ""
             self._pre_dl_current_url = ""
             self._refresh_pre_dl_panels(plat)
+            if write_failed:
+                return
             self._show_pre_dl_switch_toast(
                 "无法处理", hint="无法启动", err=1, accent="err", stay=1800,
             )
@@ -4313,6 +4603,7 @@ class MainWindow(QWidget):
     def _raise_side_leds(self):
         """保证侧栏 LED / 预下载角标画在对应菜单按钮之上。"""
         for led in (
+            getattr(self, "led_quick", None),
             getattr(self, "led_fast", None), getattr(self, "led_shot", None),
             getattr(self, "led_pre_dl", None),
             getattr(self, "led_region_rec", None),
@@ -4368,6 +4659,7 @@ class MainWindow(QWidget):
 
     def _iter_nav_overlays(self):
         for w in (
+            getattr(self, "led_quick", None),
             getattr(self, "led_fast", None),
             getattr(self, "led_shot", None),
             getattr(self, "led_region_rec", None),
@@ -4437,6 +4729,7 @@ class MainWindow(QWidget):
     def _clip_nav_overlays(self):
         """导航区内所有浮动层跟对应按钮一起裁切（底栏「预」除外）。"""
         for overlay, btn in (
+            (getattr(self, "led_quick", None), getattr(self, "btn_quick_input", None)),
             (getattr(self, "led_fast", None), getattr(self, "btn_fast", None)),
             (getattr(self, "led_shot", None), getattr(self, "btn_shot", None)),
             (getattr(self, "led_region_rec", None), getattr(self, "btn_region_rec", None)),
@@ -4452,73 +4745,30 @@ class MainWindow(QWidget):
 
     def _reposition_leds(self):
         margin_right = 6
-        led_h = 20
-        led_w = 36
-
-        # 「预」正方形开关：贴底栏「系统总览」按钮右侧垂直居中
-        # 预右边到选中框 = 8px（再往右是栏内 2px 间距 + 明暗开关）
-        _foot_btn = getattr(self, "btn_overview", None) or getattr(self, "btn_settings", None)
-        if _foot_btn is not None and getattr(self, "led_pre_dl", None) is not None:
-            led_w = self.led_pre_dl.width() or SidePreDlSlot.W
-            led_h = self.led_pre_dl.height() or SidePreDlSlot.H
-            pre_right_gap = 8
-            pos = _foot_btn.mapTo(self.side_wrap, _foot_btn.rect().topRight())
-            y = pos.y() + (_foot_btn.height() - led_h) // 2
-            x = pos.x() - led_w - pre_right_gap
-            self.led_pre_dl.move(x, y)
-
-        host = self._nav_overlay_host() or self.side_wrap
-        if getattr(self, "btn_fast", None) is not None and getattr(self, "led_fast", None) is not None:
-            led_w = self.led_fast.width() or SideToggleSwitch.W
-            led_h = self.led_fast.height() or SideToggleSwitch.H
-            pos = self.btn_fast.mapTo(host, self.btn_fast.rect().topRight())
-            y   = pos.y() + (self.btn_fast.height() - led_h) // 2
-            x   = pos.x() - led_w - margin_right
-            self.led_fast.move(x, y)
-
-        if getattr(self, "btn_shot", None) is not None and getattr(self, "led_shot", None) is not None:
-            pos = self.btn_shot.mapTo(host, self.btn_shot.rect().topRight())
-            x = pos.x() - led_w - margin_right
-            y = pos.y() + (self.btn_shot.height() - led_h) // 2
-            self.led_shot.move(x, y)
-
-        # 预下载/批处理条数：互斥，只显示一个
+        for button_name, overlay_name in (
+            ("btn_quick_input", "led_quick"), ("btn_fast", "led_fast"),
+            ("btn_shot", "led_shot"), ("btn_region_rec", "led_region_rec"),
+            ("btn_paste", "clip_owner_paste"), ("btn_gamebrain", "clip_owner_gamebrain"),
+            ("btn_overview", "led_pre_dl"),
+        ):
+            btn = getattr(self, button_name, None)
+            overlay = getattr(self, overlay_name, None)
+            if btn is not None and overlay is not None:
+                self._align_nav_overlay(btn, overlay, 8 if button_name == "btn_overview" else margin_right)
         self._reposition_count_badge_pair(
             getattr(self, "badge_batch_download", None),
             getattr(self, "badge_pre_download", None),
-            getattr(self, "btn_download", None),
-            margin_right,
+            getattr(self, "btn_download", None), margin_right,
         )
-
-        # 区域录屏圆标 12×12，贴按钮右侧垂直居中
-        rec_led = getattr(self, "led_region_rec", None)
-        if rec_led is not None and getattr(self, "btn_region_rec", None) is not None:
-            dw = rec_led.width() or SideRecordDot.SIZE
-            dh = rec_led.height() or SideRecordDot.SIZE
-            pos = self.btn_region_rec.mapTo(
-                host, self.btn_region_rec.rect().topRight()
-            )
-            x = pos.x() - dw - margin_right
-            y = pos.y() + (self.btn_region_rec.height() - dh) // 2
-            rec_led.move(x, y)
-
-        # 剪贴板归属开关：贴对应菜单右侧垂直居中
-        for slot, btn in (
-            (getattr(self, "clip_owner_paste", None), getattr(self, "btn_paste", None)),
-            (getattr(self, "clip_owner_gamebrain", None), getattr(self, "btn_gamebrain", None)),
-        ):
-            if slot is None or btn is None:
-                continue
-            sw = slot.width() or SideClipboardOwnerSlot.W
-            sh = slot.height() or SideClipboardOwnerSlot.H
-            pos = btn.mapTo(host, btn.rect().topRight())
-            x = pos.x() - sw - margin_right
-            y = pos.y() + (btn.height() - sh) // 2
-            slot.move(x, y)
-
         self._reposition_download_prog()
         self._raise_side_leds()
         self._clip_nav_overlays()
+
+    @staticmethod
+    def _align_nav_overlay(btn, overlay, gap):
+        origin = btn.mapTo(overlay.parentWidget(), btn.rect().topRight())
+        overlay.move(origin.x() - overlay.width() - gap,
+                     origin.y() + btn.height() // 2 - overlay.height() // 2)
 
     def _sync_side_count_pairs(self):
         """预/批共用数字列宽：两位起，随较大那个 N 加位，汉字列不动。"""
@@ -4565,13 +4815,7 @@ class MainWindow(QWidget):
                 pass
         if shown is None:
             return
-        bw = shown.width() or 28
-        bh = shown.height() or SidePreDlBadge.H
-        host = shown.parentWidget() or self._nav_overlay_host() or self.side_wrap
-        pos = btn.mapTo(host, btn.rect().topRight())
-        x = pos.x() - bw - margin_right
-        y = pos.y() + (btn.height() - bh) // 2
-        shown.move(x, y)
+        self._align_nav_overlay(btn, shown, margin_right)
         shown.show()
         shown.raise_()
         self._clip_overlay_to_nav_btn(shown, btn)
@@ -4626,6 +4870,8 @@ class MainWindow(QWidget):
 
     def eventFilter(self, obj, event):
         nav = getattr(self, "nav_scroll", None)
+        if obj is getattr(self, "nav_container", None) and event.type() in (QEvent.Resize, QEvent.LayoutRequest):
+            self._nav_align_timer.start(0)
         if obj is nav and event.type() == QEvent.Resize:
             self._sync_nav_scroll_btns()
         if event.type() == QEvent.Wheel and self._is_nav_wheel_source(obj):
@@ -4763,6 +5009,15 @@ class MainWindow(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, "side_wrap"):
+            self.side_wrap.setFixedWidth(_SIDE_W if self.width() >= 1080 else 178)
+            compact = self.height() < 845
+            if compact != getattr(self, "_compact_nav", None):
+                self._compact_nav = compact
+                self.nav_layout.setSpacing(1 if compact else 2)
+                for btn in self.side_btns:
+                    btn.setFixedHeight(26 if compact else 29)
+            self._nav_align_timer.start(0)
         self._reposition_leds()
         self._sync_nav_scroll_btns()
         # 窗口大小变化写入 user.txt（防抖）；恢复几何时跳过
@@ -4776,6 +5031,9 @@ class MainWindow(QWidget):
         super().changeEvent(event)
         try:
             if event.type() == QEvent.WindowStateChange:
+                self._resize_border.sync()
+                if hasattr(self, "window_controls"):
+                    self.window_controls.update()
                 if not getattr(self, "_restoring_geometry", False):
                     self._schedule_save_user_prefs()
         except Exception:
@@ -5014,6 +5272,41 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("设置主窗关闭按钮冻结失败 frozen=%s", frozen)
 
+
+    def _log_close_event_diag(self, event):
+        """只记关窗诊断信息，不改变是否接受关闭。"""
+        try:
+            try:
+                spontaneous = bool(event.spontaneous())
+            except Exception:
+                spontaneous = "?"
+            try:
+                frozen = bool(getattr(self, "_close_button_frozen", False))
+            except Exception:
+                frozen = "?"
+            worker = "None"
+            try:
+                w = getattr(self, "_data_backup_worker", None)
+                if w is not None:
+                    worker = type(w).__name__
+                    running = getattr(w, "isRunning", None)
+                    if callable(running):
+                        try:
+                            worker = "%s running=%s" % (worker, bool(running()))
+                        except Exception:
+                            pass
+            except Exception:
+                worker = "?"
+            log.info(
+                "关窗请求 spontaneous=%s frozen=%s backup_worker=%s fg=%s",
+                spontaneous,
+                frozen,
+                worker,
+                _foreground_window_info(),
+            )
+        except Exception:
+            pass
+
     def closeEvent(self, event):
         """关闭主窗口前，先停掉所有后台线程，避免 QThread destroyed 崩溃。
 
@@ -5022,6 +5315,10 @@ class MainWindow(QWidget):
 
         若有下载任务进行中：弹窗确认一次，取消则忽略关窗。
         """
+        try:
+            self._log_close_event_diag(event)
+        except Exception:
+            pass
         if getattr(self, "_data_backup_worker", None) is not None:
             event.ignore()
             return
@@ -5071,8 +5368,9 @@ class MainWindow(QWidget):
             getattr(self, "page_ratio", None),      # 工具·小偏门
             getattr(self, "page_disk_analysis", None),
             getattr(self, "page_tz_fx", None),
+            getattr(self, "page_ben3", None),     # BEN3（抠图 / 抠视频子进程）
             getattr(self, "page_ollama", None),   # 本地对话（流式线程）
-            getattr(self, "page_yun", None),      # 文件传输站（本进程拉起的 Yun）
+            getattr(self, "page_yun", None),      # 中转站（本进程拉起的 Yun）
         getattr(self, "page_boot", None),     # 开机员（记录当前目录的后台线程）
             getattr(self, "page_sub_usage", None),  # 订阅用量（重置计时）
             getattr(self, "page_overview", None),
@@ -5100,7 +5398,7 @@ class MainWindow(QWidget):
                 from utils import yun_host
                 yun_host.shutdown()
             except Exception:
-                log.exception("关窗停止文件传输站失败")
+                log.exception("关窗停止中转站失败")
 
         # 停掉 keyboard 全局监听线程：Qt 卸载期间热键回调访问已释放内存会
         # 直接 access violation（page_screenshot 曾因此弃用 keyboard 库）。
@@ -5140,7 +5438,9 @@ class MainWindow(QWidget):
         """把这一页里的固定子分页接到用户文件。提示词分页自己记当前页。"""
         if page is None:
             return
-        if key == "download":
+        if key == "media":
+            self._track_sub_tabs(key, "media", page, lambda slot: slot.objectName())
+        elif key == "download":
             self._track_sub_tabs(key, "download", getattr(page, "tabs", None), lambda w, p=page: (
                 "video" if w is getattr(p, "page_video", None) else
                 "audio" if w is getattr(p, "page_audio", None) else
@@ -5320,6 +5620,14 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("导出时区汇率设置失败")
         try:
+            page = getattr(self, "page_ben3", None)
+            if page is not None and hasattr(page, "export_settings"):
+                if not isinstance(prefs.get("ben3"), dict):
+                    prefs["ben3"] = {}
+                prefs["ben3"].update(page.export_settings())
+        except Exception:
+            log.exception("导出 BEN3 设置失败")
+        try:
             page = getattr(self, "page_ollama", None)
             if page is not None and hasattr(page, "export_settings"):
                 prefs["ollama_chat"] = page.export_settings()
@@ -5332,6 +5640,12 @@ class MainWindow(QWidget):
                 prefs["boot"] = page.export_settings()
         except Exception:
             log.exception("导出开机员设置失败")
+        try:
+            page = getattr(self, "page_marks", None)
+            if page is not None and hasattr(page, "export_settings"):
+                prefs["marks"] = page.export_settings()
+        except Exception:
+            log.exception("导出网站收藏夹设置失败")
         try:
             page = getattr(self, "page_voice", None)
             if page is not None:
@@ -5409,6 +5723,7 @@ class MainWindow(QWidget):
         except Exception:
             log.exception("导出音频下载设置失败")
         prefs["ui"]["theme"] = "light" if self.is_light_theme else "dark"
+        prefs["ui"]["cursor_toast"] = self.is_cursor_toast_enabled()
         prefs["ui"]["scale"] = float(
             getattr(self, "_ui_scale", None) or self._read_active_qt_scale()
         )
@@ -5695,6 +6010,15 @@ class MainWindow(QWidget):
         # 主题 / 缩放（先于业务页，避免控件刚刷完又切主题）
         # 新建档时用界面当前主题；合法文件才按 prefs 切主题
         ui_prefs = prefs.get("ui") or {}
+        try:
+            raw = ui_prefs.get("cursor_toast", True)
+            if isinstance(raw, str):
+                on = raw.strip().lower() not in ("0", "false", "off", "no")
+            else:
+                on = True if raw is None else bool(raw)
+            self._apply_cursor_toast_enabled(on, persist=False)
+        except Exception:
+            log.exception("恢复鼠标气泡开关失败")
         # 侧栏拖拽排序：应用保存的顺序（若从未拖过则保持默认）
         try:
             saved_order = ui_prefs.get("side_order")
@@ -5798,7 +6122,7 @@ class MainWindow(QWidget):
             except Exception:
                 log.exception("恢复区域录屏设置失败")
 
-        # 界面缩放：只同步偏好显示值（真正缩放已在 mainv920 启动前设 QT_SCALE_FACTOR）
+        # 界面缩放：只同步偏好显示值（真正缩放已在 mainv921 启动前设 QT_SCALE_FACTOR）
         try:
             want_scale = float(ui_prefs.get("scale", 1.0) or 1.0)
         except (TypeError, ValueError):
@@ -5946,14 +6270,18 @@ class MainWindow(QWidget):
             )
             # 不再在 QSS 里逐像素放大：整站缩放交给 QT_SCALE_FACTOR（启动前设置）
             app = QApplication.instance()
-            app.setStyleSheet(base)
+            apply_theme_palette(app, is_dark=is_dark)
+            # Scope the sheet to this tree. QApplication.setStyleSheet recursively
+            # repolishes overlapping subtrees, particularly expensive with many tabs.
+            self.setStyleSheet(base)
+            app._assistant_sheet = base
+            for popup in app.topLevelWidgets():
+                if getattr(popup, "_assistant_popup", False):
+                    popup.setStyleSheet(base + popup._assistant_local_css)
             # Windows 系统深色模式时，控件会吃系统暗色 Base/Text → 亮色主题下
             # 出现「下拉暗底 + 深字看不清」。统一 palette + 强制 polish 全站下拉。
-            apply_theme_palette(app, is_dark=is_dark)
-            try:
-                polish_combo_widgets(self)
-            except Exception:
-                pass
+            if hasattr(self, "stack") and self.stack.currentWidget() is not None:
+                polish_combo_widgets(self.stack.currentWidget())
             self._apply_brand_fonts()
 
     def _apply_app_font(self):
@@ -6001,7 +6329,7 @@ class MainWindow(QWidget):
             sub.setFont(_face(12, False))
 
     def _apply_logo_size(self):
-        n = 40
+        n = 34
         self.logo.setFixedSize(n, n)
         src = getattr(self, "_star_pix_src", None)
         if src is None or src.isNull():
@@ -6014,18 +6342,23 @@ class MainWindow(QWidget):
         self.logo.setScaledContents(True)
         self.logo.setPixmap(pm)
 
+    @staticmethod
+    def _sync_nav_icon(btn, on):
+        if btn.property("indicatorOn") == on:
+            return
+        btn.setProperty("indicatorOn", on)
+        btn.setIcon(paint_side_nav_icon(btn.property("navKey"), btn.iconSize().width(), on=on))
+
     def _apply_side_nav_metrics(self, btn: QPushButton, key: str = None):
         """侧栏导航按钮高度与图标（设计稿像素，由 Qt 全局缩放）。"""
         if key is None:
             key = str(btn.property("navKey") or "")
         icon_sz = side_nav_icon_size()
         if key:
-            btn.setIcon(paint_side_nav_icon(key, icon_sz.width()))
+            btn.setIcon(paint_side_nav_icon(key, icon_sz.width(), on=btn.property("indicatorOn") is not False))
         btn.setIconSize(icon_sz)
-        # 注意：实际行高由 assets/app.qss 与 app_light.qss 中
-        # #SideBar QPushButton[kind="side"] 的 min/max-height 决定（样式表优先于 setFixedHeight）。
-        # 三处数值必须保持一致，改这里须同步改两个 .qss。
-        btn.setFixedHeight(26)
+        # 图标、文字和状态标记共用按钮高度的中线。
+        btn.setFixedHeight(26 if self.height() < 845 else 29)
         st = btn.style()
         if st is not None:
             st.unpolish(btn)
@@ -6034,7 +6367,7 @@ class MainWindow(QWidget):
     def _apply_chrome_metrics(self):
         """主窗壳层固定尺寸：侧栏宽、底栏按钮、顶栏高度等（设计稿 1×）。"""
         if hasattr(self, "side_wrap") and self.side_wrap is not None:
-            self.side_wrap.setFixedWidth(_SIDE_W)
+            self.side_wrap.setFixedWidth(_SIDE_W if self.width() >= 1080 else 178)
         if hasattr(self, "logo"):
             self._apply_logo_size()
         for b in getattr(self, "side_btns", []) or []:
@@ -6078,6 +6411,10 @@ class MainWindow(QWidget):
             self._refresh_clock_header_icon()
         except Exception:
             pass
+        try:
+            self._refresh_bubble_header_icon()
+        except Exception:
+            pass
         self.setMinimumSize(_WIN_MIN_W, _WIN_MIN_H)
         self._style_sidebar_extras()
 
@@ -6106,6 +6443,8 @@ class MainWindow(QWidget):
 
     def _release_global_hotkeys(self):
         """重启前先放掉本进程的 RegisterHotKey，避免新进程启动时撞上自己。"""
+        if self._quick_system:
+            self._quick_system.release()
         pf = getattr(self, "page_fast", None)
         if pf is not None:
             for name in (
@@ -6194,7 +6533,7 @@ class MainWindow(QWidget):
                 str(x) for x in (name, exe, *list(cmd))
             ).lower()
             if (
-                ("mainv920" in blob)
+                ("mainv921" in blob)
                 or ("mainv919" in blob)
                 or ("mainv918" in blob)
                 or ("mainv917" in blob)
@@ -6215,6 +6554,9 @@ class MainWindow(QWidget):
     def collect_hotkey_inventory(self):
         """各页当前全局热键 + 就绪/占用/未启用。"""
         rows = []
+        if self._quick_system:
+            rows.append({"group": "输入法", "name": "急速输入法", "key": "Alt＋·",
+                         "state": "ok" if self._quick_system.bound else "busy"})
         for attr in ("page_fast", "page_shot", "page_region_rec", "page_paste", "page_overview"):
             page = getattr(self, attr, None)
             fn = getattr(page, "hotkey_inventory", None) if page is not None else None
@@ -6244,6 +6586,8 @@ class MainWindow(QWidget):
     def rehang_hotkeys_soft(self):
         """仅按当前开关重注册热键：不杀进程、不 sleep，供启动/自动路径使用。"""
         rebound = []
+        if self._quick_system:
+            rebound.append(("急速输入法", "Alt＋·", self._quick_system.bind()))
         for attr in ("page_fast", "page_shot", "page_region_rec", "page_paste", "page_overview"):
             page = getattr(self, attr, None)
             fn = getattr(page, "rebind_hotkeys", None) if page is not None else None
@@ -6388,7 +6732,7 @@ class MainWindow(QWidget):
 
         if save or not from_prefs:
             try:
-                # 立即落盘，保证重启后 mainv920 能读到新倍数
+                # 立即落盘，保证重启后 mainv921 能读到新倍数
                 self._save_user_prefs()
             except Exception:
                 log.exception("保存界面缩放失败")
@@ -6474,9 +6818,8 @@ class MainWindow(QWidget):
         return out
 
     def _build_side_headers(self):
-        """一次性创建各分区头部（标签 + 分割线；助手 / 工具带改名按钮）。"""
+        """一次性创建各分区头部（标签和改名按钮）。"""
         self._side_header_labels = {}
-        self._side_header_seps = {}
         self._side_header_rename_btns = {}
         self._side_headers = {}
 
@@ -6486,13 +6829,6 @@ class MainWindow(QWidget):
             w.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             self._side_header_labels[sec] = w
             return w
-
-        def _sep(sec):
-            f = QFrame()
-            f.setObjectName("SideSep")
-            f.setFrameShape(QFrame.HLine)
-            self._side_header_seps[sec] = f
-            return f
 
         def _rename_hdr(text, sec):
             """助手 / 工具：标签 + 右侧改名铅笔按钮。"""
@@ -6518,8 +6854,8 @@ class MainWindow(QWidget):
             return hdr
 
         self._side_headers = {
-            "assistant": [_rename_hdr(_DEFAULT_SECTION_TITLES["assistant"], "assistant"), _sep("assistant")],
-            "tool":      [_rename_hdr(_DEFAULT_SECTION_TITLES["tool"], "tool"), _sep("tool")],
+            "assistant": [_rename_hdr(_DEFAULT_SECTION_TITLES["assistant"], "assistant")],
+            "tool":      [_rename_hdr(_DEFAULT_SECTION_TITLES["tool"], "tool")],
         }
         for widgets in self._side_headers.values():
             for hw in widgets:
@@ -6529,15 +6865,11 @@ class MainWindow(QWidget):
         self._restyle_side_headers()
 
     def _restyle_side_headers(self, *_args):
-        """随主题重刷分区标签 / 分隔线 / 改名按钮配色（inline 样式的主题钩子）。"""
+        """随主题重刷分区标签 / 改名按钮配色（inline 样式的主题钩子）。"""
         try:
             label_qss = (
                 f"color: {tk('text_faint')}; font-size: 11px; font-weight: 600; "
                 f"padding: 6px 4px 6px 8px; margin: 0; background: transparent;"
-            )
-            sep_qss = (
-                f"QFrame#SideSep{{background:{tk('border')}; max-height:1px; "
-                f"min-height:1px; border:none;}}"
             )
             rename_qss = (
                 f"QPushButton#SideSectionRename{{background:transparent;border:none;"
@@ -6549,8 +6881,6 @@ class MainWindow(QWidget):
             hover_color = tk("text")
             for sec, lbl in (self._side_header_labels or {}).items():
                 lbl.setStyleSheet(label_qss)
-            for sec, f in (self._side_header_seps or {}).items():
-                f.setStyleSheet(sep_qss)
             for w in (self._side_header_rename_btns or {}).values():
                 w.setStyleSheet(rename_qss)
                 w.setProperty("renameColor", icon_color)
@@ -6689,20 +7019,10 @@ class MainWindow(QWidget):
                     pos = len(valid)
                 valid.insert(pos, _hdr_key(sec))
                 seen_hdr.add(sec)
-            # 3) 补齐缺失的按钮：插到默认序中「前一项」之后（避免新页掉到整表末尾）
-            default_order = self._default_side_order()
-            for i, k in enumerate(default_order):
-                if _is_hdr(k) or k in seen_btn:
-                    continue
-                # 找默认序里 k 之前、且已在 valid 中的最近一项
-                insert_at = len(valid)
-                for j in range(i - 1, -1, -1):
-                    prev = default_order[j]
-                    if prev in valid:
-                        insert_at = valid.index(prev) + 1
-                        break
-                valid.insert(insert_at, k)
-                seen_btn.add(k)
+            # 3) 补齐缺失的按钮。已有的不搬动；BEN3 仍插在 Ollama 正上方。
+            valid = fill_missing_side_keys(
+                valid, self._default_side_order(), _NAV_INSERT_BEFORE,
+            )
             # 4) 剔除误入的底栏项（系统总览 / 关于）
             valid = [k for k in valid if k not in ("about", "overview")]
             self._side_order = valid
@@ -7029,20 +7349,10 @@ class MainWindow(QWidget):
             f"color: {tk('text_faint')}; font-size: 11px; font-weight: 600; "
             f"padding: 8px 8px 2px 8px; margin: 0; background: transparent;"
         )
-        sep_qss = (
-            f"QFrame#SideSep{{background:{tk('border')}; max-height:1px; "
-            f"min-height:1px; border:none;}}"
-        )
         if getattr(self, "lbl_assistant", None) is not None:
             self.lbl_assistant.setStyleSheet(lbl_qss)
         if getattr(self, "lbl_tool", None) is not None:
             self.lbl_tool.setStyleSheet(lbl_qss)
-        for sep in (
-            getattr(self, "sep_assistant", None),
-            getattr(self, "sep_tool", None),
-        ):
-            if sep is not None:
-                sep.setStyleSheet(sep_qss)
         # 预下载 / 批处理角标主题色
         for badge in (
             getattr(self, "badge_pre_download", None),
@@ -7267,6 +7577,13 @@ class MainWindow(QWidget):
                 self.page_paste._reload()
         except Exception:
             log.exception("刷新粘贴助手失败")
+        try:
+            page = getattr(self, "page_marks", None)
+            if page is not None and hasattr(page, "reload_from_disk"):
+                section = prefs.get("marks") if isinstance(prefs.get("marks"), dict) else {}
+                page.reload_from_disk(section)
+        except Exception:
+            log.exception("刷新网站收藏夹失败")
         try:
             if hasattr(self, "page_points") and hasattr(self.page_points, "_refresh_records"):
                 self.page_points._refresh_records()
@@ -7504,6 +7821,7 @@ class MainWindow(QWidget):
             "重置本地数据",
             "将清除本机的本地数据，包括：\n"
             "· 用户偏好、粘贴仓库、积分历史、时区城市、日志\n"
+            "· 网站集（marks.json）\n"
             "· 已下记录（downloaded.txt）\n"
             "· 速存记录模式卡片\n"
             "· 知识库（游戏助手 gameassist/、游戏大脑 gamebrain/）\n"
@@ -7571,47 +7889,22 @@ class MainWindow(QWidget):
         # 1) 应用级 QSS
         self._apply_qss('app_light.qss' if self.is_light_theme else 'app.qss')
 
+        self.update()
+
         # 2) 广播给所有控件级样式的订阅者
         theme.set_theme(name)
 
         # 3) 主窗口自身的内联样式
         self._style_sidebar_extras()
 
-        # 4) 侧边栏按钮用了 property 选择器，需要重新 polish
-        for b in self.side_btns:
-            b.style().unpolish(b); b.style().polish(b)
-        if hasattr(self, "btn_settings"):
-            self.btn_settings.style().unpolish(self.btn_settings)
-            self.btn_settings.style().polish(self.btn_settings)
-        if hasattr(self, "btn_theme"):
-            self.btn_theme.style().unpolish(self.btn_theme)
-            self.btn_theme.style().polish(self.btn_theme)
-
         # 5) 全站功能区标准卡：按新主题重刷内联外观（与系统总览三块一致）
         restyle_all_func_cards(self)
-        # 6) 下拉再 polish 一次（主题切换后系统暗色绘制残留）
-        try:
-            polish_combo_widgets(self)
-        except Exception:
-            pass
-        # 7) 关于页内联控件（白名单芯片等）
-        try:
-            if hasattr(self, "page_about") and hasattr(self.page_about, "restyle_theme"):
-                self.page_about.restyle_theme()
-        except Exception:
-            log.exception("主题切换后重刷关于页失败")
-        try:
-            if hasattr(self, "page_prompt") and hasattr(self.page_prompt, "restyle_theme"):
-                self.page_prompt.restyle_theme()
-        except Exception:
-            log.exception("主题切换后重刷提示词失败")
-        try:
-            if hasattr(self, "page_paste") and hasattr(self.page_paste, "restyle_theme"):
-                self.page_paste.restyle_theme()
-        except Exception:
-            log.exception("主题切换后重刷粘贴助手失败")
         try:
             self._refresh_clock_header_icon()
+        except Exception:
+            pass
+        try:
+            self._refresh_bubble_header_icon()
         except Exception:
             pass
 
@@ -7619,6 +7912,8 @@ class MainWindow(QWidget):
         # 动态控制 Windows 原生标题栏颜色
         try:
             hwnd = int(self.winId())
+            rounded = ctypes.c_int(2)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(rounded), 4)
             value = ctypes.c_int(1 if is_dark else 0)
             for attr in (20, 19):   # 20=新版 Win10/11，19=20H1 之前的旧属性号
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(

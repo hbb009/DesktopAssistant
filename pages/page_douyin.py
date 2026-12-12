@@ -2383,7 +2383,7 @@ class DownloadWorker(QThread):
             单个域名被墙、超时或连接中断都很常见，只试第一个就放弃太脆。
 
             同名策略（抖音专属）：不弹窗；规范名已占用则写 base_1 / base_2…
-            下完后与已有同名文件比大小——相同判真重复并删新文件，不同则保留。
+            下完后与已有同名文件逐字节比对，内容完全相同才删新文件。
             """
             existing = completed_file(self._save_dir, media)
             if existing:
@@ -2889,7 +2889,7 @@ class PageDouyin(QWidget):
         parent_layout.addWidget(lbl)
 
     def _log(self, msg, level="info"):
-        # blue：抖音「同名加序号 / 按大小去重」专属提示，与普通灰字 info 区分
+        # blue：抖音「同名加序号 / 按内容去重」专属提示，与普通灰字 info 区分
         colors = {
             "ok": tk("ok"),
             "err": tk("err"),
@@ -3417,7 +3417,7 @@ class PageDouyin(QWidget):
 
         # 抖音专属同名策略：不走通用「中止/改名/覆盖」弹窗。
         # 平台允许不同作品同名，弹窗默认中止会误伤第二部；改为直接加序号下载，
-        # 下完后在 DownloadWorker 内按文件大小判定真重复（同大小删新文件）。
+        # 下完后在 DownloadWorker 内比对文件内容（完全相同才删新文件）。
         overwrite = False
         try:
             from utils.download_confirm import existing_files
@@ -3433,7 +3433,7 @@ class PageDouyin(QWidget):
                 )
                 self._log(
                     f"检测到同名文件 {'、'.join(show)}{more}："
-                    f"将加序号下载到保存目录，完成后按大小判定是否真重复",
+                    f"将加序号下载到保存目录，完成后比对文件内容，相同才去重",
                     "blue",
                 )
         except Exception as e:

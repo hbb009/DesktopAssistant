@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    ThemedTabPage,
     theme,
     fmt,
     tk,
@@ -124,11 +125,11 @@ def _show_batch_done_dialog(parent, summary: str, detail: str, ok: int, err: int
 
 
 def _apply_tab_page_bg(widget, object_name: str, extra_qss: str = ""):
-    """子页底色对齐 Tab pane（panel_2）。"""
+    """子页透出下载助手背景。"""
     widget.setObjectName(object_name)
     widget.setAttribute(Qt.WA_StyledBackground, True)
-    widget.setAutoFillBackground(True)
-    bg = tk("panel_2")
+    widget.setAutoFillBackground(False)
+    bg = "transparent"
     widget.setStyleSheet(
         f"#{object_name}{{background:{bg};border:none;}}\n{extra_qss or ''}"
     )
@@ -396,7 +397,7 @@ def _paint_liblib_icon(size: int = 22, selected: bool = True, dark: bool = True)
     return QIcon(pm)
 
 
-class PageVideo(QWidget):
+class PageVideo(ThemedTabPage):
     """视频下载：界面是原来的其它视频。九条流程都从这一页进入。"""
 
     # 侧栏「视频下载」底边进度线（汇总各平台）
@@ -498,7 +499,6 @@ class PageVideo(QWidget):
         except Exception:
             log.exception("连接视频子页侧栏进度线失败")
 
-        theme.changed.connect(self.refresh_theme)
 
     def platform_page(self, platform, *, create=False):
         key = platform if platform in ("douyin", "bilibili", "youtube") else "other"

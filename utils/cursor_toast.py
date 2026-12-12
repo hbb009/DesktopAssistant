@@ -18,6 +18,8 @@ _NAME_MAX = 16    # 上行名称过长时中间省略（与批处理记录名一
 _TOAST_OFFSET = 24
 # 瞬时提示单例：同一时间只有一条气泡，并发提示叠到第 3 行
 _TOAST_BUBBLE = None  # type: CursorToast | None
+# 顶栏「气泡」总开关：关则不弹出跟随鼠标的提示（瞬时 / 记录中 / 批处理）
+_CURSOR_TOAST_ENABLED = True
 
 # ── 三种气泡共用视觉（与 app.qss 正文同族，字号按主/次两档）────────
 # CursorToast / RecordBubble / BatchBubble 只允许用这里的字号和圆角，
@@ -305,10 +307,14 @@ class CursorToast(QWidget):
         self._follow_timer.start()
         self._follow_cursor()
 
-        self.show()
-        self.raise_()
-        self._force_topmost()
-        self._fade_in(stay)
+        if is_cursor_toast_enabled():
+            self.show()
+            self.raise_()
+            self._force_topmost()
+            self._fade_in(stay)
+        else:
+            self._follow_timer.stop()
+            self.hide()
 
     def paintEvent(self, _event):
         _paint_toast_shell(self, _accent_hex(self._accent))
@@ -329,6 +335,8 @@ class CursorToast(QWidget):
 
     def _follow_cursor(self):
         """显示期间跟随鼠标移动（默认在鼠标右下方 24px，出屏自动换位）。"""
+        if not self.isVisible() or not is_cursor_toast_enabled():
+            return
         try:
             gp = QCursor.pos()
         except Exception:
@@ -384,6 +392,8 @@ class CursorToast(QWidget):
 
     def _force_topmost(self):
         """Win32 SetWindowPos 强制置顶，避免被其它置顶窗（如截图遮罩）压在下面。"""
+        if not self.isVisible():
+            return
         try:
             import ctypes
             hwnd = int(self.winId())
@@ -443,6 +453,8 @@ def show_cursor_toast(
     cycle 已废弃，保留参数以免旧调用报错。
     """
     del cycle
+    if not is_cursor_toast_enabled():
+        return
     try:
         main = format_toast_main(name, status, current=current, total=total)
         sub = ""
@@ -502,9 +514,7 @@ class RecordBubble(QWidget):
         self._follow_timer.timeout.connect(self._follow_cursor)
         self._follow_timer.start()
 
-        self._follow_cursor()
-        self.show()
-        self.raise_()
+        _reveal_if_enabled(self)
 
     def paintEvent(self, _event):
         _paint_toast_shell(self, _accent_hex("ok"))
@@ -536,6 +546,8 @@ class RecordBubble(QWidget):
         self._relayout()
 
     def _follow_cursor(self):
+        if not self.isVisible() or not is_cursor_toast_enabled():
+            return
         try:
             gp = QCursor.pos()
         except Exception:
@@ -546,6 +558,8 @@ class RecordBubble(QWidget):
 
     def _force_topmost(self):
         """Win32 SetWindowPos 强制置顶，避免被其它置顶窗压在下面。"""
+        if not self.isVisible():
+            return
         try:
             import ctypes
             hwnd = int(self.winId())
@@ -578,9 +592,12 @@ def start_record_bubble(n: int = 0):
     try:
         b = _RECORD_BUBBLE
         if b is not None:
-            if b.isVisible():
+            try:
                 b.update_count(n)
+                _reveal_if_enabled(b)
                 return
+            except Exception:
+                pass
             try:
                 b.close()
             except Exception:
@@ -590,6 +607,7 @@ def start_record_bubble(n: int = 0):
         b.update_count(n)
         _RECORD_BUBBLE = b
         b.destroyed.connect(_record_bubble_gc)
+        _reveal_if_enabled(b)
     except Exception:
         pass
 
@@ -609,7 +627,7 @@ def update_record_bubble_count(n: int):
     """更新气泡中的数字。"""
     global _RECORD_BUBBLE
     try:
-        if _RECORD_BUBBLE is not None and _RECORD_BUBBLE.isVisible():
+        if _RECORD_BUBBLE is not None:
             _RECORD_BUBBLE.update_count(n)
     except Exception:
         pass
@@ -768,10 +786,7 @@ class BatchBubble(QWidget):
         self._follow_timer.start()
 
         self.setWindowOpacity(1.0)
-        self._follow_cursor()
-        self.show()
-        self.raise_()
-        self._force_topmost()
+        _reveal_if_enabled(self)
 
     def paintEvent(self, _event):
         _paint_toast_shell(self, _accent_hex("ok"))
@@ -869,6 +884,8 @@ class BatchBubble(QWidget):
         _layout_toast(self, self._main, self._sub)
 
     def _follow_cursor(self):
+        if not self.isVisible() or not is_cursor_toast_enabled():
+            return
         try:
             gp = QCursor.pos()
         except Exception:
@@ -878,6 +895,8 @@ class BatchBubble(QWidget):
         self._force_topmost()
 
     def _force_topmost(self):
+        if not self.isVisible():
+            return
         try:
             import ctypes
             hwnd = int(self.winId())
@@ -942,12 +961,12 @@ def show_batch_progress_toast(
         b = _BATCH_BUBBLE
         if b is not None:
             try:
-                if b.isVisible():
-                    b.update_progress(
-                        current, total, note=note,
-                        ok=ok, err=err, skip=skip, record_name=rn,
-                    )
-                    return
+                b.update_progress(
+                    current, total, note=note,
+                    ok=ok, err=err, skip=skip, record_name=rn,
+                )
+                _reveal_if_enabled(b)
+                return
             except Exception:
                 pass
             try:
@@ -965,6 +984,7 @@ def show_batch_progress_toast(
         )
         _BATCH_BUBBLE = b
         b.destroyed.connect(_batch_bubble_gc)
+        _reveal_if_enabled(b)
     except Exception:
         pass
 
@@ -978,7 +998,7 @@ def set_batch_progress_note(note: str) -> bool:
     global _BATCH_BUBBLE
     try:
         b = _BATCH_BUBBLE
-        if b is not None and b.isVisible():
+        if b is not None:
             b.set_note(note)
             return True
     except Exception:
@@ -991,7 +1011,7 @@ def set_batch_progress_stats(ok: int = 0, err: int = 0, skip: int = 0) -> bool:
     global _BATCH_BUBBLE
     try:
         b = _BATCH_BUBBLE
-        if b is not None and b.isVisible() and hasattr(b, "set_stats"):
+        if b is not None and hasattr(b, "set_stats"):
             b.set_stats(ok=ok, err=err, skip=skip)
             return True
     except Exception:
@@ -1040,3 +1060,103 @@ def batch_progress_prefix(widget) -> str:
     except Exception:
         pass
     return ""
+
+
+# ============================================================
+# 顶栏「气泡」总开关：屏蔽 / 恢复跟随鼠标的提示
+# ============================================================
+def is_cursor_toast_enabled() -> bool:
+    return bool(_CURSOR_TOAST_ENABLED)
+
+
+def set_cursor_toast_enabled(on: bool) -> None:
+    """开=允许鼠标旁气泡；关=立刻隐藏当前气泡，并且不再弹出。
+
+    关的时候只藏常驻气泡（记录中 / 批处理），不销毁，再开时若任务还在会重新显示。
+    瞬时提示直接关掉，不再恢复。
+    """
+    global _CURSOR_TOAST_ENABLED, _TOAST_BUBBLE
+    on = bool(on)
+    if bool(_CURSOR_TOAST_ENABLED) == on:
+        return
+    _CURSOR_TOAST_ENABLED = on
+    if on:
+        _restore_persistent_bubbles()
+    else:
+        _suppress_all_bubbles()
+
+
+def _stop_follow(widget) -> None:
+    try:
+        t = getattr(widget, "_follow_timer", None)
+        if t is not None:
+            t.stop()
+    except Exception:
+        pass
+
+
+def _start_follow(widget) -> None:
+    try:
+        t = getattr(widget, "_follow_timer", None)
+        if t is not None and not t.isActive():
+            t.start()
+    except Exception:
+        pass
+
+
+def _suppress_all_bubbles() -> None:
+    global _TOAST_BUBBLE
+    t = _TOAST_BUBBLE
+    if t is not None:
+        try:
+            t.close()
+        except Exception:
+            pass
+        _TOAST_BUBBLE = None
+    for b in (_RECORD_BUBBLE, _BATCH_BUBBLE):
+        if b is None:
+            continue
+        _stop_follow(b)
+        try:
+            b.hide()
+        except Exception:
+            pass
+
+
+def _restore_persistent_bubbles() -> None:
+    for b in (_RECORD_BUBBLE, _BATCH_BUBBLE):
+        if b is None:
+            continue
+        try:
+            _start_follow(b)
+            b.show()
+            b.raise_()
+            if hasattr(b, "_follow_cursor"):
+                b._follow_cursor()
+            if hasattr(b, "_force_topmost"):
+                b._force_topmost()
+        except Exception:
+            pass
+
+
+def _reveal_if_enabled(widget) -> None:
+    """构造或更新后：开则显示，关则保持隐藏。"""
+    if widget is None:
+        return
+    if is_cursor_toast_enabled():
+        try:
+            _start_follow(widget)
+            widget.show()
+            widget.raise_()
+            if hasattr(widget, "_follow_cursor"):
+                widget._follow_cursor()
+            if hasattr(widget, "_force_topmost"):
+                widget._force_topmost()
+        except Exception:
+            pass
+    else:
+        _stop_follow(widget)
+        try:
+            widget.hide()
+        except Exception:
+            pass

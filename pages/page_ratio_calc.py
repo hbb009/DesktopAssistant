@@ -22,7 +22,7 @@ import ast
 import math
 
 # 分隔线粗细（px）
-_SEP_PX = 3
+_SEP_PX = 1
 
 # 键盘按下后按键高亮的时长（ms）。轻点靠这个自动熄灭；按住不放由 KeyRelease 提前熄
 _PAD_FLASH_MS = 150
@@ -101,7 +101,7 @@ class PageRatioCalc(QWidget):
         )
         try:
             scroll.viewport().setAutoFillBackground(False)
-            scroll.viewport().setStyleSheet("background:transparent;")
+            scroll.viewport().setObjectName("RatioViewport")
         except Exception:
             pass
         outer = QVBoxLayout(self)
@@ -165,15 +165,14 @@ class PageRatioCalc(QWidget):
             w.editingFinished.connect(lambda n=name: self._ratio_on_editing_finished(n))
         self.c.installEventFilter(self)
         self.d.installEventFilter(self)
-        # 用应用级过滤实现「点空白取消选中」；对象销毁时 Qt 会自动卸掉 filter。
-        # 不要在 destroyed 里再 removeEventFilter(self)，那时 C++ 对象已删，会 RuntimeError。
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
-
         # 比例芯片放在 A/B/C/D 上方（字号 +1）
-        chips_row = FlowLayout(h_spacing=8, v_spacing=8)
-        ratio_box.addLayout(chips_row)
+        segments = QFrame()
+        segments.setObjectName("RatioSegments")
+        segments.setStyleSheet("#RatioSegments{background:rgba(142,149,164,49);border-radius:9px;}")
+        chips_row = QHBoxLayout(segments)
+        chips_row.setContentsMargins(2,2,2,2)
+        chips_row.setSpacing(2)
+        ratio_box.addWidget(segments, 0, Qt.AlignLeft)
         presets = [
             ("1:1",  1,  1, 1536),
             ("2:3",  2,  3, 1536),
@@ -218,7 +217,7 @@ class PageRatioCalc(QWidget):
         ab_fields.addLayout(r_b)
         inputs_row.addLayout(ab_fields)
 
-        btn_swap = QPushButton("A&&B\n交换")
+        btn_swap = QPushButton("⇄ A&&B\n交换")
         btn_swap.setProperty("role", "nav")
         btn_swap.setStyleSheet(
             "QPushButton { text-align: center; padding: 4px 8px; }"
@@ -277,8 +276,8 @@ class PageRatioCalc(QWidget):
             _rf = b.font(); _rf.setPixelSize(12); b.setFont(_rf)
             b.setStyleSheet(
                 "QPushButton#RatioResChip {"
-                "  font-size: 12px;"
-                "  padding: 5px 4px;"
+                "  font-size: 13px; font-weight:400;"
+                "  padding: 5px 6px;"
                 "  min-height: 0px;"
                 "}"
             )
@@ -360,7 +359,7 @@ class PageRatioCalc(QWidget):
         chars_box.addLayout(chars_flow)
         for ch in CHARS:
             btn = QPushButton(ch)
-            btn.setFixedSize(46, 42)
+            btn.setFixedSize(49, 45)
             btn.setObjectName("CharChip")
             _cf = btn.font(); _cf.setPixelSize(17); _cf.setBold(False); btn.setFont(_cf)
             btn.clicked.connect(lambda _, c=ch: self._copy_char(c))
@@ -429,11 +428,12 @@ class PageRatioCalc(QWidget):
 
         # 首刷分隔线色 + 计算器外观 + 订阅主题
         self._restyle_seps()
+        self._style_cd_target()
         self._style_calc_pad()
         theme.changed.connect(self._apply_theme)
 
     def _restyle_seps(self):
-        """横/竖分隔线：3px 实线、随主题 border 色。"""
+        """横/竖分隔线：1px 实线、随主题 border 色。"""
         color = tk("border")
         h_qss = (
             "QFrame#RatioHSep{"
@@ -454,6 +454,7 @@ class PageRatioCalc(QWidget):
         for lbl in self._theme_titles:
             restyle_card_title(lbl)
         self._restyle_seps()
+        self._style_cd_target()
         self._style_calc_pad()
 
     # ═══════════════ 计算器（Windows 标准计算器） ═══════════════
@@ -524,7 +525,7 @@ class PageRatioCalc(QWidget):
         self._pad_host = host
         pad_l = QVBoxLayout(host)
         pad_l.setContentsMargins(0, 0, 0, 0)
-        pad_l.setSpacing(4)
+        pad_l.setSpacing(8)
         pad_box.addWidget(host)
 
         # ── 显示区：上小算式 + 下大数值，右侧对齐 ──
@@ -547,7 +548,7 @@ class PageRatioCalc(QWidget):
 
         # ── 记忆行 ──
         mem_row = QHBoxLayout()
-        mem_row.setSpacing(4)
+        mem_row.setSpacing(7)
         self._pad_mem_btns = {}
         for text, act, tip in self._PAD_MEM_KEYS:
             b = self._make_pad_key(text, act, 24, tip)
@@ -560,10 +561,10 @@ class PageRatioCalc(QWidget):
         grid_host.setObjectName("RatioPadGrid")
         grid = QGridLayout(grid_host)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(4)
+        grid.setSpacing(7)
         for i, (text, act, tip) in enumerate(self._PAD_KEYS):
             r, c = divmod(i, 4)
-            grid.addWidget(self._make_pad_key(text, act, 32, tip), r, c)
+            grid.addWidget(self._make_pad_key(text, act, 35, tip), r, c)
         pad_l.addWidget(grid_host)
 
         self._pad_keys_ready = True
@@ -610,6 +611,10 @@ class PageRatioCalc(QWidget):
             hover = tk("hover_veil")
         except Exception:
             return
+        if theme.is_dark:
+            key_bg, edge = "rgba(255,255,255,32)", "rgba(255,255,255,40)"
+            disp_bg, acc, acc_hover = "rgba(0,0,0,100)", "#5e5ce6", "#7474f4"
+            hover = "rgba(255,255,255,51)"
         host.setStyleSheet(
             "QFrame#RatioPadDisplay{"
             f"  background:{disp_bg};"
@@ -753,6 +758,7 @@ class PageRatioCalc(QWidget):
         f.setPixelSize(px)
         f.setWeight(QFont.Bold)
         self._pad_value.setFont(f)
+        self._pad_value.setStyleSheet(f"font-size:{px}px;font-weight:400;")
 
     def _pad_err_show(self, msg: str):
         """出错：显示提示、清掉挂起算式，下一次数字从 0 重开（同 Win）。"""
@@ -1051,41 +1057,12 @@ class PageRatioCalc(QWidget):
             self._clear_ratio_chips()
 
     def _style_ratio_chip(self, btn: QPushButton):
-        """比例芯片：未选中跟 nav；选中实心蓝（内联，避免被全局 QSS 盖掉）。"""
-        if btn.isChecked():
-            btn.setStyleSheet(
-                "QPushButton {"
-                "  background: #3b82f6;"
-                "  border: 1px solid #2563eb;"
-                "  color: #ffffff;"
-                "  font-size: 14px;"
-                "  font-weight: 700;"
-                "  border-radius: 6px;"
-                "  padding: 4px 10px;"
-                "}"
-                "QPushButton:hover {"
-                "  background: #2563eb;"
-                "  border-color: #1d4ed8;"
-                "  color: #ffffff;"
-                "}"
-            )
-        else:
-            btn.setStyleSheet(
-                "QPushButton {"
-                "  background: transparent;"
-                "  border: 1px solid rgba(148,163,184,0.45);"
-                "  color: palette(window-text);"
-                "  font-size: 14px;"
-                "  font-weight: 700;"
-                "  border-radius: 6px;"
-                "  padding: 4px 10px;"
-                "}"
-                "QPushButton:hover {"
-                "  background: rgba(59,130,246,0.45);"
-                "  border-color: #3b82f6;"
-                "  color: #ffffff;"
-                "}"
-            )
+        btn.setStyleSheet("""
+            QPushButton {background:transparent;border:1px solid transparent;
+                border-radius:7px;padding:4px 13px;font-weight:500;font-size:14px;}
+            QPushButton:hover {background:rgba(150,160,180,60);}
+            QPushButton:checked {background:rgba(160,170,185,115);border-color:rgba(255,255,255,55);}
+        """)
 
     def _on_ratio_chip_toggled(self, btn, checked: bool):
         del checked
@@ -1127,7 +1104,7 @@ class PageRatioCalc(QWidget):
             except Exception:
                 edge = "rgba(148,163,184,0.55)"
             border = "#3b82f6" if selected else edge
-            bg = "rgba(59,130,246,0.12)" if selected else "transparent"
+            bg = "rgba(59,130,246,0.12)" if selected else ("rgba(255,255,255,39)" if theme.is_dark else "transparent")
             inp.setStyleSheet(
                 'QLineEdit[ratioAmount="true"], '
                 'QLineEdit[ratioAmount="true"]:hover, '
@@ -1259,6 +1236,14 @@ class PageRatioCalc(QWidget):
             self.status.setText(f"🟢 {name}  →  {w_px}×{h_px} px（已自动计算）")
         else:
             self.status.setText(f"🟡 已选择比例 {name}，请在 C 输入具体数值")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QApplication.instance().installEventFilter(self)
+
+    def hideEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
+        super().hideEvent(event)
 
     def event(self, event):
         # deleteLater 路径：C++ 仍有效时先卸掉应用级 filter，避免销毁期回调踩空

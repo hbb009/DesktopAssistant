@@ -31,15 +31,60 @@ _PREFS_VERSION = 1
 # 只决定「画在哪」。没有 user.txt 的新安装用这份顺序和分类。
 # 页面的空闲跳转 / 按住不切仍按 ui_main._SIDE_SECTION_MAP，不跟这里的标题槽位走。
 DEFAULT_SIDE_ORDER = (
-    "download", "fast", "shot", "region_rec",
+    "quick_input",
+    "download",
+    "fast",
+    "shot",
+    "region_rec",
     "@hdr:assistant",
-    "boot", "paste", "img_proc", "video_proc", "voice", "auk", "points", "ratio", "prompt", "text_edit",
+    "boot",
+    "marks",
+    "paste",
+    "img_proc",
+    "media",
+    "points",
+    "ratio",
+    "prompt",
+    "text_edit",
     "@hdr:tool",
-    "ollama", "yun", "tz_fx", "sub_usage", "disk_analysis",
+    "yun",
+    "tz_fx",
+    "ben3",
+    "ollama",
+    "sub_usage",
+    "disk_analysis",
 )
 
 # 本程序 user.txt 必须具备的顶层段（至少命中这些才算「像本程序配置」）
 _APP_SECTIONS = ("fast_save", "screenshot", "ui")
+
+
+def fill_missing_side_keys(valid, default_order, insert_before=None):
+    """把 default_order 里还没有的按钮补进 valid。
+
+    insert_before[key] 存在且锚点已在 valid 中时，插到锚点正上方（BEN3）。
+    否则插到默认序里、已出现在 valid 中的最近前一项之后。
+    已在 valid 里的 key 不搬动。分区头 @hdr: 不参与插入。
+    """
+    insert_before = insert_before or {}
+    out = list(valid)
+    seen = {k for k in out if not (isinstance(k, str) and k.startswith("@hdr:"))}
+    for i, key in enumerate(default_order):
+        if not isinstance(key, str) or key.startswith("@hdr:") or key in seen:
+            continue
+        anchor = insert_before.get(key)
+        if anchor and anchor in out:
+            out.insert(out.index(anchor), key)
+            seen.add(key)
+            continue
+        insert_at = len(out)
+        for prev in reversed(default_order[:i]):
+            if prev in out:
+                insert_at = out.index(prev) + 1
+                break
+        out.insert(insert_at, key)
+        seen.add(key)
+    return out
 
 
 def _project_root() -> str:
@@ -338,6 +383,8 @@ def default_prefs() -> Dict[str, Any]:
             "section_names": {},
             # 各主页面里上次停下的子分页（稳定键，不是页签文字）
             "sub_pages": {},
+            # 顶栏「气泡」：开=显示跟随鼠标的提示（批处理 / 记录中 / 瞬时）
+            "cursor_toast": True,
         },
         # 公共下载根目录（系统总览「公共保存」；各业务子目录由此派生）
         "save_path_base": "",
@@ -493,6 +540,16 @@ def default_prefs() -> Dict[str, Any]:
             "upscale_scale": 4,       # 2 … 6
             "active_op": "scale",     # scale | upscale | split | matting | more
         },
+        # BEN3：抠图 / 抠视频的输出目录、格式（页面可改，重启保持）
+        "ben3": {
+            "save_path": "",
+            "image_fmt": "png",       # png | webp | white_jpg | green_jpg
+            "video_fmt": "green",     # green | white | pngseq | webm | custom
+            "save_mask": False,
+            "audio": True,
+            "custom_rgb": [0, 120, 255],
+            "sub_page": "image",      # image | video
+        },
         # 像素画板默认段已随页面拆到 D:\Back\v9.19\other\像素画板。
         "timezone_fx": {
             "cities": [
@@ -524,6 +581,12 @@ def default_prefs() -> Dict[str, Any]:
             "dirs": [],
             "sites": [],
             "apps": [],
+        },
+        # 网站收藏夹：树在 marks.json。这里只记上次文件夹、导入方式和展开项。
+        "marks": {
+            "last_folder": "",
+            "import_mode": "into_current",
+            "expanded": [],
         },
     }
 

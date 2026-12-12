@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+import math
 import os
 
-from PyQt5.QtCore import QPoint, QRect, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QKeySequence, QPainter, QPalette, QTextCursor
+from PyQt5.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import (
+    QColor, QFont, QKeySequence, QPainter, QPalette, QPen, QPolygonF, QTextCursor,
+)
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -22,6 +25,7 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QStyle,
     QStyledItemDelegate,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -330,6 +334,41 @@ def _find_live_prefs(widget):
     return None, None
 
 
+def _paint_retry_button(painter, rect: QRect, color: QColor, hot: bool) -> None:
+    """行尾的重新处理：圆角底 + 缺口圆环箭头。"""
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    bg = QColor(color)
+    bg.setAlpha(72 if hot else 32)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(bg)
+    painter.drawRoundedRect(rect, 5, 5)
+    pen = QPen(color)
+    pen.setWidthF(1.6)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+    arc = rect.adjusted(5, 5, -5, -5)
+    painter.drawArc(arc, 40 * 16, 270 * 16)
+    rad = math.radians(40)
+    center = arc.center()
+    radius = arc.width() / 2.0
+    ex = center.x() + math.cos(rad) * radius
+    ey = center.y() - math.sin(rad) * radius
+    tx = -math.sin(rad)
+    ty = -math.cos(rad)
+    px = -ty
+    py = tx
+    tip = QPointF(ex + tx * 0.4, ey + ty * 0.4)
+    left = QPointF(ex - tx * 4.4 + px * 2.5, ey - ty * 4.4 + py * 2.5)
+    right = QPointF(ex - tx * 4.4 - px * 2.5, ey - ty * 4.4 - py * 2.5)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(color)
+    painter.drawPolygon(QPolygonF([tip, left, right]))
+    painter.restore()
+
+
 class _RecordDelegate(QStyledItemDelegate):
     """左侧画序号，右侧原文超出就切掉。序号不进编辑框。"""
 
@@ -361,13 +400,19 @@ class _RecordDelegate(QStyledItemDelegate):
             painter.setFont(font)
         fm = painter.fontMetrics()
         gutter = self._view.gutter()
+        action = QRect()
+        if kind == RECORD and self._view.has_record_action():
+            action = self._view.action_rect(rect)
         if kind == RECORD:
             num = index.data(_ROLE_NUM) or ""
             num_rect = rect.adjusted(0, 0, 0, 0)
             num_rect.setWidth(max(0, gutter - 8))
             painter.setPen(num_color)
             painter.drawText(num_rect, int(Qt.AlignRight | Qt.AlignVCenter), str(num))
-            text_rect = rect.adjusted(gutter, 0, -8, 0)
+            trim = 8
+            if action.isValid():
+                trim = max(8, rect.right() - action.left() + 8)
+            text_rect = rect.adjusted(gutter, 0, -trim, 0)
         else:
             left = 10 if kind == HEADER else gutter
             text_rect = rect.adjusted(left, 0, -8, 0)
@@ -375,6 +420,12 @@ class _RecordDelegate(QStyledItemDelegate):
         text = str(index.data(Qt.DisplayRole) or "")
         elided = fm.elidedText(text, Qt.ElideRight, max(0, text_rect.width()))
         painter.drawText(text_rect, int(Qt.AlignLeft | Qt.AlignVCenter), elided)
+        if action.isValid():
+            hot = self._view.action_hot(index.row())
+            icon_color = QColor(tk("accent")) if hot else (
+                text_color if selected else QColor(tk("text_mut"))
+            )
+            _paint_retry_button(painter, action, icon_color, hot)
         painter.restore()
 
     def sizeHint(self, option, index):
@@ -395,7 +446,12 @@ class _RecordDelegate(QStyledItemDelegate):
 
     def updateEditorGeometry(self, editor, option, index):
         gutter = self._view.gutter()
-        editor.setGeometry(option.rect.adjusted(gutter, 1, -2, -1))
+        trim = 2
+        if self._view.has_record_action():
+            action = self._view.action_rect(option.rect)
+            if action.isValid():
+                trim = max(2, option.rect.right() - action.left() + 4)
+        editor.setGeometry(option.rect.adjusted(gutter, 1, -trim, -1))
 
     def setEditorData(self, editor, index):
         editor.setText(str(index.data(Qt.DisplayRole) or ""))
@@ -421,6 +477,11 @@ class _RecordList(QListWidget):
         self._classify = None
         self._record_count = 0
         self._in_notify = False
+        self._record_action = None
+        self._record_action_tip = "重新处理"
+        self._action_hover = -1
+        self._action_press = None
+        self._action_filter_on = False
         self.setItemDelegate(_RecordDelegate(self))
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setEditTriggers(
@@ -445,8 +506,108 @@ class _RecordList(QListWidget):
         digits = max(2, len(str(max(1, self._record_count))))
         return self.fontMetrics().horizontalAdvance("0" * digits) + 18
 
+    def set_record_action(self, callback, tooltip: str = "重新处理"):
+        """记录行右侧的图标按钮。callback(原文)。只给需要它的弹窗开。"""
+        self._record_action = callback
+        self._record_action_tip = (tooltip or "").strip() or "重新处理"
+        self.viewport().setMouseTracking(True)
+        if not self._action_filter_on:
+            self.viewport().installEventFilter(self)
+            self._action_filter_on = True
+            bar = self.verticalScrollBar()
+            if bar is not None:
+                bar.valueChanged.connect(self._clear_action_hover)
+        self.viewport().update()
+
+    def has_record_action(self) -> bool:
+        return self._record_action is not None
+
+    def action_hot(self, row: int) -> bool:
+        if self._action_hover == row:
+            return True
+        return self._action_press is not None and self._action_press[0] == row
+
+    def action_rect(self, item_rect: QRect) -> QRect:
+        if not self._record_action or item_rect.isNull():
+            return QRect()
+        side = 20
+        margin = 6
+        x = item_rect.right() - margin - side + 1
+        y = item_rect.top() + max(0, (item_rect.height() - side) // 2)
+        return QRect(x, y, side, side)
+
+    def action_rect_for_row(self, row: int) -> QRect:
+        item = self.item(row)
+        if item is None or item.data(_ROLE_KIND) != RECORD:
+            return QRect()
+        return self.action_rect(self.visualItemRect(item))
+
+    def _action_row_at(self, pos) -> int:
+        if not self._record_action:
+            return -1
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return -1
+        row = index.row()
+        rect = self.action_rect_for_row(row)
+        if rect.isValid() and rect.contains(pos):
+            return row
+        return -1
+
+    def _clear_action_hover(self, *_args):
+        self._action_press = None
+        if self._action_hover < 0:
+            return
+        self._action_hover = -1
+        self.viewport().unsetCursor()
+        self.viewport().update()
+
+    def eventFilter(self, obj, event):
+        if obj is self.viewport() and self._record_action is not None:
+            et = event.type()
+            if et == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                row = self._action_row_at(event.pos())
+                if row >= 0:
+                    item = self.item(row)
+                    self._action_press = (row, item.text() if item is not None else "")
+                    self.viewport().update()
+                    return True
+            elif et == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                if self._action_press is not None:
+                    row, text = self._action_press
+                    self._action_press = None
+                    self.viewport().update()
+                    if self._action_row_at(event.pos()) == row and text:
+                        callback = self._record_action
+                        if callback is not None:
+                            callback(text)
+                    return True
+            elif et == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
+                if self._action_row_at(event.pos()) >= 0:
+                    return True
+            elif et == QEvent.MouseMove:
+                row = self._action_row_at(event.pos())
+                if row != self._action_hover:
+                    self._action_hover = row
+                    if row >= 0:
+                        self.viewport().setCursor(Qt.PointingHandCursor)
+                    else:
+                        self.viewport().unsetCursor()
+                    self.viewport().update()
+            elif et == QEvent.Leave:
+                self._clear_action_hover()
+            elif et == QEvent.ToolTip:
+                if self._action_row_at(event.pos()) >= 0:
+                    QToolTip.showText(
+                        event.globalPos(), self._record_action_tip, self.viewport(),
+                    )
+                    return True
+        return super().eventFilter(obj, event)
+
     def rebuild(self, text: str, classify):
         self._classify = classify
+        self._action_hover = -1
+        self._action_press = None
         self.setUpdatesEnabled(False)
         try:
             self.clear()
@@ -1058,6 +1219,12 @@ class RecordListDialog(QDialog):
             self._list.item(count - 1),
             QAbstractItemView.PositionAtBottom,
         )
+
+    def set_record_action(self, callback, tooltip: str = "重新处理"):
+        """给每一条记录的行尾加图标按钮。文本模式没有记录行，调用无效果。"""
+        if self._list is None:
+            return
+        self._list.set_record_action(callback, tooltip)
 
     def make_button(self, text: str, role: str = "plain", *, compact: bool = False):
         return make_record_button(text, role, compact=compact)

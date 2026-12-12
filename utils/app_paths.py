@@ -1123,55 +1123,14 @@ def _convert_pre_download_json_to_txt(src: str, dst_txt: str) -> bool:
             payload = json.load(f)
         if not isinstance(payload, dict):
             return False
-        lines = [f"# last_finish_ts={float(payload.get('last_finish_ts') or 0)}", ""]
-        items = payload.get("items") or []
-        by = {}
-        if isinstance(items, list) and items:
-            for it in items:
-                if isinstance(it, (list, tuple)) and len(it) >= 2:
-                    by.setdefault(str(it[0]), []).append(str(it[1]))
-                elif isinstance(it, dict):
-                    plat = str(it.get("platform") or it.get("plat") or "")
-                    url = str(it.get("url") or it.get("text") or "")
-                    by.setdefault(plat, []).append(url)
-        else:
-            qs = payload.get("queues") or {}
-            if isinstance(qs, dict):
-                for k, v in qs.items():
-                    if isinstance(v, list):
-                        by[k] = [str(x) for x in v]
-        plats = (
-            "douyin", "qishui", "bilibili", "youtube", "jimeng",
-            "liblib", "xvideos", "pornhub", "missav", "xcom", "ehentai", "pixiv", "hitomi", "nhentai",
-        )
-        for plat in plats:
-            lines.append(f"# {plat}")
-            for u in by.get(plat) or []:
-                u = " ".join(str(u).split())
-                if u:
-                    lines.append(u)
-            lines.append("")
-        lines.append("# failed")
-        failed = payload.get("failed") or []
-        if isinstance(failed, list):
-            for it in failed:
-                if isinstance(it, str):
-                    u = " ".join(it.split())
-                elif isinstance(it, (list, tuple)) and it:
-                    u = " ".join(str(it[-1]).split())
-                elif isinstance(it, dict):
-                    u = " ".join(str(it.get("url") or it.get("text") or "").split())
-                else:
-                    u = ""
-                if u:
-                    lines.append(u)
-        lines.append("")
+        from utils.pre_download_format import format_sectioned_txt, parse_legacy_queue
+        text = format_sectioned_txt(*parse_legacy_queue(payload))
         parent = os.path.dirname(dst_txt)
         if parent:
             os.makedirs(parent, exist_ok=True)
         tmp = dst_txt + ".tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(lines))
+            f.write(text)
         os.replace(tmp, dst_txt)
         return True
     except Exception:

@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""极简看图 - 左右方向键/A D 切换, F11/双击 全屏, Esc 退出全屏或关闭, 滚轮缩放
+"""极简看图 - 左右方向键/A D 切换, 回车/双击 全屏, Esc 退出全屏或关闭, 滚轮缩放
 数字区 * 按图片比例调整窗口，画面铺满，不留黑边
 数字区 / ：按一下 100%，再按一下适当比例（大图缩小，小图不放大）。0 直接适当比例
 Del：确认后把当前图片放进回收站
-回车：新开资源管理器窗口并选中当前图片"""
+Home 首页，End 尾页，F3 在文件夹中找到当前图片"""
 import ctypes
 import json
 import os
@@ -17,11 +17,11 @@ from ctypes import wintypes
 from tkinter import filedialog, messagebox
 
 EXTS = {'.jpg','.jpeg','.png','.gif','.bmp','.webp','.tif','.tiff','.ico','.jfif','.ppm','.pgm'}
-BG = '#111111'
-TITLE_BG = '#000000'
+BG = '#211f23'
+TITLE_BG = '#353338'
 TITLE_FG = '#ffffff'
-TITLE = '桌面助手 v9.20·看图器'
-TITLE_H = 32
+TITLE = '桌面助手 v9.21·看图器'
+TITLE_H = 36
 MIN_W, MIN_H = 200, 160
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('DesktopAssistant.PhotoViewer')
@@ -240,7 +240,10 @@ HTMAXBUTTON = 9
 HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT = 10, 11, 12, 13, 14
 HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT = 15, 16, 17
 HTTRANSPARENT = -1
-CAP_W = 46
+_project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _project_dir not in sys.path:
+    sys.path.insert(0, _project_dir)
+from styles.tk_caption import CAP_W, caption_buttons
 _SNAP = {}
 _CHILDREN = {}
 _SNAP_VIEW = None
@@ -319,12 +322,11 @@ def snap_hit(rel_x, rel_y, w, h, border, title_h, caption_on, zoomed, fullscreen
             return code
     b = max(int(border), 1)
     if caption_on and 0 <= rel_y < title_h:
-        btn_right = w - b
-        if btn_right - CAP_W <= rel_x < btn_right:
-            return None
-        if btn_right - CAP_W * 2 <= rel_x < btn_right - CAP_W:
+        if w-b-2*CAP_W <= rel_x < w-b-CAP_W:
             return HTMAXBUTTON
-        if btn_right - CAP_W * 3 <= rel_x < btn_right - CAP_W * 2:
+        if w-b-3*CAP_W <= rel_x < w-b:
+            return None
+        if w >= 480 and w-b-3*CAP_W-_ZoomStrip.WIDTH-8 <= rel_x < w-b-3*CAP_W:
             return None
         return HTCAPTION
     return None
@@ -482,6 +484,86 @@ def save_win(x, y, w, h):
     except Exception:
         pass
 
+class _ZoomStrip(tk.Canvas):
+    """分段缩放控件和独立的全屏按钮。"""
+    RANGES = ((0, 30), (30, 82), (82, 112), (120, 186))
+    WIDTH = RANGES[-1][1]
+    HEIGHT = 26
+
+    def __init__(self, parent, actions):
+        super().__init__(parent, width=self.WIDTH, height=self.HEIGHT, bg=TITLE_BG,
+                         bd=0, highlightthickness=0)
+        self.actions = actions
+        self.hot = self.down = None
+        self.images = {}
+        self.bind('<Motion>', self._hover)
+        self.bind('<Enter>', self._hover)
+        self.bind('<Leave>', lambda e: self._set_hot(None))
+        self.bind('<ButtonPress-1>', self._press)
+        self.bind('<ButtonRelease-1>', self._release)
+        self._paint()
+
+    def _hit(self, e):
+        if 0 <= e.y < self.HEIGHT:
+            for i, (left, right) in enumerate(self.RANGES):
+                if left <= e.x < right:
+                    return i
+        return None
+
+    def _set_hot(self, index):
+        if index != self.hot:
+            self.hot = index
+            self.configure(cursor='hand2' if index is not None else 'arrow')
+            self._paint()
+
+    def _hover(self, e):
+        self._set_hot(self._hit(e))
+
+    def _press(self, e):
+        self.hot = self.down = self._hit(e)
+        self._paint()
+        return 'break'
+
+    def _release(self, e):
+        selected = self.down
+        self.down = None
+        self.hot = self._hit(e)
+        self._paint()
+        if selected is not None and selected == self.hot:
+            self.actions[selected]()
+        return 'break'
+
+    def _paint(self):
+        from PIL import Image, ImageDraw, ImageTk
+        key = (self.hot, self.down is not None and self.down == self.hot)
+        if key not in self.images:
+            img = Image.new('RGB', (4*self.WIDTH, 4*self.HEIGHT), TITLE_BG)
+            d = ImageDraw.Draw(img)
+            ink = '#faf9fc'
+            for x, end in ((0,112), (120,186)):
+                d.rounded_rectangle((4*x+2, 2, 4*end-3, 101), radius=46,
+                                    fill='#48464d', outline='#65636a', width=3)
+            if self.hot is not None:
+                left, right = self.RANGES[self.hot]
+                d.rounded_rectangle((4*left+4, 5, 4*right-5, 98), radius=42,
+                                    fill='#797680' if key[1] else '#605e67')
+            for x in (30,82):
+                d.line((4*x, 26, 4*x, 78), fill='#73717a', width=3)
+            for x in (15,97):
+                d.rounded_rectangle((4*x-21,49,4*x+21,55), radius=3, fill=ink)
+            d.rounded_rectangle((385,31,391,73), radius=3, fill=ink)
+            for dx in (-1,1):
+                for dy in (-1,1):
+                    x, y = 550+dx*23, 52+dy*21
+                    d.line([(x-dx*16,y),(x,y),(x,y-dy*16)], fill=ink, width=6)
+            self.images[key] = ImageTk.PhotoImage(
+                img.resize((self.WIDTH,self.HEIGHT), Image.Resampling.LANCZOS), master=self)
+        self.delete('all')
+        self.create_image(0, 0, image=self.images[key], anchor='nw')
+        self.create_text(56, 13, text='100%', font=('Segoe UI', -13), fill='#faf9fc')
+        self.create_text(163, 13, text='全屏', font=('Microsoft YaHei UI', -13), fill='#faf9fc')
+
+
 class Viewer:
     def __init__(self, root, path):
         self.root, self.files, self.idx = root, [], 0
@@ -495,6 +577,7 @@ class Viewer:
         self.exts, self.pierce, self.lock_scale, self.auto_window = set(EXTS), 'stay', False, False
         self._fullscreen = False
         self._max = False
+        self._restore_geom = None
         self._drag = None
         self._pan = None
         self._ox = 0.0
@@ -525,19 +608,50 @@ class Viewer:
         self._build_title()
         # 状态栏必须先于画布 pack。画布默认请求大约 265 高，又带 expand，
         # 排在后面时矮窗口会把底栏挤成 1 像素，看起来像消失。
-        self.bar = tk.Frame(root, bg=BG, bd=0, highlightthickness=0)
+        # 内边距计入请求高度，初次打开和退出全屏时使用相同的画布尺寸。
+        self.bar = tk.Frame(root, bg=TITLE_BG, bd=0, pady=4, highlightthickness=0)
         self.bar.pack(fill='x', side='bottom')
+        # 先占右边，窗口变窄时左边的序号让路，快捷键提示保持右对齐。
+        # 说明两到三个字，按键名用蓝色。
+        self.bar_keys = tk.Frame(self.bar, bg=TITLE_BG, bd=0, highlightthickness=0)
+        self.bar_keys.pack(side='right', padx=(0, 8))
+        key_font = ('Microsoft YaHei UI', 9)
+        self._key_hint_labels = []
+        for i, (name, key) in enumerate((
+            ('首页', 'Home'),
+            ('尾页', 'End'),
+            ('全屏', 'Enter'),
+            ('退出', 'Esc'),
+            ('找文件', 'F3'),
+        )):
+            if i:
+                gap = tk.Label(self.bar_keys, bg=TITLE_BG, text='  ', font=key_font, bd=0, padx=0, pady=0)
+                gap.pack(side='left')
+                self._key_hint_labels.append(gap)
+            name_lbl = tk.Label(
+                self.bar_keys, bg=TITLE_BG, fg='#d5d4da', text=name, font=key_font, bd=0, padx=0, pady=0,
+            )
+            key_lbl = tk.Label(
+                self.bar_keys, bg=TITLE_BG, fg='#b6c9ee', text=' ' + key, font=key_font, bd=0, padx=0, pady=0,
+            )
+            name_lbl.pack(side='left')
+            key_lbl.pack(side='left')
+            self._key_hint_labels.extend((name_lbl, key_lbl))
         self.bar_text = tk.Label(
-            self.bar, bg=BG, fg='#888888', font=('Microsoft YaHei UI', 9),
+            self.bar, bg=TITLE_BG, fg='#d5d4da', font=('Microsoft YaHei UI', 9),
             anchor='w', bd=0, padx=0, pady=0,
         )
         self.bar_text.pack(side='left')
         self.bar_fit = tk.Label(
-            self.bar, bg=BG, fg='#22c55e', font=('Microsoft YaHei UI', 9),
+            self.bar, bg=TITLE_BG, fg='#22c55e', font=('Microsoft YaHei UI', 9),
             anchor='w', bd=0, padx=0, pady=0,
         )
         self.bar_fit.pack(side='left')
         self.cv = tk.Canvas(root, bg=BG, highlightthickness=0, width=1, height=1)
+        self._arrow_cache = {}
+        self._arrow_timer = self._fade_timer = None
+        self._arrow_level = self._arrow_target = self._arrow_hot = 0
+        self.cv.bind("<Leave>", lambda e: self._fade_arrows(0))
         self.cv.pack(fill='both', expand=True)
         self.toast = tk.Label(
             root, bg='#1e2430', fg='#e6edf7', font=('Microsoft YaHei UI', 22),
@@ -550,10 +664,11 @@ class Viewer:
         root.bind('<End>', self.last)
         root.bind('<Delete>', self.delete_current)
         root.bind('<KP_Delete>', self.delete_current)
-        root.bind('<Return>', self.reveal_current)
-        root.bind('<KP_Enter>', self.reveal_current)
+        root.bind('<Return>', self.fs)
+        root.bind('<KP_Enter>', self.fs)
+        root.bind('<F3>', self.reveal_current)
         root.bind('<Escape>', self.esc)
-        self.cv.bind('<Double-Button-1>', self.fs)
+        self.cv.bind('<Double-Button-1>', self._canvas_double)
         root.bind('<MouseWheel>', self.wheel)
         for k in ('<slash>', '<KP_Divide>'):
             root.bind(k, self.toggle_fit)
@@ -564,7 +679,7 @@ class Viewer:
         self.cv.bind('<Configure>', self._on_canvas_configure)
         root.bind('<Configure>', self._on_root_configure)
         root.protocol('WM_DELETE_WINDOW', self.close)
-        for w in (root, self.cv, self.title_bar, self.bar, self.bar_text, self.bar_fit):
+        for w in (root, self.cv, self.title_bar, self.bar, self.bar_text, self.bar_fit, self.bar_keys, *self._key_hint_labels):
             w.bind('<ButtonPress-1>', self._press, add='+')
             w.bind('<B1-Motion>', self._motion, add='+')
             w.bind('<ButtonRelease-1>', self._release, add='+')
@@ -609,7 +724,7 @@ class Viewer:
         lbl = getattr(self, '_icon_lbl', None)
         if lbl is None:
             lbl = tk.Label(self.title_bar, image=self._icon_img, bg=TITLE_BG, bd=0)
-            lbl.place(x=max(10, self._snap_border + 2), rely=0.5, anchor='w')
+            lbl.place(x=self._snap_border + 5, rely=0.5, anchor='w')
             lbl.bind('<ButtonPress-1>', self._press)
             lbl.bind('<B1-Motion>', self._motion)
             lbl.bind('<Double-Button-1>', self._title_double)
@@ -642,11 +757,48 @@ class Viewer:
         self._tk_width_extra = _tk_width_extra(hwnd)
         # SWP_NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
         user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0037)
+        self._extend_frame(hwnd)
+
+    def _extend_frame(self, hwnd):
         try:
             margins = _MARGINS(0, 0, 0, 1)
             ctypes.windll.dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
         except Exception:
             pass
+
+    def _wndproc_is_ours(self, hwnd):
+        get_proc = ctypes.windll.user32.GetWindowLongPtrW
+        get_proc.restype = ctypes.c_void_p
+        get_proc.argtypes = [wintypes.HWND, ctypes.c_int]
+        current = int(get_proc(hwnd, -4) or 0)
+        ours = int(ctypes.cast(_SNAP_PROC, ctypes.c_void_p).value or 0)
+        return current == ours
+
+    def _detach_snap_proc(self, hwnd):
+        """全屏会换掉顶层窗口。旧窗口如果还在，把原来的过程还回去。"""
+        item = _SNAP.pop(int(hwnd), None)
+        user32 = ctypes.windll.user32
+        if not item or not user32.IsWindow(hwnd):
+            return
+        set_long = user32.SetWindowLongPtrW
+        set_long.restype = ctypes.c_void_p
+        set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        set_long(hwnd, -4, ctypes.c_void_p(int(item[0])))
+
+    def _attach_snap_proc(self):
+        """Tk 进出全屏会新建顶层窗口，无边框处理要挂到现在这个窗口上。"""
+        hwnd = int(_hwnd(self.root) or 0)
+        if not hwnd:
+            return 0
+        prev = int(self._snap_hwnd or 0)
+        if prev and prev != hwnd:
+            self._detach_snap_proc(prev)
+        self._snap_hwnd = hwnd
+        if not self._wndproc_is_ours(hwnd):
+            old = _subclass(hwnd, _SNAP_PROC)
+            if old:
+                _SNAP[int(hwnd)] = (old, self)
+        return hwnd
 
     def _hook_child(self, widget, kind):
         hwnd = int(widget.winfo_id())
@@ -663,7 +815,7 @@ class Viewer:
         icon = getattr(self, '_icon_lbl', None)
         if icon is not None:
             self._hook_child(icon, 'pass')
-        self._hook_child(self._cap_btns[1], 'pass')
+        self._hook_child(self._max_btn, 'pass')
         self._hook_child(self.cv, 'edge')
         self._hook_child(self.bar, 'edge')
 
@@ -681,14 +833,14 @@ class Viewer:
         btn = getattr(self, '_max_btn', None)
         if btn is None:
             return
-        btn.configure(bg='#2a2a2a' if hot else TITLE_BG)
+        btn.configure(bg="#525259" if hot else TITLE_BG)
 
     def _sync_max_glyph(self):
         btn = getattr(self, '_max_btn', None)
         if btn is None:
             return
         zoomed = bool(self._max) and not self._fullscreen
-        btn.configure(text='\uE923' if zoomed else '\uE922')
+        btn.itemconfigure("symbol", text="\ue923" if zoomed else "\ue922")
 
     def _after_sys_move(self):
         hwnd = int(self._snap_hwnd or 0)
@@ -713,28 +865,21 @@ class Viewer:
         self._title_font = tkfont.Font(family='Microsoft YaHei UI', size=10)
         lbl = tk.Label(
             bar, text=TITLE, bg=TITLE_BG, fg=TITLE_FG, font=self._title_font,
-            anchor='w', bd=0, padx=0, pady=0, highlightthickness=0,
+            anchor='center', bd=0, padx=0, pady=0, highlightthickness=0,
         )
         self.title_lbl = lbl
+        self.zoom_tools = tk.Frame(bar, bg=TITLE_BG)
+        _ZoomStrip(self.zoom_tools, (
+            lambda: self.setzoom(self._shown_scale / 1.15), self.actual_size,
+            lambda: self.setzoom(self._shown_scale * 1.15), self.fs,
+        )).pack()
         self._layout_title(TITLE)
         lbl.bind('<ButtonPress-1>', self._press)
         lbl.bind('<B1-Motion>', self._motion)
         lbl.bind('<Double-Button-1>', self._title_double)
         bar.bind('<Double-Button-1>', self._title_double)
         bar.bind('<Configure>', self._on_title_resize)
-        specs = (
-            ('\uE921', self.minimize, '#2a2a2a'),
-            ('\uE922', self.toggle_max, '#2a2a2a'),
-            ('\uE8BB', self.close, '#c42b1c'),
-        )
-        self._cap_btns = []
-        for i, (glyph, cmd, hover) in enumerate(specs):
-            b = tk.Label(bar, text=glyph, bg=TITLE_BG, fg=TITLE_FG, font=('Segoe MDL2 Assets', 10))
-            b.place(relx=1, x=-(self._snap_border + CAP_W * (len(specs) - i)), y=0, width=CAP_W, height=TITLE_H)
-            b.bind('<Button-1>', lambda e, c=cmd: (c(), 'break')[1])
-            b.bind('<Enter>', lambda e, w=b, h=hover: w.configure(bg=h))
-            b.bind('<Leave>', lambda e, w=b: w.configure(bg=TITLE_BG))
-            self._cap_btns.append(b)
+        self._cap_btns = caption_buttons(self, TITLE_BG, TITLE_H)
         self._max_btn = self._cap_btns[1]
 
     def _set_title(self, name):
@@ -743,12 +888,14 @@ class Viewer:
         self._refresh_title()
 
     def _title_span(self, bar_w):
-        """文件名从图标右侧排起，右边在按钮前截断。"""
-        icon_x = max(10, self._snap_border + 2)
-        left = icon_x + 16 + 8
-        right = self._snap_border + CAP_W * 3 + 8
-        avail = int(bar_w) - left - right
-        return left, max(1, avail)
+        left = self._snap_border + 28
+        right = self._snap_border + 3*CAP_W + 8
+        if bar_w >= 480:
+            right += self.zoom_tools.winfo_reqwidth() + 8
+        # Keep the name centred when room permits, otherwise use the free span.
+        if bar_w - 2*right >= 180:
+            left = right
+        return left, max(1, bar_w - left - right)
 
     def _layout_title(self, text):
         lbl = getattr(self, 'title_lbl', None)
@@ -766,10 +913,14 @@ class Viewer:
             text += '…'
         if lbl.cget('text') != text:
             lbl.config(text=text)
-        # 左端钉在图标旁边。窗口变宽变窄时，文件名不再跟着居中点左右跳。
+
         lbl.place_configure(x=left, y=0, width=avail, height=TITLE_H, anchor='nw', relx=0, rely=0)
 
     def _on_title_resize(self, e=None):
+        if self.title_bar.winfo_width() >= 480:
+            self.zoom_tools.place(relx=1, x=-self._snap_border-3*CAP_W-8, rely=.5, anchor="e")
+        else:
+            self.zoom_tools.place_forget()
         self._refresh_title()
 
     def _refresh_title(self):
@@ -802,7 +953,7 @@ class Viewer:
             pass
 
     def _on_root_configure(self, e):
-        if e.widget is not self.root or self._fullscreen:
+        if e.widget is not self.root or self._fullscreen or self._restore_geom:
             return
         if self._snap_hwnd:
             zoomed = bool(ctypes.windll.user32.IsZoomed(self._snap_hwnd))
@@ -915,13 +1066,26 @@ class Viewer:
         self._after_sys_move()
 
     def _can_pan(self):
+        if self.scale_mode == 'fit':
+            return False
         try:
             vw, vh = self.cv.winfo_width(), self.cv.winfo_height()
         except tk.TclError:
             return False
         return self._disp_w > vw + 1 or self._disp_h > vh + 1
 
+    def _canvas_double(self, e):
+        if self._arrow_hit(e):
+            return self._press(e)
+        return self.fs(e)
+
     def _press(self, e):
+        if e.widget is self.cv:
+            direction = self._arrow_hit(e)
+            if direction:
+                self.step(direction)
+                return 'break'
+            self._hide_arrows()
         if e.widget is self.cv and self._can_pan() and not self._edge(e):
             self._pending_move = None
             self._rz = None
@@ -993,10 +1157,106 @@ class Viewer:
         self._pan = None
         self._pending_move = None
 
+    # Draw translucent controls directly on the canvas, above the displayed photo.
+    # Only the small button sprites are cached. The photo itself is never modified.
+    _ARROW_RADIUS = 18
+    _ARROW_INSET = 32
+    _FADE_STEPS = 9
+
+    def _arrow_icon(self, direction, hot):
+        from PIL import Image, ImageDraw, ImageTk
+        key = (direction, hot, self._arrow_level)
+        if key in self._arrow_cache:
+            return self._arrow_cache[key]
+        dim = 2 * (self._ARROW_RADIUS + 2)
+        scale = 4
+        icon = Image.new("RGBA", (dim * scale, dim * scale))
+        draw = ImageDraw.Draw(icon)
+        alpha = self._arrow_level / self._FADE_STEPS
+        opacity = lambda n: round(n * alpha)
+        center = dim * scale // 2
+        r = self._ARROW_RADIUS * scale
+        draw.ellipse((center-r, center-r, center+r, center+r),
+                     fill=(32, 36, 45, opacity(156 if hot else 94)),
+                     outline=(255, 255, 255, opacity(160 if hot else 82)), width=scale)
+        points = [(center + x * direction, center + y)
+                  for x, y in ((-10, -24), (14, 0), (-10, 24))]
+        ink = (255, 255, 255, opacity(255 if hot else 225))
+        draw.line(points, fill=ink, width=7, joint="curve")
+        for x, y in points:
+            draw.ellipse((x-3,y-3,x+3,y+3), fill=ink)
+        result = ImageTk.PhotoImage(icon.resize((dim,dim), Image.LANCZOS), master=self.cv)
+        self._arrow_cache[key] = result
+        return result
+
+    def _arrow_centers(self):
+        w, h = self.cv.winfo_width(), self.cv.winfo_height()
+        if len(self.files) < 2 or w < 4*self._ARROW_INSET or h < 2*self._ARROW_INSET:
+            return ()
+        return ((-1, self._ARROW_INSET, h//2), (1, w-self._ARROW_INSET, h//2))
+
+    def _arrow_hit(self, e):
+        if self._arrow_level and self._arrow_target:
+            for direction, x, y in self._arrow_centers():
+                if (e.x-x)**2 + (e.y-y)**2 <= self._ARROW_RADIUS**2:
+                    return direction
+        return 0
+
+    def _paint_arrows(self):
+        self.cv.delete("page_arrow")
+        if self._arrow_level:
+            for direction, x, y in self._arrow_centers():
+                icon = self._arrow_icon(direction, direction == self._arrow_hot)
+                self.cv.create_image(x, y, image=icon, tags=("page_arrow",))
+
+    def _fade_arrows(self, target):
+        if self._arrow_timer is not None:
+            self.root.after_cancel(self._arrow_timer)
+            self._arrow_timer = None
+        if not target:
+            self._arrow_hot = 0
+        self._arrow_target = target
+        if self._fade_timer is None and self._arrow_level != target:
+            self._fade_step()
+
+    def _fade_step(self):
+        self._fade_timer = None
+        if self._arrow_level == self._arrow_target:
+            return
+        self._arrow_level += 1 if self._arrow_level < self._arrow_target else -1
+        self._paint_arrows()
+        if self._arrow_level != self._arrow_target:
+            self._fade_timer = self.root.after(16, self._fade_step)
+
+    def _show_arrows(self, e):
+        if not self._arrow_centers():
+            return False
+        self._fade_arrows(self._FADE_STEPS)
+        hot = self._arrow_hit(e)
+        if hot != self._arrow_hot:
+            self._arrow_hot = hot
+            self._paint_arrows()
+        if not hot:
+            self._arrow_timer = self.root.after(1300, self._fade_arrows, 0)
+        return bool(hot)
+
+    def _hide_arrows(self):
+        for timer in (self._arrow_timer, self._fade_timer):
+            if timer is not None:
+                self.root.after_cancel(timer)
+        self._arrow_timer = self._fade_timer = None
+        self._arrow_level = self._arrow_target = self._arrow_hot = 0
+        self.cv.delete("page_arrow")
+        if self.cv.cget("cursor") == "hand2":
+            self.cv.configure(cursor="")
+
     def _hover(self, e):
         if self._rz:
             return
         edge = self._edge(e)
+        if not edge and e.widget is self.cv and not self._pan and self._show_arrows(e):
+            self.cv.configure(cursor="hand2")
+            return
         if not edge and e.widget is self.cv and self._can_pan():
             try:
                 e.widget.configure(cursor='fleur')
@@ -1057,6 +1317,7 @@ class Viewer:
                 self.show()
                 self._set_status('删除失败')
                 return 'break'
+            self._hide_arrows()
             del self.files[self.idx]
             self.tkimg = None
             self._img_id = None
@@ -1083,7 +1344,7 @@ class Viewer:
         return 'break'
 
     def reveal_current(self, e=None):
-        """回车：新开资源管理器窗口，并选中当前图片。"""
+        """F3：新开资源管理器窗口，并选中当前图片。"""
         if not self.files or self.idx < 0 or self.idx >= len(self.files):
             self._set_status('没有图片')
             return 'break'
@@ -1116,6 +1377,7 @@ class Viewer:
         if not path: return
         self._refresh_cfg()
         path = os.path.abspath(path); folder = os.path.dirname(path)
+        self._hide_arrows()
         self.files = self._list_images(folder) or [path]
         self.idx = next((i for i, f in enumerate(self.files) if os.path.normcase(f) == os.path.normcase(path)), 0)
         self.cache.clear(); self._alpha.clear(); self.scale_mode, self.zoom = self._page_view(); self._present(); self.root.after(50, self.preload)
@@ -1147,6 +1409,7 @@ class Viewer:
     def _enter_folder(self, folder, last):
         files = self._list_images(folder)
         if not files: return False
+        self._hide_arrows()
         self.files = files
         self.idx = len(files) - 1 if last else 0
         self.cache.clear(); self._alpha.clear(); self.scale_mode, self.zoom = self._page_view(); self._present(); self.root.after(50, self.preload)
@@ -1184,6 +1447,7 @@ class Viewer:
         self.bar_fit.config(text='  适应' if fit else '')
 
     def _on_canvas_configure(self, e=None):
+        self._hide_arrows()
         if self._suppress_show:
             return
         self.show()
@@ -1208,13 +1472,22 @@ class Viewer:
             self._img_id = None
             self._disp_w = self._disp_h = 0
             self.cv.create_text(w//2, h//2, text='无法打开: ' + os.path.basename(p), fill='#cc6666', font=('Microsoft YaHei UI', 12))
+            self._paint_arrows()
             self._set_status(f'{self.idx+1}/{len(self.files)}')
             return
         from PIL import Image, ImageTk
         work_x, work_y, work_w, work_h = self._work_area()
         s = display_scale(im.width, im.height, w, h, self.scale_mode, self.zoom, work_w, max(1, work_h - self._chrome_h()))
+        if self.scale_mode == 'fit':
+            # 工作区决定目标窗口大小，实际画布决定最终绘制上限。
+            # 窗口最大化、手动拉小或首次布局时，二者可能不同。
+            s = min(s, w / im.width, h / im.height)
+            self._pan = None
+            self._ox = self._oy = 0.0
+            if self.cv.cget('cursor') == 'fleur':
+                self.cv.configure(cursor='')
         self._shown_scale = s
-        nw, nh = max(1, int(im.width * s)), max(1, int(im.height * s))
+        nw, nh = _drawn_size(im.width, im.height, s)
         if p != self._pan_for:
             self._ox = self._oy = 0.0
             self._pan_for = p
@@ -1231,6 +1504,7 @@ class Viewer:
         self.tkimg = ImageTk.PhotoImage(disp)
         self.cv.delete('all')
         self._img_id = self.cv.create_image(w / 2 + self._ox, h / 2 + self._oy, image=self.tkimg)
+        self._paint_arrows()
         # 按实际模式显示：滚轮手动缩放后不再标「适应」。
         parts = [
             f'{self.idx+1}/{len(self.files)}',
@@ -1458,8 +1732,8 @@ class Viewer:
             if not self._fullscreen and self.bar.winfo_ismapped():
                 dh += max(0, self.bar.winfo_reqheight() - self.bar.winfo_height())
             if (dw or dh) and abs(dw) <= 120 and abs(dh) <= 120:
-                new_w = max(1, new_w + dw)
-                new_h = max(1, new_h + dh)
+                new_w = min(work_w, max(1, new_w + dw))
+                new_h = min(work_h, max(1, new_h + dh))
                 x = min(max(int(x), int(work_x)), int(work_x + work_w - new_w))
                 y = min(max(y, int(work_y)), int(work_y + work_h - new_h))
                 self._normal = (x, y, new_w, new_h)
@@ -1473,22 +1747,58 @@ class Viewer:
         self._save_normal()
 
     def fs(self, e=None):
-        self._fullscreen = not self._fullscreen
         if self._fullscreen:
-            self._save_normal()
-            if self._max or self.root.state() == 'zoomed':
-                self.root.state('normal')
-                self._max = False
-            self.root.attributes('-fullscreen', True)
-            self.title_bar.pack_forget()
-            self.bar.pack_forget()
+            self._leave_fullscreen()
         else:
+            self._enter_fullscreen()
+        return 'break'
+
+    def _enter_fullscreen(self):
+        self._fullscreen = True
+        self._save_normal()
+        if self._max or self.root.state() == 'zoomed':
+            self.root.state('normal')
+            self._max = False
+        self.root.attributes('-fullscreen', True)
+        self.title_bar.pack_forget()
+        self.bar.pack_forget()
+        # 全屏会换成新的顶层窗口，处理不跟过去的话，退出时系统边框会加回来。
+        self._attach_snap_proc()
+
+    def _leave_fullscreen(self):
+        saved = tuple(self._normal) if getattr(self, '_normal', None) else None
+        self._restore_geom = saved
+        try:
             self.root.attributes('-fullscreen', False)
+            hwnd = self._attach_snap_proc()
+            self._tk_width_extra = _tk_width_extra(hwnd) if hwnd else 0
+            if hwnd:
+                self._extend_frame(hwnd)
+            if saved and hwnd:
+                x, y, w, h = saved
+                self._normal = (x, y, w, h)
+                # 按退出前的外框摆回去。这时还不能让 Configure 把变高的尺寸记下来。
+                ctypes.windll.user32.SetWindowPos(
+                    hwnd, 0, int(x), int(y), int(w), int(h), 0x0034)
             self.title_bar.pack(side='top', fill='x', before=self.cv)
             self.bar.pack(fill='x', side='bottom', before=self.cv)
+            self._hook_snap_children()
             self._taskbar()
             self._apply_icon()
-        return 'break'
+            self._sync_max_glyph()
+        finally:
+            self._fullscreen = False
+        if saved:
+            self._normal = saved
+        self.root.after(50, self._finish_fs_restore)
+
+    def _finish_fs_restore(self):
+        saved = self._restore_geom
+        self._restore_geom = None
+        if not saved or self._fullscreen:
+            return
+        self._normal = saved
+
     def esc(self, e=None):
         if self._fullscreen: self.fs()
         else: self.close()

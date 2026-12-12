@@ -180,31 +180,31 @@ def message_box_critical(parent, title: str, text: str, **kwargs):
 # ── 深色（原 app.qss 色系）─────────────────────────────────────
 DARK = {
     # 底层
-    "bg":           "#0b1124",   # 窗口底
-    "panel":        "#141b33",   # 卡片/面板
-    "panel_2":      "#0e1530",   # 更深的次级面板（对话气泡、下拉）
-    "panel_3":      "#10162c",   # tab 栏
-    "panel_deep":   "#080f1c",   # 比 panel_2 更深一层（思考/来源气泡正文）
-    "topbar":       "#0f1430",
+    "bg":           "#202329",   # 窗口底
+    "panel":        "#30353e",   # 卡片/面板
+    "panel_2":      "#252a32",   # 更深的次级面板（对话气泡、下拉）
+    "panel_3":      "#282d35",   # tab 栏
+    "panel_deep":   "#181b20",   # 比 panel_2 更深一层（思考/来源气泡正文）
+    "topbar":       "#252933",
     "canvas":       "#111110",   # WebEngine / 画布纯黑底
 
     # 输入控件
-    "input_bg":     "#0d1b35",
-    "input_bg_ro":  "#0a1428",   # readOnly
-    "input_deep":   "#0a1220",   # SD/ComfyUI 的深输入框
+    "input_bg":     "#343a44",
+    "input_bg_ro":  "#303640",   # readOnly
+    "input_deep":   "#181b21",   # SD/ComfyUI 的深输入框
 
     # 描边
-    "border":       "#25345c",
-    "border_soft":  "#1e2a45",
-    "border_2":     "#2a3965",
-    "border_3":     "#2d4070",
+    "border":       "#494f58",
+    "border_soft":  "#393f49",
+    "border_2":     "#515761",
+    "border_3":     "#565d67",
 
     # 文字
-    "text":         "#d7def7",
-    "text_strong":  "#cfe0ff",
-    "text_mut":     "#9fb0d7",
-    "text_dim":     "#6f7fa8",
-    "text_faint":   "#5a6a8a",
+    "text":         "#f2f3f7",
+    "text_strong":  "#fafafd",
+    "text_mut":     "#c1c6d2",
+    "text_dim":     "#aab1be",
+    "text_faint":   "#969eae",
 
     # 交互
     "accent":       "#3a8ee0",
@@ -224,45 +224,45 @@ DARK = {
 
 }
 
-# ── 浅色（temp1.png 扁平平面：柔和灰蓝底 + 白卡片 + 淡紫强调）──
+# ── 浅色（temp1.png 扁平平面：纸色底 + 白卡片 + 灰绿强调）──
 LIGHT = {
-    "bg":           "#eef2f7",   # 窗外柔和底
+    "bg":           "#f6f6ef",   # 窗外柔和底
     "panel":        "#ffffff",   # 卡片 / 侧栏
-    "panel_2":      "#f8fafc",
-    "panel_3":      "#f1f5f9",
-    "panel_deep":   "#f1f5f9",
+    "panel_2":      "#f8faf4",
+    "panel_3":      "#eef1e8",
+    "panel_deep":   "#eef1e8",
     "topbar":       "#ffffff",
-    "canvas":       "#eef2f7",
+    "canvas":       "#f6f6ef",
 
-    "input_bg":     "#f8fafc",
-    "input_bg_ro":  "#f1f5f9",
-    "input_deep":   "#f8fafc",
+    "input_bg":     "#f8faf4",
+    "input_bg_ro":  "#eef1e8",
+    "input_deep":   "#f8faf4",
 
-    "border":       "#e2e8f0",
-    "border_soft":  "#eef2f7",
-    "border_2":     "#e2e8f0",
-    "border_3":     "#cbd5e1",
+    "border":       "#d4dcd4",
+    "border_soft":  "#f6f6ef",
+    "border_2":     "#d4dcd4",
+    "border_3":     "#bac7bc",
 
-    "text":         "#334155",
-    "text_strong":  "#0f172a",
-    "text_mut":     "#64748b",
-    "text_dim":     "#94a3b8",
-    "text_faint":   "#94a3b8",
+    "text":         "#192c2c",
+    "text_strong":  "#162723",
+    "text_mut":     "#526461",
+    "text_dim":     "#647469",
+    "text_faint":   "#647469",
 
-    "accent":       "#6366f1",   # 导航选中 / 强调（靛紫）
-    "accent_hover": "#4f46e5",
-    "accent_dis":   "#e2e8f0",
-    "hover_veil":   "rgba(99,102,241,0.06)",
-    "sel_bg":       "#eef2ff",
-    "sel_bg_hover": "#e0e7ff",
-    "sel_text":     "#4f46e5",
-    "row_bg":       "#f8fafc",
+    "accent":       "#42634d",   # 导航选中 / 强调（灰绿）
+    "accent_hover": "#34514b",
+    "accent_dis":   "#d4dcd4",
+    "hover_veil":   "rgba(66,99,77,0.06)",
+    "sel_bg":       "#e6f2d1",
+    "sel_bg_hover": "#dcebc9",
+    "sel_text":     "#34514b",
+    "row_bg":       "#f8faf4",
 
     # 对话气泡（用户浅蓝 / AI 浅绿）
-    "bubble_user_bg":     "#e0f2fe",
-    "bubble_user_border": "#93c5fd",
-    "bubble_ai_bg":       "#dcfce7",
-    "bubble_ai_border":   "#86efac",
+    "bubble_user_bg":     "#ebf2ed",
+    "bubble_user_border": "#a8c4b1",
+    "bubble_ai_bg":       "#e6f2d1",
+    "bubble_ai_border":   "#b2cb99",
 
 }
 
@@ -355,6 +355,24 @@ class _ThemeManager(QObject):
 theme = _ThemeManager()
 
 
+class ThemedTabPage(QWidget):
+    """Refresh expensive nested tab styles on demand, before the next paint."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._styled_dark = theme.is_dark
+        theme.changed.connect(self._sync_tab_theme)
+
+    def _sync_tab_theme(self, *_):
+        if self.isVisible() and self._styled_dark != theme.is_dark:
+            self._styled_dark = theme.is_dark
+            self.refresh_theme()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_tab_theme()
+
+
+
 def tk(key: str) -> str:
     """取单个色值：tk('panel') -> '#141b33'"""
     return theme.tokens[key]
@@ -368,7 +386,7 @@ def fmt(template: str) -> str:
 def sp(px) -> int:
     """设计像素 → int。
 
-    整站缩放改由启动时 QT_SCALE_FACTOR 完成（见 mainv920），此处固定按 1×
+    整站缩放改由启动时 QT_SCALE_FACTOR 完成（见 mainv921），此处固定按 1×
     返回，避免与全局缩放叠乘。保留 sp() 仅为兼容旧调用。
     """
     try:
@@ -1276,20 +1294,20 @@ LINEEDIT_STYLE = ""
 # 配色（亮/暗）；标题色用于 install_card_title
 _CARD_THEME = {
     "dark": dict(
-        bg="#0f1430", border="#25345c",
-        title="#6087BE", primary="#AFC6FF", secondary="#6087BE",
+        bg="rgba(255,255,255,0.055)", border="rgba(255,255,255,0.13)",
+        title="#f7f8fb", primary="#eff1f6", secondary="#bcc3d0",
     ),
     "light": dict(
-        bg="#ffffff", border="#e2e8f0",
-        title="#64748b", primary="#334155", secondary="#64748b",
+        bg=LIGHT["panel"], border=LIGHT["border"],
+        title=LIGHT["text_mut"], primary=LIGHT["text"], secondary=LIGHT["text_mut"],
     ),
 }
 
-CARD_RADIUS = 10             # 功能区标准圆角（px）
+CARD_RADIUS = 13             # 功能区标准圆角（px）
 CARD_BORDER_PX = 1           # 描边宽度
 CARD_ACTIVE_BG_TINT = 0.40   # 激活态背景向 sel_bg 提亮比例（暗色主题）
 CARD_ACTIVE_BG_TINT_LIGHT = 0.55  # 激活态背景向 sel_bg 提亮比例（亮色主题）
-CARD_TITLE_FONT_SIZE = 12    # 标题字号（px）
+CARD_TITLE_FONT_SIZE = 14    # 标题字号（px）
 CARD_TITLE_FONT_WEIGHT = 600 # 标题字重
 
 # 内边距几何（与总览卡一致）
@@ -1389,9 +1407,9 @@ def restyle_card_frame(frame: QFrame) -> None:
     if not frame.objectName():
         frame.setObjectName(name)
     if _is_borderless_card(frame):
-        frame.setStyleSheet(
-            _CARD_FRAME_BORDERLESS_QSS_TEMPLATE.format(name=name)
-        )
+        css = _CARD_FRAME_BORDERLESS_QSS_TEMPLATE.format(name=name)
+        if frame.styleSheet() != css:
+            frame.setStyleSheet(css)
         return
     c = _card_colors()
     is_dark = theme.is_dark
@@ -1399,23 +1417,21 @@ def restyle_card_frame(frame: QFrame) -> None:
     if is_active:
         sel_bg = (DARK if is_dark else LIGHT)["sel_bg"]
         frac = CARD_ACTIVE_BG_TINT_LIGHT if not is_dark else CARD_ACTIVE_BG_TINT
-        bg = _blend_hex(c["bg"], sel_bg, frac)
+        bg = _blend_hex("#343942" if is_dark else c["bg"], sel_bg, frac)
     else:
         bg = c["bg"]
-    frame.setStyleSheet(
-        _CARD_FRAME_QSS_TEMPLATE.format(
-            name=name,
-            bg=bg,
-            border=c["border"],
-            bw=sp(CARD_BORDER_PX),
-            radius=sp(CARD_RADIUS),
-        )
+    css = _CARD_FRAME_QSS_TEMPLATE.format(
+        name=name, bg=bg, border=c["border"], bw=sp(CARD_BORDER_PX), radius=sp(CARD_RADIUS)
     )
+    if frame.styleSheet() != css:
+        frame.setStyleSheet(css)
 
 
 def apply_func_card(widget) -> None:
     """把任意 QGroupBox / QFrame 标记为功能区标准卡（供 QSS 统一命中）。"""
     try:
+        if widget.property("funcCard") == "1":
+            return
         widget.setProperty("funcCard", "1")
         widget.setAttribute(Qt.WA_StyledBackground, True)
         # 触发 property 选择器重新匹配
