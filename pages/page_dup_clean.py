@@ -17,9 +17,10 @@ from PyQt5.QtGui import QPainter, QColor, QPen, QPixmap, QFont
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFileDialog, QDialog, QScrollArea, QFrame, QSizePolicy, QMessageBox,
-    QLayout, QLineEdit, QProgressBar, QStyle,
+    QLayout, QLineEdit, QProgressBar,
 )
 
+from styles.file_drop import FileDropPlaceholder, file_drop_style
 from styles.style_all import (
     theme, tk, make_card, install_card_title, restyle_card_title, restyle_card_frame,
     apply_transparent_surface, apply_btn_download, apply_medium_button,
@@ -2624,11 +2625,8 @@ class MultiDirDrop(QFrame):
         lay.setContentsMargins(6, 6, 6, 6)
         lay.setSpacing(0)
 
-        self.empty = QLabel()
-        self.empty.setPixmap(self.style().standardIcon(QStyle.SP_DirIcon).pixmap(32, 32))
-        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty = FileDropPlaceholder("text_edit", "拖入文件夹", detail="也可点击选择目录", framed=False)
         self.empty.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.empty.setStyleSheet("background:transparent;")
         lay.addWidget(self.empty, 1)
 
         self.scroll = QScrollArea()
@@ -2837,11 +2835,9 @@ class MultiDirDrop(QFrame):
         self._apply_frame()
 
     def _apply_frame(self):
-        bd = "#facc15" if self._hover else "#c59800"
-        self.setStyleSheet(
-            f"#DupMultiDrop{{background:{tk('input_bg')};"
-            f"border:1px dashed {bd};border-radius:8px;}}"
-        )
+        self.empty.set_active(self._hover)
+        style = file_drop_style("text_edit", active=self._hover)
+        self.setStyleSheet(f"#DupMultiDrop{{{style}}}")
         self.scroll.setStyleSheet(
             "#DupMultiDropScroll{background:transparent;border:none;}"
             "#DupMultiDropHost{background:transparent;}"

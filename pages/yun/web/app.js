@@ -1,5 +1,31 @@
 'use strict';
 const by = id => document.getElementById(id);
+const panes = document.querySelectorAll('nav [data-pane]');
+for (const tab of panes) {
+  tab.onclick = () => {
+    if (!by(tab.dataset.pane).hidden) return;
+    for (const other of panes) {
+      other.setAttribute('aria-pressed', String(other === tab));
+      by(other.dataset.pane).hidden = other !== tab;
+    }
+    if (tab.dataset.pane === 'notesPage' && !notePaged) {
+      by('noteRows').scrollTop = by('noteRows').scrollHeight;
+    }
+  };
+}
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const use = document.createElementNS(ns, 'use');
+  svg.setAttribute('aria-hidden', 'true');
+  use.setAttribute('href', '#' + name);
+  svg.append(use);
+  return svg;
+}
+function connection(label, online=false) {
+  by('connection').textContent = label;
+  by('connection').classList.toggle('online', online);
+}
 let admin = false, active = false, uploading = false, stopping = false;
 let inviteUrl = '', expires = 0, fileSearchTimer, noteSearchTimer;
 let fileCursor = 0, noteCursor = 0, fileVersion = 0, noteVersion = 0;
@@ -30,7 +56,7 @@ function gate(message) {
   if (by('viewer').open) by('close').click();
   by('home').hidden = true;
   by('gate').hidden = false;
-  by('connection').textContent = '等待连接';
+  connection('等待连接');
   by('gateInfo').textContent = message;
   by('joinForm').hidden = !joinTicket;
   const ua = navigator.userAgent;
@@ -225,9 +251,12 @@ function fileCard(item) {
   download.title = '下载 ' + title.slice(0,100);
   remove.setAttribute('aria-label', '删除 ' + title.slice(0,100));
   remove.title = '删除 ' + title.slice(0,100);
-  open.textContent = item.category === 'image' ? '👁︎' : (openText === '播放' ? '▶' : '↗');
-  const content = el('div', 'file-content', '');
-  content.append(head);
+  download.replaceChildren(icon('download'));
+  remove.replaceChildren(icon('bin'));
+  const badge = el('span', 'badge', '');
+  badge.append(icon(Object.prototype.hasOwnProperty.call(categoryNames,item.category) ? item.category : 'data'));
+  const content = el('span', 'file-content', '');
+  content.append(name, head);
   if (item.category === 'image') {
     const thumb = document.createElement('img');
     thumb.className = 'file-thumb';
@@ -236,11 +265,11 @@ function fileCard(item) {
     thumb.decoding = 'async';
     thumb.onerror = () => thumb.remove();
     thumb.src = '/api/thumbnail/' + item.id;
-    content.append(thumb);
+    badge.append(thumb);
   }
-  content.append(name);
-  actions.append(remove, open, download);
-  card.append(content, actions);
+  open.replaceChildren(badge, content);
+  actions.append(download, remove);
+  card.append(open, actions);
   return card;
 }
 function legacyCopy(text) {
@@ -300,6 +329,7 @@ function noteRow(item) {
     }
   });
   remove.className = 'note-delete';
+  remove.replaceChildren(icon('bin'));
   remove.title = '删除这条信息';
   remove.setAttribute('aria-label','删除来自' + item.sender + '的信息');
   row.append(button, remove);
@@ -337,7 +367,12 @@ async function listKind(kind, append=false, pollOnly=false) {
   const hasRow = !!(notes ? rows.querySelector('.note-row') : rows.querySelector('.file-card'));
   if (!hasRow && !rows.querySelector('.empty')) {
     const empty = notes ? '还没有信息。' : '还没有文件。';
-    rows.append(el('p','empty', search || (!notes && selectedCategory !== 'all') ? '没有匹配的记录。' : empty));
+    const filtered = search || (!notes && selectedCategory !== 'all');
+    const placeholder = el('div','empty','');
+    placeholder.append(icon(filtered ? 'find' : notes ? 'chat' : 'folderIcon'),
+      el('strong','',filtered ? '没有匹配的记录' : empty.slice(0,-1)),
+      el('small','',filtered ? '试试其他关键词或分类' : notes ? '在下方添加信息，与电脑共享' : '上传文件后，可在已连接的设备上查看'));
+    rows.append(placeholder);
   }
   const last = data.items.length ? data.items[data.items.length - 1].id : 0;
   if (notes) noteCursor = last; else fileCursor = last;
@@ -420,7 +455,7 @@ async function sendFiles(files) {
       catch(err){failed.push(files[i].name+'：'+err.message);}
       if(!active) break;
     }
-    msg('已保存 '+done+' / '+files.length+' 个文件。'+(failed.length?'\n'+failed.join('\n'):''));
+    msg(failed.length ? '已上传 '+done+' / '+files.length+' 个文件。\n'+failed.join('\n') : '上传完成，共 '+done+' 个文件');
     if(active) await listKind('file');
   } finally {uploading=false; by('pick').disabled=false; by('bar').hidden=true; by('picker').value='';}
 }
@@ -478,7 +513,7 @@ async function devices() {
   for(const dev of data) {
     const line=el('div','device','');
     line.title = dev.host ? '本机 · ' + dev.label : dev.label;
-    line.append(pixelAvatar(dev.avatar));
+    line.append(pixelAvatar(dev.avatar),el('span','device-name',dev.label + (dev.host ? ' · 本机' : '')));
     if (!dev.host) {
       const revoke = control('×', async()=>{if(confirm('解除与“'+dev.label+'”的配对？')){await api('admin/revoke',{id:dev.id,avatar:dev.avatar});await devices();}});
       revoke.title = '解除配对';
@@ -497,9 +532,12 @@ by('stop').onclick=run(async()=>{
 });
 async function start(){
   let me;
-  try {me=await api('me');} catch(err){gate(err.message);return;}
+  try {me=await api('me');} catch(err){
+    gate(joinTicket && err.message.includes('扫描') ? '确认设备名称，连接后即可与电脑共享文件和信息。' : err.message);
+    return;
+  }
   active=true; admin=me.admin; by('gate').hidden=true; by('home').hidden=false;
-  by('connection').textContent='● 已连接';
+  connection('已连接', true);
   by('who').replaceChildren(pixelAvatar(me.avatar), el('span','device-name',me.name+' · 文件保存在 Windows 电脑'));
   by('folder').hidden=by('manage').hidden=by('pairCard').hidden=!admin;
   if(admin) {
@@ -538,9 +576,11 @@ async function pushDoc() {
   const box = by('meetDoc');
   const text = box.value;
   docSending = text;
+  by('docState').textContent = '同步中…';
   let data;
   try { data = await api('doc', {text}); }
   catch (err) {
+    by('docState').textContent = '同步失败，正在重试';
     if (!docWarned && String(err.message || '').indexOf('找不到') >= 0) {
       docWarned = true;
       msg('写字板要等中转站重新打开才会生效。');
@@ -554,9 +594,13 @@ async function pushDoc() {
     docDirty = true;
     clearTimeout(docTimer);
     docTimer = setTimeout(pushDoc, 500);
-  } else docDirty = false;
+  } else {
+    docDirty = false;
+    by('docState').textContent = '已同步';
+  }
 }
 by('meetDoc').addEventListener('input', () => {
+  by('docState').textContent = '等待同步';
   docDirty = true;
   clearTimeout(docTimer);
   docTimer = setTimeout(pushDoc, 500);
@@ -575,8 +619,8 @@ async function poll(){
       await pullDoc();
     } else await api('me');
     if(admin) await Promise.all([invitation(),devices()]);
-    by('connection').textContent='● 已连接';
-  } catch {if(active) by('connection').textContent='连接中断 · 正在重试';}
+    if (active) connection('已连接', true);
+  } catch {if(active) connection('正在重连');}
   finally{polling=false;}
 }
 setInterval(poll,4500); setInterval(()=>{if(admin&&active) countdown();},1000);

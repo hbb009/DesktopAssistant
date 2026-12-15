@@ -63,7 +63,6 @@ class _ToolDesign(QObject):
         self.key = key
         self.titles = []
         self.actions = []
-        self.bars = []
         titles = _HEADINGS[key]
         for label in page.findChildren(QLabel):
             if label.window() is not page.window() or label.isHidden():
@@ -80,8 +79,6 @@ class _ToolDesign(QObject):
             for button in page.findChildren(QPushButton):
                 if button.window() is page.window() and button.text() in _ACTIONS[key]:
                     self.actions.append(button)
-        if key == "text_edit":
-            self.bars.append(page.tool_tabs.tabBar())
         if key == "media":
             page.setIconSize(QSize(20, 20))
             for i, icon in enumerate(("video_proc","auk","voice")[:page.count()]):
@@ -108,15 +105,6 @@ class _ToolDesign(QObject):
                 QPushButton:hover {{background:#0a84ff;}}
                 QPushButton:pressed {{background:#0063c4;}}
                 QPushButton:disabled {{background:{fill};border-color:{line};color:{muted};}}
-            """)
-        for bar in self.bars:
-            bar.setStyleSheet(f"""
-                QTabBar {{background:transparent; border:none;}}
-                QTabBar::tab {{background:{fill};color:{muted};border:1px solid transparent;
-                    border-radius:8px; margin:1px 3px 3px 0;padding:5px 12px;}}
-                QTabBar::tab:hover {{background:{line};color:{fg};}}
-                QTabBar::tab:selected {{background:#0879e7;color:white;border-color:#0a84ff;}}
-                QTabBar::tab:disabled {{background:transparent;color:{muted};}}
             """)
         if self.key == "marks":
             page.ed_search.setStyleSheet(f"""

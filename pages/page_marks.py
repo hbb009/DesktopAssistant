@@ -5,7 +5,7 @@ import os
 
 from PyQt5.QtCore import Qt, QEvent, QSize, QUrl, QTimer, QRect, QMimeData, QAbstractListModel, QModelIndex, pyqtSignal
 from PyQt5.QtGui import (
-    QDesktopServices, QFont, QFontMetrics, QColor, QPen, QBrush, QDrag, QPixmap, QPainter,
+    QIcon, QDesktopServices, QFont, QFontMetrics, QColor, QPen, QBrush, QDrag, QPixmap, QPainter,
     QTextOption,
 )
 from PyQt5.QtWidgets import (
@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (
     QLayout, QAbstractScrollArea, QStyle, QRubberBand,
 )
 
+from styles.tool_widgets import tool_icon
 from styles.style_all import (
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     apply_transparent_surface, apply_medium_button, make_card, make_glyph_icon,
@@ -38,7 +39,7 @@ _MONOGRAM = (
     "#3B82F6", "#8B5CF6", "#EC4899", "#F97316",
     "#14B8A6", "#22C55E", "#EAB308", "#6366F1",
 )
-_HINT = "双击文件夹进入，双击网址打开。拖到文件夹上可以放进去。"
+_HINT = "双击打开，拖入文件夹归类"
 _FOLDER_COLOR = "#B45309"
 _ROLE_ID = Qt.UserRole
 _ROLE_SUB = Qt.UserRole + 1
@@ -998,29 +999,38 @@ class PageMarks(QWidget):
         self.lbl_status = _ElideLabel(_HINT)
         self.ed_search = QLineEdit()
         self.ed_search.setPlaceholderText("搜索名称、网址或备注")
+        self.ed_search.setClearButtonEnabled(True)
+        self.ed_search.setAccessibleName("搜索网站")
+        self.ed_search.setFixedHeight(32)
+        self.search_icon = self.ed_search.addAction(QIcon(), QLineEdit.LeadingPosition)
+        self.search_icon.triggered.connect(lambda: self.ed_search.setFocus())
+        self.btn_folder.setIcon(QIcon(tool_icon("folder", 16)))
+        self.btn_folder.setIconSize(QSize(16, 16))
+        self.btn_add.setAccessibleName("添加网站")
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(50)
         self._search_timer.timeout.connect(self._apply_search)
         self.ed_search.textChanged.connect(self._arm_search)
-        groups = QHBoxLayout()
-        groups.setSpacing(16)
-        organize, self.lbl_organize = self._labeled_group("整理", (
-            self.btn_add, self.btn_folder, self.btn_rename,
-            self.btn_delete, self.btn_open,
-        ))
-        incoming, self.lbl_import = self._labeled_group("导入", (
-            self.btn_chrome, self.btn_import, self.btn_export,
-        ))
-        groups.addWidget(organize)
-        groups.addStretch(1)
-        groups.addWidget(incoming)
-        find = QHBoxLayout()
-        find.setSpacing(8)
-        find.addWidget(self.ed_search, 1)
-        find.addWidget(self.lbl_status, 1)
-        root.addLayout(groups)
-        root.addLayout(find)
+        self.toolbar = make_card("MarksToolbar")
+        top = QVBoxLayout(self.toolbar)
+        top.setContentsMargins(12, 10, 12, 10)
+        top.setSpacing(9)
+        search_row = QHBoxLayout()
+        search_row.setSpacing(6)
+        search_row.addWidget(self.ed_search, 1)
+        search_row.addSpacing(6)
+        for action in (self.btn_chrome, self.btn_import, self.btn_export):
+            search_row.addWidget(action)
+        top.addLayout(search_row)
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        for action in (self.btn_add, self.btn_folder, self.btn_open, self.btn_rename, self.btn_delete):
+            actions.addWidget(action)
+        self.lbl_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        actions.addWidget(self.lbl_status, 1)
+        top.addLayout(actions)
+        root.addWidget(self.toolbar)
 
         card = make_card("MarksList")
         card_layout = QVBoxLayout(card)
@@ -1087,22 +1097,25 @@ class PageMarks(QWidget):
         button.clicked.connect(slot)
         return button
 
-    def _labeled_group(self, title, buttons):
-        wrap = QWidget()
-        wrap.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        layout = QHBoxLayout(wrap)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        label = QLabel(title)
-        layout.addWidget(label)
-        for button in buttons:
-            layout.addWidget(button)
-        return wrap, label
-
     def _style_group_labels(self):
-        style = "color:%s;background:transparent;font-weight:700;" % tk("text_mut")
-        self.lbl_organize.setStyleSheet(style)
-        self.lbl_import.setStyleSheet(style)
+        from styles.style_all import restyle_card_frame
+        restyle_card_frame(self.toolbar)
+        pix = QPixmap(36, 36)
+        pix.fill(Qt.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(tk("text_mut")), 3, Qt.SolidLine, Qt.RoundCap))
+        painter.drawEllipse(5, 5, 19, 19)
+        painter.drawLine(22, 22, 31, 31)
+        painter.end()
+        pix.setDevicePixelRatio(2)
+        self.search_icon.setIcon(QIcon(pix))
+        self.btn_add.setIcon(make_glyph_icon("+", 16, "#ffffff"))
+        self.btn_add.setIconSize(QSize(16, 16))
+        self.btn_delete.setStyleSheet(
+            "QPushButton{padding:0 8px;border-radius:7px;}"
+            "QPushButton:enabled:hover{background:rgba(239,68,68,36);color:#f87171;}"
+        )
         field = "color:%s;background:transparent;" % tk("text")
         for label in (self.detail.lbl_name, self.detail.lbl_url, self.detail.lbl_note):
             label.setStyleSheet(field)
@@ -1124,7 +1137,7 @@ class PageMarks(QWidget):
             # 给两组标题图标留出空间，窄窗口下仍保留每侧 10px 的文字边距。
             if not button.styleSheet():
                 button.setStyleSheet("QPushButton { padding: 0 8px; border-radius: 7px; }")
-            button.setMinimumWidth(advance + 20)
+            button.setMinimumWidth(advance + 20 + (20 if not button.icon().isNull() else 0))
 
     def _mark(self):
         if callable(self._dirty_cb):
@@ -1148,7 +1161,7 @@ class PageMarks(QWidget):
             color = tk("err")
         self.lbl_status.set_full(text)
         self.lbl_status.setToolTip(tip or text)
-        self.lbl_status.setStyleSheet("color:%s;" % color)
+        self.lbl_status.setStyleSheet("background:transparent;border:none;font-size:12px;color:%s;" % (tk("text_mut") if text == _HINT else color))
 
     def _on_theme(self):
         self._style_group_labels()

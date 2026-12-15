@@ -61,7 +61,7 @@ from styles.style_all import (
     LIVE_BUTTON_H,
     sp,
 )
-from styles.file_drop import file_drop_pixmap, file_drop_style
+from styles.file_drop import paint_drop_hint, file_drop_style
 from utils.flow_layout import FlowLayout
 from utils.logger import get_logger
 from utils.file_utils import ensure_dir
@@ -1195,14 +1195,7 @@ class _ImagePreview(QLabel):
         super().paintEvent(event)
         if self._src is not None:
             return
-        icon = file_drop_pixmap(self, 32)
-        line_height = self.fontMetrics().height()
-        top = (self.height() - icon.height() - 8 - line_height) // 2
-        painter = QPainter(self)
-        painter.drawPixmap((self.width() - icon.width()) // 2, top, icon)
-        painter.setPen(QColor(tk("text_mut")))
-        painter.drawText(0, top + icon.height() + 8, self.width(), line_height,
-                         Qt.AlignCenter, "拖入图片，或点击选择")
+        paint_drop_hint(self, "松开即可打开" if self._drop_hover else "拖入图片，或点击选择", "也可按 Ctrl+V 粘贴图片", active=self._drop_hover)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
@@ -2195,6 +2188,7 @@ class PageImageProc(QWidget):
         root.setSpacing(0)
 
         left = self._build_left()
+        self._preview_column = left.layout()
         right = self._build_right()
         top = _RatioRow(_LAYOUT_LEFT_FRAC, PAGE_COLUMN_GAP)
         top.setObjectName("ImgProcTop")
@@ -2232,6 +2226,10 @@ class PageImageProc(QWidget):
         self._notify_prefs()
 
     # ── 布局：左 ────────────────────────────────────────────
+    def attach_color_picker(self, card):
+        self._preview_column.addWidget(card)
+        card.show()
+
     def _build_left(self) -> QWidget:
         wrap = QWidget()
         wrap.setObjectName("ImgProcLeft")

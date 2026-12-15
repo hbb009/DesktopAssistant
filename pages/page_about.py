@@ -221,6 +221,13 @@ class _WhitelistFlowHost(QWidget):
         return self.sizeHint()
 
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            # sizeHint 依赖实际宽度，折行变化后让父布局重新测量。
+            self.updateGeometry()
+
+
 class _WhitelistRow(QFrame):
     """单个来源白名单：矩形外框；标题+刷新；域名胶囊。可点击选中。"""
 
@@ -323,16 +330,11 @@ class _WhitelistRow(QFrame):
         return bool(self._selected)
 
     def _apply_frame_style(self):
-        try:
-            border = tk("accent") if self._selected else tk("border")
-        except Exception:
-            border = "#3b82f6" if self._selected else "#25345c"
-        bg = "rgba(59,130,246,0.10)" if self._selected else "transparent"
-        # 选中/未选中同为 2px 边框，避免切换时布局抖动
-        w = 2
+        bg = "rgba(45,141,255,52)" if self._selected else "transparent"
+        hover = "rgba(45,141,255,65)" if self._selected else "rgba(135,150,175,30)"
         self.setStyleSheet(
-            f"QFrame#WhitelistCatFrame{{"
-            f"background:{bg};border:{w}px solid {border};border-radius:8px;}}"
+            f"QFrame#WhitelistCatFrame{{background:{bg};border:none;border-radius:8px;}}"
+            f"QFrame#WhitelistCatFrame:hover{{background:{hover};}}"
             f"QFrame#WhitelistCatFrame QLabel{{background:transparent;}}"
             f"QFrame#WhitelistCatFrame QWidget#AboutWhitelistChips{{"
             f"background:transparent;border:none;}}"
@@ -2049,7 +2051,7 @@ class PageAbout(QWidget):
         box.addLayout(title_row)
 
         tip = QLabel(
-            "先点选分类，再添加域名或路径（如 music.douyin.com/qishui）。复制含 https 链接时入队预下载（不立刻下）。空名单=该来源不入队。"
+            "选中分类后添加域名或路径。复制匹配的 HTTPS 链接会加入预下载队列，留空则跳过该分类。"
         )
         tip.setWordWrap(True)
         self.lbl_auto_dl_tip = tip
@@ -2057,9 +2059,9 @@ class PageAbout(QWidget):
         self._wl_tip_warn = False
         box.addWidget(tip)
 
-        # 单列：视频段 → 图集段；分类矩形框，无分隔线
+        # 通过底色区分选中分类。
         col = QVBoxLayout()
-        col.setSpacing(8)
+        col.setSpacing(3)
         col.setAlignment(Qt.AlignTop)
 
         self.lbl_wl_sec_video = None  # 分段标题已去掉

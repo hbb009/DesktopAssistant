@@ -23,8 +23,7 @@ from PyQt5.QtWidgets import (
 )
 
 from pages.shared_log_panel import SharedLogPanel
-from styles.file_drop import file_drop_style
-from styles.side_nav_icons import paint_side_nav_icon
+from styles.file_drop import file_drop_style, paint_drop_hint
 from styles.style_all import (
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme,
@@ -414,8 +413,6 @@ class _AudioDropButton(QPushButton):
         hint = "拖入一个音频文件，或点击选择"
         self.setAccessibleName(hint)
         self.setToolTip(hint)
-        self.setIcon(paint_side_nav_icon("voice", 32))
-        self.setIconSize(QSize(32, 32))
         self.setAcceptDrops(True)
         self.setMinimumHeight(76)
         self.setCursor(Qt.PointingHandCursor)
@@ -429,6 +426,10 @@ class _AudioDropButton(QPushButton):
             f"QPushButton{{{normal}padding:0;}}"
             f"QPushButton:hover,QPushButton:focus{{{active}padding:0;}}"
         )
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        paint_drop_hint(self, "松开即可导入" if self._highlight else "拖入音频，或点击选择" if self.isEnabled() else "处理中", active=self._highlight)
 
     @staticmethod
     def _path(event):

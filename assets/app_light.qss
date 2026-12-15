@@ -941,7 +941,7 @@ QFrame[funcCard="1"] QPushButton[kind="mini"] {
   background: #f8faf4;
   border: 1px solid #647469;
   color: #192c2c;
-  padding: 0 8px;
+  padding: -1px 8px 1px 8px;
   min-height: 22px;
   max-height: 22px;
   min-width: 26px;
@@ -1064,7 +1064,7 @@ QPushButton[kind="primary"] {
   background: #3a8ee0;
   border: 1px solid #2f7cc8;
   color: #ffffff;
-  padding: 0 8px;
+  padding: -1px 8px 1px 8px;
   /* 高度/字号对齐 kind=mini（「打开文件夹」），两者同在共享播放行里并排 */
   min-height: 22px;
   max-height: 22px;
@@ -1123,7 +1123,7 @@ QFrame[funcCard="1"] QPushButton[kind="live"] {
   background: #e6f2d1;
   border: 1px solid #a5b4fc;
   color: #3730a3;
-  padding: 0 12px;
+  padding: -1px 12px 1px 12px;
   min-height: 26px;
   max-height: 26px;
   min-width: 72px;
@@ -1484,7 +1484,6 @@ QLabel#RecordHeaderCell { color: #4b5563; font-size: 12px; font-weight: 600; }
 QLabel#RecordSectionHeaderCell { color: #4b5563; font-size: 13px; font-weight: 700; }
 QFrame#RecordDivider { color: #e5e7eb; background: #e5e7eb; max-height: 1px; }
 
-QPushButton#StepperBtn { font-size: 10px; padding: 0px; min-width: 44px; }
 QLabel#SecsDisplay { border: none; background: transparent; font-weight: 600; }
 QLabel#SecsDisplay:disabled { color: rgba(128,128,128,0.55); border: none; }
 QPushButton#CalcRunBtn { font-size: 13px; font-weight: 600; padding: 0 12px; min-width: 90px; }

@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
     QAbstractItemView, QAbstractScrollArea,
 )
 
+from styles.file_drop import FileDropPlaceholder
 from styles.style_all import (
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme, tk, make_card, restyle_card_title, restyle_card_frame,
@@ -138,26 +139,6 @@ class _QuietLabel(QLabel):
             shown = self.fontMetrics().elidedText(self._full, self._elide, width - 2)
         if shown != self.text():
             QLabel.setText(self, shown)
-
-
-class _DropHint(QLabel):
-    """拖放区只按实际宽度折行，不用整段文字的宽度提示。"""
-
-    def __init__(self, text, parent=None):
-        super().__init__(text, parent)
-        self.setWordWrap(True)
-        self.setAlignment(Qt.AlignCenter)
-        self.setMinimumSize(0, 48)
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-
-    def hasHeightForWidth(self):
-        return False
-
-    def sizeHint(self):
-        return QSize(0, 48)
-
-    def minimumSizeHint(self):
-        return QSize(0, 48)
 
 
 class _HalfHost(QWidget):
@@ -333,8 +314,7 @@ class PageVideoProc(QWidget):
         self.lbl_status.setObjectName("StatusLbl")
         cl.addWidget(self.lbl_status)
 
-        self.drop_zone = _DropHint("把视频拖到这里\n音频存到公共保存的「其它视频」")
-        self.drop_zone.setObjectName("VideoDropZone")
+        self.drop_zone = FileDropPlaceholder("video_proc", "拖入视频或文件夹", detail="音频保存到「其它视频」")
         cl.addWidget(self.drop_zone, 1)
 
         self.lbl_deps = _QuietLabel("")
@@ -525,7 +505,6 @@ class PageVideoProc(QWidget):
             restyle_card_title(title)
         for card in self._func_cards:
             restyle_card_frame(card)
-        self._paint_drop()
         self._paint_status(self._worker is not None)
         self.lbl_deps.setStyleSheet(f"color:{tk('err')}; font-size:12px;")
         self.lbl_empty.setStyleSheet(f"color:{tk('text_mut')}; font-size:12px;")
@@ -539,13 +518,6 @@ class PageVideoProc(QWidget):
         panel = getattr(self, "dir_link", None)
         if panel is not None:
             panel.refresh_theme()
-
-    def _paint_drop(self):
-        self.drop_zone.setStyleSheet(
-            "QLabel#VideoDropZone{"
-            f"color:{tk('text_mut')}; border:1px dashed {tk('border')}; border-radius:8px;"
-            "background:transparent; padding:16px; font-size:13px;}"
-        )
 
     def _paint_status(self, busy: bool):
         color = tk("accent") if busy else tk("text_mut")
@@ -619,6 +591,8 @@ class PageVideoProc(QWidget):
 
     def eventFilter(self, obj, event):
         et = event.type()
+        if et in (QEvent.DragLeave, QEvent.Drop):
+            self.drop_zone.set_active(False)
         if et not in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
             return super().eventFilter(obj, event)
         mime = event.mimeData() if hasattr(event, "mimeData") else None
@@ -630,6 +604,7 @@ class PageVideoProc(QWidget):
             if paths:
                 self._enqueue(paths)
             return True
+        self.drop_zone.set_active(True)
         event.acceptProposedAction()
         return True
 

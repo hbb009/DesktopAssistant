@@ -23,7 +23,7 @@ import re
 from PyQt5.QtCore import QObject, pyqtSignal, Qt, QRect
 from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor, QFont
 from PyQt5.QtWidgets import (
-    QTabBar, QStyle, QStyleOptionTab,
+    QTabBar, QStyle, QStyleOptionTab, QStyleOptionButton,
     QLabel, QGroupBox, QFrame, QBoxLayout, QWidget, QHBoxLayout, QVBoxLayout,
     QSizePolicy, QLineEdit, QPushButton, QScrollArea, QComboBox,
 )
@@ -1760,8 +1760,47 @@ DIVIDER_QSS = "QFrame{{background:{border_3}; max-height:1px; min-height:1px;}}"
 #
 # 【模板语法】字面花括号必须写成 {{ }}，否则 str.format 会报错。
 
+def centered_baseline(metrics, rect, text):
+    """按可见字形对齐中心，避免字体上下留白不对称。"""
+    ink = metrics.tightBoundingRect(text)
+    return rect.y() + (rect.height() - ink.height()) // 2 - ink.top()
+
+
+def _paint_segment(painter, rect, text, icon, size, color, gap=8):
+    painter.save()
+    painter.setClipRect(rect, Qt.IntersectClip)
+    painter.setPen(QColor(color))
+    fm = painter.fontMetrics()
+    span = 0 if icon.isNull() else size.width() + gap
+    x = rect.x() + (rect.width() - fm.horizontalAdvance(text) - span) // 2
+    if span:
+        y = rect.y() + (rect.height() - size.height()) // 2
+        icon.paint(painter, QRect(x, y, size.width(), size.height()), Qt.AlignCenter)
+    painter.drawText(x + span, centered_baseline(fm, rect, text), text)
+    painter.restore()
+
+
+class SegmentButton(QPushButton):
+    """分段按钮由 Qt 绘制各状态背景，文字与图标始终共用同一组坐标。"""
+    def paintEvent(self, event):
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.CE_PushButtonBevel, opt, painter, self)
+        if self.isCheckable():
+            color = tk("text_strong" if self.isChecked() or self.underMouse() else "text_mut")
+        else:
+            color = opt.palette.buttonText().color()
+        _paint_segment(painter, self.rect(), opt.text, opt.icon, opt.iconSize, color,
+                       gap=8 if self.isCheckable() else 4)
+        painter.end()
+
+
 class CenteredTabBar(QTabBar):
-    """分段导航。图标和字形共用按钮中心，避免系统样式对图标的上移。"""
+    """分段导航。切换时仅更新颜色，图标与字形共用按钮中心。"""
+    selected_color = None
+    selected_token = "text_strong"
+
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -1772,27 +1811,10 @@ class CenteredTabBar(QTabBar):
             option = QStyleOptionTab()
             self.initStyleOption(option, index)
             self.style().drawControl(QStyle.CE_TabBarTabShape, option, painter, self)
-            painter.save()
-            painter.setClipRect(rect)
-            selected = index == self.currentIndex()
-            font = self.font()
-            if selected:
-                font.setWeight(QFont.DemiBold)
-            painter.setFont(font)
-            painter.setPen(QColor(tk("text_strong" if selected else "text_mut")))
-            text = self.tabText(index)
-            fm = painter.fontMetrics()
-            ink = fm.tightBoundingRect(text)
-            icon = self.tabIcon(index)
-            size = self.iconSize()
-            span = 0 if icon.isNull() else size.width() + 8
-            x = rect.x() + (rect.width() - fm.horizontalAdvance(text) - span) // 2
-            if span:
-                y = rect.y() + (rect.height() - size.height()) // 2
-                icon.paint(painter, QRect(x, y, size.width(), size.height()), Qt.AlignCenter)
-            baseline = rect.y() + (rect.height() - ink.height()) // 2 - ink.top()
-            painter.drawText(x + span, baseline, text)
-            painter.restore()
+            active = index == self.currentIndex()
+            color = (self.selected_color or tk(self.selected_token)) if active else tk("text_mut")
+            _paint_segment(painter, rect, self.tabText(index), self.tabIcon(index),
+                           self.iconSize(), color)
         painter.end()
 
 
@@ -1819,13 +1841,13 @@ def button_tab_qss() -> str:
     }}
     QTabWidget#VideoTabWidget > QTabBar::tab {{
         background:transparent; color:{tk('text_mut')}; border:none;
-        border-radius:15px; margin:2px; padding:5px 18px; min-width:44px;
+        border-radius:15px; margin:2px; padding:5px 18px; min-width:44px; font-weight:500;
     }}
     QTabWidget#VideoTabWidget > QTabBar::tab:hover:!selected {{
         background:rgba(151,163,184,70); color:{tk('text')};
     }}
     QTabWidget#VideoTabWidget > QTabBar::tab:selected {{
-        background:rgba(151,163,184,95); color:{tk('text_strong')}; font-weight:600;
+        background:rgba(151,163,184,95); color:{tk('text_strong')};
     }}
     """
 

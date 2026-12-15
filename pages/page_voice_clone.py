@@ -55,7 +55,7 @@ from utils.cosyvoice_clone import (
     prepare_reference_audio,
     work_dir,
 )
-from styles.file_drop import file_drop_pixmap, file_drop_style
+from styles.file_drop import FileDropPlaceholder, file_drop_style
 from utils.flow_layout import FlowLayout
 from utils.logger import get_logger
 
@@ -888,11 +888,8 @@ class _VoiceBoard(QFrame):
         lay.setContentsMargins(6, 6, 6, 6)
         lay.setSpacing(0)
 
-        self.empty = QLabel()
-        self.empty.setObjectName("VoiceCloneBoardEmpty")
-        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty = FileDropPlaceholder("auk", "拖入参考音频", framed=False)
         self.empty.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.empty.setPixmap(file_drop_pixmap(self.empty))
         lay.addWidget(self.empty, 1)
 
         self.host = _FlowHost()
@@ -1010,10 +1007,10 @@ class _VoiceBoard(QFrame):
         self.fit_host()
 
     def refresh_theme(self, *_):
+        self.empty.set_active(self._hover)
         style = file_drop_style("auk", active=self._hover)
         self.setStyleSheet(
             f"QFrame#VoiceCloneBoard{{{style}}}"
-            "QLabel#VoiceCloneBoardEmpty{background:transparent;border:none;}"
         )
 
     def _set_drop_hover(self, on: bool):

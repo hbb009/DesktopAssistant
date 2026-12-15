@@ -1,5 +1,5 @@
 # pages/page_ratio_calc.py
-# 比例计算（实用工具 · 子页）：无内层套框，分区用「空隙 + 实线 + 空隙」分隔
+# 比例计算：五张独立功能卡，共用页面滚动区。
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
@@ -9,7 +9,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, QTimer, QSize, QEvent
 from PyQt5.QtGui import QFont
 from styles.style_all import (
-    PAGE_COLUMN_GAP, PAGE_ROW_GAP, add_page_divider,
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     install_card_title,
     restyle_card_title,
     make_card,
@@ -18,37 +18,11 @@ from styles.style_all import (
     theme,
     tk,
 )
-from utils.flow_layout import FlowLayout
 import ast
 import math
 
-# 分隔线粗细（px）
-_SEP_PX = 1
-
 # 键盘按下后按键高亮的时长（ms）。轻点靠这个自动熄灭；按住不放由 KeyRelease 提前熄
 _PAD_FLASH_MS = 150
-
-
-def _make_h_sep() -> QFrame:
-    """横向实线分隔：主题色由 PageRatioCalc._restyle_seps 统一刷。"""
-    f = QFrame()
-    f.setObjectName("RatioHSep")
-    f.setFrameShape(QFrame.NoFrame)
-    f.setFixedHeight(_SEP_PX)
-    f.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-    f.setAttribute(Qt.WA_StyledBackground, True)
-    return f
-
-
-def _make_v_sep() -> QFrame:
-    """纵向实线分隔：夹在左右列之间。"""
-    f = QFrame()
-    f.setObjectName("RatioVSep")
-    f.setFrameShape(QFrame.NoFrame)
-    f.setFixedWidth(_SEP_PX)
-    f.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-    f.setAttribute(Qt.WA_StyledBackground, True)
-    return f
 
 
 class PageRatioCalc(QWidget):
@@ -82,12 +56,8 @@ class PageRatioCalc(QWidget):
 
         # 分区标题（install_card_title 内联色，主题切换需 restyle）
         self._theme_titles = []
-        # 横/竖实线分隔（主题切换重刷颜色）
-        self._h_seps = []
-        self._v_seps = []
-
         # 外层滚动区，内容较多时可垂直滚动；横向滚动条强制关闭——
-        # 窗口变窄时靠内部各处的 FlowLayout 自动换行，不允许左右拖动。
+        # 两列中的按钮按可用宽度等分。
         scroll = QScrollArea(self)
         scroll.setObjectName("RatioScroll")
         scroll.setWidgetResizable(True)
@@ -107,11 +77,7 @@ class PageRatioCalc(QWidget):
             pass
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self._page_card = make_card("CardRatioPage")
-        outer.addWidget(self._page_card)
-        body = QVBoxLayout(self._page_card)
-        body.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, 4, CARD_BOTTOM_GAP)
-        body.addWidget(scroll)
+        outer.addWidget(scroll)
 
         container = QWidget()
         container.setObjectName("RatioScrollHost")
@@ -121,28 +87,25 @@ class PageRatioCalc(QWidget):
         )
         scroll.setWidget(container)
 
-        # 顶层：左（比例 + 金额 + 汉字）· 竖线 · 右（简易计算）
         root = QHBoxLayout(container)
-        # 在滚动条与计算器之间保留空隙。
-        root.setContentsMargins(0, 0, CARD_RIGHT_GAP - 4, 0)
-        root.setSpacing(0)  # 列间「空隙+竖线+空隙」显式控制
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(PAGE_COLUMN_GAP)
         root.setAlignment(Qt.AlignTop)
 
         # ═══════════════ 左列 ═══════════════
         left = QVBoxLayout()
         left.setAlignment(Qt.AlignTop)
-        left.setSpacing(0)  # 分区间距由「空隙+实线+空隙」显式控制
+        left.setSpacing(PAGE_ROW_GAP)
         root.addLayout(left, 2)
 
         # 内部状态文案（用于各操作提示，如"计算完成"/"已复制"），不再显示绿灯+文字条
         self.status = QLabel("🟢 就绪")
         _typo(self.status, "body")
 
-        # ── 比例换算（3–5 字 · 无外框） ──────────────────
-        sec_ratio = make_card("CardRatioCalc", borderless=True)
+        # ── 比例换算 ──────────────────
+        sec_ratio = make_card("CardRatioCalc")
         ratio_box = QVBoxLayout(sec_ratio)
-        # 底边距归零：预设数值到分隔线的空隙只由下面 left.addSpacing 控制
-        ratio_box.setContentsMargins(0, 0, 0, 0)
+        ratio_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         ratio_box.setSpacing(CARD_TITLE_BODY_GAP)
         self._theme_titles.append(install_card_title(sec_ratio, ratio_box, "比例换算"))
         left.addWidget(sec_ratio)
@@ -203,7 +166,6 @@ class PageRatioCalc(QWidget):
                               self._apply_ratio(a, bb, label, c))
             self._chip_group.addButton(b); chips_row.addWidget(b)
 
-        ratio_box.addSpacing(8)
 
         # 输入区：左 A/B + 交换｜右 C/D + 复制
         inputs_row = QHBoxLayout()
@@ -256,7 +218,6 @@ class PageRatioCalc(QWidget):
         inputs_row.addLayout(cd_fields)
 
         # 常用分辨率 → 写入当前选中的 C 或 D
-        ratio_box.addSpacing(8)
         self._tip_res = QLabel()
         _typo(self._tip_res, "caption")
         self._tip_res.setWordWrap(True)
@@ -264,7 +225,10 @@ class PageRatioCalc(QWidget):
         self._res_tip_warn = False
         self._refresh_res_tip()
         ratio_box.addWidget(self._tip_res)
-        res_row = FlowLayout(h_spacing=8, v_spacing=8)
+        res_row = QGridLayout()
+        res_row.setSpacing(5)
+        for col in range(8):
+            res_row.setColumnStretch(col, 1)
         ratio_box.addLayout(res_row)
         res_vals = (
             512, 640, 768, 832, 896, 1024, 1152, 1280,
@@ -272,7 +236,7 @@ class PageRatioCalc(QWidget):
             2304, 2560, 2880, 3072, 3200, 3456, 3584,
             3840, 4096,
         )
-        for v in res_vals:
+        for i, v in enumerate(res_vals):
             b = QPushButton(str(v))
             b.setObjectName("RatioResChip")
             b.setProperty("role", "nav")
@@ -282,23 +246,21 @@ class PageRatioCalc(QWidget):
             b.setStyleSheet(
                 "QPushButton#RatioResChip {"
                 "  font-size: 13px; font-weight:400;"
-                "  padding: 5px 6px;"
-                "  min-height: 0px;"
+                "  padding: 0 2px;"
+                "  min-height: 26px;"
                 "}"
             )
             b.style().unpolish(b); b.style().polish(b)
             b.clicked.connect(lambda _=False, n=v: self._apply_res_value(n))
-            res_row.addWidget(b)
+            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            b.setFixedHeight(28)
+            res_row.addWidget(b, i // 8, i % 8)
         self._style_cd_target()
 
-        h1 = _make_h_sep()
-        self._h_seps.append(h1)
-        add_page_divider(left, h1, PAGE_ROW_GAP)
-
         # ── 金额大写 ──────────────────────────────────────
-        sec_case = make_card("CardRatioCase", borderless=True)
+        sec_case = make_card("CardRatioCase")
         case_box = QVBoxLayout(sec_case)
-        case_box.setContentsMargins(0, 0, 0, CARD_BOTTOM_GAP)
+        case_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         case_box.setSpacing(CARD_TITLE_BODY_GAP)
         self._theme_titles.append(install_card_title(sec_case, case_box, "金额大写"))
         left.addWidget(sec_case)
@@ -331,23 +293,21 @@ class PageRatioCalc(QWidget):
         row_out.addWidget(lbl_big); row_out.addWidget(self.amount_output); row_out.addWidget(btn_copy_amt)
         case_box.addLayout(row_out)
 
-        # 空隙 + 实线 + 空隙
-        h2 = _make_h_sep()
-        self._h_seps.append(h2)
-        add_page_divider(left, h2, PAGE_ROW_GAP)
-
         # ── 汉字速查 ──────────────────────────────────────
-        sec_chars = make_card("CardRatioChars", borderless=True)
+        sec_chars = make_card("CardRatioChars")
         chars_box = QVBoxLayout(sec_chars)
-        chars_box.setContentsMargins(0, 0, 0, CARD_BOTTOM_GAP)
+        chars_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         chars_box.setSpacing(CARD_TITLE_BODY_GAP)
         self._theme_titles.append(install_card_title(sec_chars, chars_box, "汉字速查"))
         left.addWidget(sec_chars)
 
         hint = QLabel("点击单字即可复制到剪贴板"); _typo(hint, "muted")
-        chars_box.addWidget(hint)
+        feedback = QHBoxLayout()
+        feedback.addWidget(hint)
+        feedback.addStretch()
+        chars_box.addLayout(feedback)
 
-        # 一字流排：不在「玖」后强制换行，窗口变窄时由 FlowLayout 自然折行
+        # 第一行数字，第二行单位与符号。
         CHARS = [
             "零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖",
             "拾", "佰", "仟", "万", "亿", "元", "角", "分", "整", "负",
@@ -355,45 +315,37 @@ class PageRatioCalc(QWidget):
         self._char_status = QLabel("")
         _typo(self._char_status, "muted")
 
-        chars_flow = FlowLayout(h_spacing=6, v_spacing=6)
-        chars_box.addLayout(chars_flow)
-        for ch in CHARS:
+        feedback.addWidget(self._char_status)
+        chars_grid = QGridLayout()
+        chars_grid.setSpacing(5)
+        chars_box.addLayout(chars_grid)
+        for i, ch in enumerate(CHARS):
             btn = QPushButton(ch)
-            btn.setFixedSize(49, 45)
+            btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            btn.setFixedHeight(36)
+            btn.setStyleSheet("QPushButton#CharChip {padding:0;min-width:0;}")
             btn.setObjectName("CharChip")
             _cf = btn.font(); _cf.setPixelSize(17); _cf.setBold(False); btn.setFont(_cf)
             btn.clicked.connect(lambda _, c=ch: self._copy_char(c))
-            chars_flow.addWidget(btn)
-        chars_box.addWidget(self._char_status)
+            chars_grid.addWidget(btn, i // 10, i % 10)
 
         left.addStretch(1)
 
-        # 列间：空隙 + 竖线 + 空隙
-        v_mid = _make_v_sep()
-        self._v_seps.append(v_mid)
-        add_page_divider(root, v_mid, PAGE_COLUMN_GAP)
-
         # ═══════════════ 右列 ═══════════════
         right = QVBoxLayout()
-        right.setSpacing(0)
+        right.setSpacing(PAGE_ROW_GAP)
         right.setAlignment(Qt.AlignTop)
         root.addLayout(right, 1)
 
         # ── 计算器（对齐 Windows 计算器 · 标准模式） ──────────
-        # 顶对齐：右列 setAlignment(AlignTop)，本区排在最上，往下依次是分隔线 + 公式计算
-        sec_pad = make_card("CardRatioCalcPad", borderless=True)
+        sec_pad = make_card("CardRatioCalcPad")
         right.addWidget(sec_pad)
         self._build_calc_pad(sec_pad)
 
-        # 空隙 + 实线 + 空隙（计算器 → 分隔线 = 10px）
-        h3 = _make_h_sep()
-        self._h_seps.append(h3)
-        add_page_divider(right, h3, PAGE_ROW_GAP)
-
         # ── 公式计算 ──────────────────────────────────────
-        sec_calc = make_card("CardRatioSimple", borderless=True)
+        sec_calc = make_card("CardRatioSimple")
         calc_box = QVBoxLayout(sec_calc)
-        calc_box.setContentsMargins(0, 0, 0, CARD_BOTTOM_GAP)
+        calc_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         calc_box.setSpacing(CARD_TITLE_BODY_GAP)
         self._theme_titles.append(install_card_title(sec_calc, calc_box, "公式计算"))
         right.addWidget(sec_calc)
@@ -422,35 +374,16 @@ class PageRatioCalc(QWidget):
 
         right.addStretch(1)
 
-        # 首刷分隔线色 + 计算器外观 + 订阅主题
-        self._restyle_seps()
+        self._cards = (sec_ratio, sec_case, sec_chars, sec_pad, sec_calc)
         self._style_cd_target()
         self._style_calc_pad()
         theme.changed.connect(self._apply_theme)
 
-    def _restyle_seps(self):
-        """横/竖分隔线：1px 实线、随主题 border 色。"""
-        color = tk("border")
-        h_qss = (
-            "QFrame#RatioHSep{"
-            f"background:{color};border:none;"
-            f"max-height:{_SEP_PX}px;min-height:{_SEP_PX}px;}}"
-        )
-        v_qss = (
-            "QFrame#RatioVSep{"
-            f"background:{color};border:none;"
-            f"max-width:{_SEP_PX}px;min-width:{_SEP_PX}px;}}"
-        )
-        for f in self._h_seps:
-            f.setStyleSheet(h_qss)
-        for f in self._v_seps:
-            f.setStyleSheet(v_qss)
-
     def _apply_theme(self, *_args):
-        restyle_card_frame(self._page_card)
+        for card in self._cards:
+            restyle_card_frame(card)
         for lbl in self._theme_titles:
             restyle_card_title(lbl)
-        self._restyle_seps()
         self._style_cd_target()
         self._style_calc_pad()
 
@@ -496,7 +429,7 @@ class PageRatioCalc(QWidget):
 
     def _build_calc_pad(self, sec: QFrame):
         pad_box = QVBoxLayout(sec)
-        pad_box.setContentsMargins(0, 0, 0, CARD_BOTTOM_GAP)
+        pad_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         pad_box.setSpacing(CARD_TITLE_BODY_GAP)
         self._theme_titles.append(install_card_title(sec, pad_box, "计算器"))
 

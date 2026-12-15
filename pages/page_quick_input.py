@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 
+from styles.file_drop import file_drop_style
 from styles.style_all import tk, theme
 from styles.glass_window import DragBar, TitleStrip, _apply_backdrop
 from PyQt5.QtGui import QColor, QPainter, QPen
@@ -229,7 +230,7 @@ class WordListDrop(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(2)
-        self.hint = QLabel("拖入 txt，或点击选择\n每行一个词。自定编码写成「词 编码」")
+        self.hint = QLabel("拖入 TXT 词表，或点击选择\n每行一个词。自定编码写成「词 编码」")
         self.hint.setAlignment(Qt.AlignCenter)
         self.hint.setWordWrap(True)
         self.hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -315,6 +316,7 @@ class WordListDrop(QFrame):
         return local_file_paths(event.mimeData())
 
     def _set_dropping(self, active):
+        self.hint.setText("松开以导入词表" if active else "拖入 TXT 词表，或点击选择\n每行一个词。自定编码写成「词 编码」")
         self.setProperty("dropping", "true" if active else "false")
         self.style().unpolish(self)
         self.style().polish(self)
@@ -376,21 +378,32 @@ class _SoftKeyboard(QWidget):
             for i, ch in enumerate(chars):
                 self.keys[ch] = add(row, start + i*4, 4, ch.upper(),
                                     lambda _, c=ch: self._type(c))
-        add(0, 52, 8, "Back ⌫", lambda: self._send(Qt.Key_Backspace, ""), "退格")
-        add(1, 0, 6, "Tab", lambda: self._send(Qt.Key_Tab, "\t"), "切换符号全半角")
+        back = add(0, 52, 8, "Back ⌫", lambda: self._send(Qt.Key_Backspace, ""), "退格")
+        tab = add(1, 0, 6, "Tab", lambda: self._send(Qt.Key_Tab, "\t"), "切换符号全半角")
         self.enter = add(1, 54, 6, "Enter", lambda: self._send(Qt.Key_Return, "\n"), "回车")
         modifier(2, 0, 7, "Caps", "caps", "英文大小写锁定")
         modifier(3, 0, 9, "Shift ⇧", "shift", "下一键输入上档符号或大写字母")
         self.right = add(3, 49, 11, "Shift ⇧", page.temp_english.toggle, "右 Shift · 临时英文", True)
         page.temp_english.toggled.connect(self.right.setChecked)
         modifier(4, 0, 5, "Ctrl", "ctrl_l")
-        add(4, 5, 5, "⊞", page.add_word_dialog, "词库")
+        win = add(4, 5, 5, "⊞", page.add_word_dialog, "词库")
         modifier(4, 10, 5, "Alt", "alt_l")
-        add(4, 15, 25, "空格", lambda: self._send(Qt.Key_Space, " "))
+        space = add(4, 15, 25, "空格", lambda: self._send(Qt.Key_Space, " "))
         modifier(4, 40, 5, "Alt", "alt_r")
         page.roots = add(4, 45, 5, "Fn", page.show_roots, "显示或隐藏字根", True)
-        add(4, 50, 5, "☰", lambda: self._send(Qt.Key_Escape, ""), "取消当前拼写")
+        menu = add(4, 50, 5, "☰", lambda: self._send(Qt.Key_Escape, ""), "取消当前拼写")
         modifier(4, 55, 5, "Ctrl", "ctrl_r")
+        self._buttons = {ord(c.upper()): btn for c, btn in self.keys.items()}
+        self._buttons.update({ord(symbol): self.keys[c] for c, symbol in self.shifted.items()})
+        self._buttons.update({
+            Qt.Key_Backspace: back, Qt.Key_Tab: tab, Qt.Key_Backtab: tab,
+            Qt.Key_Return: self.enter, Qt.Key_Enter: self.enter, Qt.Key_Space: space,
+            Qt.Key_CapsLock: self.mods["caps"], Qt.Key_Meta: win,
+            Qt.Key_Super_L: win, Qt.Key_Super_R: win, Qt.Key_Menu: menu, Qt.Key_Escape: menu,
+            Qt.Key_AltGr: self.mods["alt_r"],
+        })
+        self._held = {}
+        self._flashes = {}
         page.keys = {c: key for c, key in self.keys.items() if c.isalpha()}
         page.symbol_keys = {c: key for c, key in self.keys.items() if c in punctuation}
         page.temp_english.toggled.connect(self._labels)
@@ -412,8 +425,54 @@ class _SoftKeyboard(QWidget):
         # 回车跨两行，左下角让出反斜杠键。
         self.enter.setMask(QRegion(self.enter.rect()) - QRegion(0, 32, x(55)-x(54), 36))
 
+    def _physical_button(self, event):
+        key = event.key()
+        if key == Qt.Key_Shift:
+            return self.right if _right_shift(event) else self.mods["shift"]
+        if key in (Qt.Key_Control, Qt.Key_Alt):
+            right = event.nativeVirtualKey() in (0xA3, 0xA5) or event.nativeScanCode() & 0x100
+            name = "ctrl" if key == Qt.Key_Control else "alt"
+            return self.mods[name + ("_r" if right else "_l")]
+        return self._buttons.get(key)
+
+    def _release_if_idle(self, btn):
+        if btn not in self._held.values() and not self._flashes[btn].isActive():
+            btn.setDown(False)
+
+    def reflect_key(self, event):
+        if event.isAutoRepeat():
+            return
+        btn = self._physical_button(event)
+        # 同一物理键松开时，Shift 状态或输出字符可能已经改变。
+        token = event.nativeScanCode() or btn
+        if event.type() == QEvent.KeyPress:
+            if btn is None:
+                return
+            self._held[token] = btn
+            btn.setDown(True)
+            # 短按也能看到反馈，长按则等松开后再复原。
+            if btn not in self._flashes:
+                timer = self._flashes[btn] = QTimer(self)
+                timer.setSingleShot(True)
+                timer.timeout.connect(lambda: self._release_if_idle(btn))
+            self._flashes[btn].start(90)
+        else:
+            btn = self._held.pop(token, None)
+            if btn is None:
+                return
+            self._release_if_idle(btn)
+        if btn in (self.mods["shift"], self.right):
+            self._labels()
+
+    def clear_feedback(self):
+        self._held.clear()
+        for btn, timer in self._flashes.items():
+            timer.stop()
+            btn.setDown(False)
+
     def _labels(self, *_):
-        shifted = self.mods["shift"].isChecked()
+        shifted = (self.mods["shift"].isChecked() or self.mods["shift"] in self._held.values()
+                   or self.right in self._held.values())
         for ch, key in self.keys.items():
             if ch.isalpha():
                 continue
@@ -963,8 +1022,8 @@ class PageQuickInput(QWidget):
             QPushButton[primary="true"]:enabled {{background:#1675e7;color:white;}}
             QPushButton[primary="true"]:hover {{background:#318afa;}}
             QPushButton:pressed {{background:#155bbe;}}
-            QFrame#WordListDrop {{background:{field_bg};border:1px dashed #669be8;border-radius:10px;}}
-            QFrame#WordListDrop[dropping="true"] {{background:rgba(60,135,255,45);border:1px solid #5095ff;}}
+            QFrame#WordListDrop {{{file_drop_style("quick_input")}}}
+            QFrame#WordListDrop[dropping="true"] {{{file_drop_style("quick_input", active=True)}}}
         """)
         add_box, edit_box = QGroupBox("加新词"), QGroupBox("修改词条")
         file_box = QGroupBox("从文件加词")
@@ -1177,7 +1236,9 @@ class PageQuickInput(QWidget):
 
     def soft_key(self, key, char, modifiers=Qt.NoModifier):
         self.editor.setFocus()
-        QApplication.sendEvent(self.editor, QKeyEvent(QEvent.KeyPress, key, modifiers, char))
+        event = QKeyEvent(QEvent.KeyPress, key, modifiers, char)
+        event.from_soft_keyboard = True
+        QApplication.sendEvent(self.editor, event)
 
     def show_roots(self, enabled):
         roots = dict(zip("qwertyuiopasdfghjklzxcvbnm",
@@ -1200,6 +1261,13 @@ class PageQuickInput(QWidget):
                 self.previous_offsets.clear()
                 self.render()
             return False
+        if watched is self.editor and hasattr(self, "keyboard"):
+            if event.type() in (QEvent.FocusOut, QEvent.Hide):
+                self.keyboard.clear_feedback()
+            elif event.type() == QEvent.FocusIn:
+                self.keyboard._labels()
+            elif event.type() in (QEvent.KeyPress, QEvent.KeyRelease) and not getattr(event, "from_soft_keyboard", False):
+                self.keyboard.reflect_key(event)
         if watched is self.editor and event.type() in (QEvent.FocusIn, QEvent.KeyPress):
             self.leave_external()
         if watched is self.editor and event.type() == QEvent.FocusOut and not self.external_target:
@@ -1271,10 +1339,6 @@ class PageQuickInput(QWidget):
             return True
         if char and char.isascii() and char.isalpha():
             self.input_activity()
-            key_button = self.keys.get(char.lower())
-            if key_button:
-                key_button.setDown(True)
-                QTimer.singleShot(100, lambda: key_button.setDown(False))
             self.refresh(self.code + char.lower())
             return True
         if key == Qt.Key_Space and self.code:

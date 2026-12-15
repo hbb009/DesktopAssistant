@@ -3,7 +3,7 @@ from PyQt5.QtCore import Qt, QAbstractTableModel, QSignalBlocker
 from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
-    QTabBar, QTableView, QHeaderView, QAbstractItemView, QSizePolicy,
+    QTableView, QHeaderView, QAbstractItemView, QSizePolicy,
     QMessageBox,
 )
 from pages.failed_downloads import FailedDownloads
@@ -11,7 +11,7 @@ from pages.pre_download_panel import (
     SECTION_KEYS, _SECTION_KEYS, _SECTION_LABELS, _OTHER_PLATFORMS,
     _section_lines, write_section_card, open_pre_process_file_dialog,
 )
-from styles.style_all import theme, tk, message_box_warn
+from styles.style_all import CenteredTabBar, theme, tk, message_box_warn
 
 
 class QueueRows(QAbstractTableModel):
@@ -179,7 +179,7 @@ class DownloadHome(QWidget):
             button.clicked.connect(slot)
             line.addWidget(button)
         box.addLayout(line)
-        self.tabs = QTabBar()
+        self.tabs = CenteredTabBar()
         self.tabs.setObjectName("QueueTabs")
         self.tabs.setExpanding(False)
         self.tabs.setUsesScrollButtons(True)
@@ -382,6 +382,7 @@ class DownloadHome(QWidget):
         panel, edge, blue, record, fill = (
             ("#292c32", "#3c414b", "#a9c8ff", "#30394b", "#38455c") if dark else
             ("#ffffff", "#dce1eb", "#245db4", "#eef4ff", "#deebff"))
+        self.tabs.selected_color = blue
         self.setStyleSheet(f"""
             QFrame#HomeQueue, QFrame#HomeSwitches, QWidget#Failures, QFrame#HomeRecords {{
                 background:{panel}; border:1px solid {edge};border-radius:13px;
@@ -404,10 +405,10 @@ class DownloadHome(QWidget):
             QFrame#HomeQueue QPushButton#ExportCard {{color:{blue};background:{fill};}}
             QFrame#HomeQueue QPushButton:hover {{border-color:{blue};}}
             QFrame#HomeQueue QPushButton:disabled {{color:{tk('text_mut')};background:transparent;}}
-            QTabBar#QueueTabs {{background:transparent;border-bottom:1px solid {edge};}}
+            QTabBar#QueueTabs {{font-size:13px;font-weight:600;background:transparent;border-bottom:1px solid {edge};}}
             QTabBar#QueueTabs::tab {{background:transparent;color:{tk('text_mut')};
-                border:none;border-bottom:2px solid transparent;padding:7px 9px;margin-right:6px;font-size:13px;}}
-            QTabBar#QueueTabs::tab:selected {{border-bottom-color:{blue};color:{blue};font-weight:600;}}
+                border:none;border-bottom:2px solid transparent;padding:7px 9px;margin-right:6px;font-size:13px;font-weight:600;}}
+            QTabBar#QueueTabs::tab:selected {{border-bottom-color:{blue};color:{blue};}}
             QTabBar#QueueTabs::tab:hover {{color:{blue};}}
             QTableView#QueueList {{background:transparent;border:none;font-size:13px;padding:0;}}
             QTableView#QueueList::item {{padding:0 4px;border-bottom:1px solid rgba(145,158,178,32);}}

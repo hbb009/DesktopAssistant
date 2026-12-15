@@ -1509,6 +1509,9 @@ class PageBoot(QWidget):
         if etype == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
             if self._press_hits_blank(obj):
                 self._clear_selection()
+        if etype in (QEvent.DragLeave, QEvent.Drop):
+            for part in (self.card_dirs, self.card_apps):
+                part["drop"].set_active(False)
         if etype == QEvent.DragLeave:
             self._clear_reorder_lines_outside()
             return super().eventFilter(obj, event)
@@ -1523,7 +1526,10 @@ class PageBoot(QWidget):
                 kind = ""
             if kind in ("dirs", "apps"):
                 if etype in (QEvent.DragEnter, QEvent.DragMove):
-                    if self._drop_acceptable(kind, event.mimeData()):
+                    accepted = self._drop_acceptable(kind, event.mimeData())
+                    part = self.card_dirs if kind == "dirs" else self.card_apps
+                    part["drop"].set_active(accepted)
+                    if accepted:
                         event.acceptProposedAction()
                     else:
                         event.ignore()

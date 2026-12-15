@@ -8,7 +8,7 @@ from datetime import datetime
 
 from PyQt5.QtCore import Qt, QEvent, QTimer, QSize, QPoint, QRect, QRectF, QMimeData, pyqtSignal
 from PyQt5.QtGui import (
-    QTextCursor, QFont, QPixmap, QPainter, QColor, QPen, QKeySequence, QDrag,
+    QIcon, QTextCursor, QFont, QPixmap, QPainter, QColor, QPen, QKeySequence, QDrag,
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QTextEdit,
@@ -27,8 +27,7 @@ from styles.style_all import (
     make_glyph_icon,
     MEDIUM_BUTTON_H,
     CARD_LEFT_GAP,
-    VIDEO_TAB_QSS,
-    fmt,
+    button_tab_qss, CenteredTabBar,
 )
 from pages.seq_dup_panel import SeqDupPanel
 from pages.editor_speak import EditorSpeak, make_speak_button, style_speak_button
@@ -661,7 +660,7 @@ class _PrefixDropGuide(QWidget):
 
 _CHAR_CELL_H = 22
 _CHAR_GAP = 3
-_SYMBOL_INPUT_W = 180
+
 
 
 class _CharPreview(QWidget):
@@ -672,7 +671,8 @@ class _CharPreview(QWidget):
         self.setObjectName("SymbolCharPreview")
         self.setAccessibleName("字符预览")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setFixedSize(_SYMBOL_INPUT_W, 28)
+        self.setFixedHeight(28)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         f = QFont(self.font())
         f.setPixelSize(12)
         self.setFont(f)
@@ -1080,6 +1080,8 @@ class PageTextEditor(QWidget):
             button.setToolTip(label)
             button.clicked.connect(action)
         self._refresh_history_icons()
+        for action in (self.btn_tr_en, self.btn_tr_zh, self.btn_quick_keep, self.btn_copy, self.btn_clear_editor):
+            action.setStyleSheet(action.styleSheet() + " QPushButton{padding:0 6px;min-width:0;}")
         row_edit_btn.addWidget(self.chk_tr_selection, 0, Qt.AlignVCenter)
         row_edit_btn.addWidget(self.btn_tr_en, 0)
         row_edit_btn.addWidget(self.btn_tr_zh, 0)
@@ -1121,17 +1123,34 @@ class PageTextEditor(QWidget):
         self.log.setWordWrap(True)
         self.log.setTextElideMode(Qt.ElideRight)
         cv3.addWidget(self.log, 1)
-        rv.addWidget(card_log, 28)
+        self.log.setFrameShape(QFrame.NoFrame)
+        self.log.setStyleSheet("QListWidget#SimpleRecordList{background:transparent;border:none;outline:0;}")
+        self.log_hint = QLabel("处理文本后，操作记录会显示在这里", self.log.viewport())
+        self.log_hint.setProperty("typo", "muted")
+        self.log_hint.setAlignment(Qt.AlignCenter)
+        self.log_hint.setAttribute(Qt.WA_TransparentForMouseEvents)
+        hint_layout = QVBoxLayout(self.log.viewport())
+        hint_layout.setContentsMargins(0, 0, 0, 0)
+        hint_layout.addWidget(self.log_hint)
         self._refresh_undo_btns()
 
         self.tool_tabs = QTabWidget()
+        self.tool_tabs.setTabBar(CenteredTabBar())
+        self.tool_tabs.setDocumentMode(True)
         self.tool_tabs.setObjectName("VideoTabWidget")
         self.tool_tabs.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         tab_bar = self.tool_tabs.tabBar()
         tab_bar.setDrawBase(False)
-        tab_bar.setExpanding(False)
+        tab_bar.setExpanding(True)
         tab_bar.setElideMode(Qt.ElideNone)
-        rv.addWidget(self.tool_tabs, 72)
+        tools = make_card("TextEditorToolCard")
+        tools.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self._func_cards.append(tools)
+        tool_body = QVBoxLayout(tools)
+        tool_body.setContentsMargins(10, 10, 10, 8)
+        tool_body.addWidget(self.tool_tabs)
+        rv.addWidget(tools, 77)
+        rv.addWidget(card_log, 23)
 
         # —— 2) 文本编辑（整理、替换、加序号、加符号）——
         edit_panel = QWidget()
@@ -1142,8 +1161,7 @@ class PageTextEditor(QWidget):
         edit_panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
         cve_r = QVBoxLayout(edit_panel)
         cve_r.setContentsMargins(0, 0, 0, 0)
-        cve_r.setSpacing(4)
-        cve_r.setAlignment(Qt.AlignTop)
+        cve_r.setSpacing(7)
 
         self.btn_right_margin = apply_medium_button(_TextToolButton("去右边界"))
         self.btn_right_margin.setToolTip("接回句子中间的硬换行，保留空行和明显的段落边界")
@@ -1174,10 +1192,10 @@ class PageTextEditor(QWidget):
             button.setStyleSheet("padding: 0 4px;")
             button.setCursor(Qt.OpenHandCursor)
         self.tool_grid = _TextToolGrid(text_tools)
-        self.tool_grid.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+        self.tool_grid.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.tool_grid.order_changed.connect(self._mark_prefs_dirty)
         cve_r.addWidget(self.tool_grid)
-        right.setMinimumWidth(self.tool_grid.sizeHint().width())
+        right.setMinimumWidth(max(258, self.tool_grid.sizeHint().width() + 26))
         cve_r.addWidget(self._make_hsep())
 
         row_replace = QHBoxLayout()
@@ -1214,7 +1232,7 @@ class PageTextEditor(QWidget):
         prefix_header = QHBoxLayout()
         prefix_header.setSpacing(4)
         prefix_title = QLabel("行首前缀")
-        prefix_title.setProperty("typo", "muted")
+        prefix_title.setStyleSheet("background:transparent;font-size:13px;font-weight:600;")
         prefix_header.addWidget(prefix_title)
         prefix_header.addStretch(1)
         self.chk_prefix_skip_blank = QCheckBox("忽略空行")
@@ -1241,7 +1259,7 @@ class PageTextEditor(QWidget):
 
         number_grid = QGridLayout()
         number_grid.setSpacing(4)
-        for column in range(3):
+        for column in range(4):
             number_grid.setColumnStretch(column, 1)
         for index, (style, caption, tooltip) in enumerate(_NUMBER_STYLES):
             button = apply_medium_button(QPushButton(caption))
@@ -1250,10 +1268,11 @@ class PageTextEditor(QWidget):
             button.setToolTip(tooltip)
             button.setAccessibleName(tooltip)
             button.clicked.connect(lambda _checked=False, scheme=style: self._add_line_numbers(scheme))
-            row, column = divmod(index, 3)
+            row, column = divmod(index, 4)
             number_grid.addWidget(button, row, column)
         cve_r.addLayout(number_grid)
 
+        cve_r.addWidget(self._make_hsep())
         row_add_sym = QHBoxLayout()
         row_add_sym.setSpacing(4)
         self.btn_add_symbol = apply_medium_button(QPushButton("加符号"))
@@ -1272,22 +1291,23 @@ class PageTextEditor(QWidget):
         self.btn_symbol_save.setAccessibleName("保存为前缀卡")
         self.btn_symbol_save.clicked.connect(self._save_current_symbol_as_card)
         row_add_sym.addWidget(self.btn_symbol_save)
-        row_add_sym.addStretch()
-        cve_r.addLayout(row_add_sym)
+
 
         self.inp_symbol = QLineEdit()
         self.inp_symbol.setObjectName("CalcInput")
         self.inp_symbol.setPlaceholderText("自定义符号")
         self.inp_symbol.setAccessibleName("自定义行首符号")
         self.inp_symbol.setFixedHeight(MEDIUM_BUTTON_H)
-        self.inp_symbol.setFixedWidth(_SYMBOL_INPUT_W)
+        self.inp_symbol.setMinimumWidth(0)
+        self.inp_symbol.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.inp_symbol.setClearButtonEnabled(True)
         self.inp_symbol.setCursor(Qt.IBeamCursor)
         self.inp_symbol.returnPressed.connect(self.btn_add_symbol.click)
         self.inp_symbol.textChanged.connect(self._on_symbol_input_changed)
-        cve_r.addWidget(self.inp_symbol, 0, Qt.AlignLeft)
+        row_add_sym.insertWidget(0, self.inp_symbol, 1)
+        cve_r.addLayout(row_add_sym)
         self.symbol_preview = _CharPreview()
-        cve_r.addWidget(self.symbol_preview, 0, Qt.AlignLeft)
+        cve_r.addWidget(self.symbol_preview)
         self.inp_symbol.textChanged.connect(self.symbol_preview.set_text)
 
         self.symbol_row = QWidget()
@@ -1331,6 +1351,7 @@ class PageTextEditor(QWidget):
         self._pfx_drag_card = None
         self.symbol_row.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         cve_r.addWidget(self.symbol_row, 1)
+        cve_r.addStretch(0)
         self._refresh_symbol_chips()
         self._restyle_sep()
         self.tool_tabs.addTab(edit_panel, "文本编辑")
@@ -1347,11 +1368,14 @@ class PageTextEditor(QWidget):
             pass
         self._theme_frames.append(self.seq_dup)
         self.tool_tabs.addTab(self.seq_dup, "文件检查")
-        self.tool_tabs.currentChanged.connect(self._sync_tool_tab_chrome)
+        from styles.tool_widgets import tool_icon
+        self.tool_tabs.setIconSize(QSize(16, 16))
+        self.tool_tabs.setTabIcon(0, QIcon(tool_icon("text", 16)))
+        self.tool_tabs.setTabIcon(1, QIcon(tool_icon("folder", 16)))
         self._restyle_tool_tabs()
 
-        body.addWidget(left, 70)
-        body.addWidget(right, 30)
+        body.addWidget(left, 66)
+        body.addWidget(right, 34)
 
 
     # ── 对外接口 ──────────────────────────────────────────────────────
@@ -1494,18 +1518,9 @@ class PageTextEditor(QWidget):
 
     # ── 主题 ──────────────────────────────────────────────────────────
     def _restyle_tool_tabs(self):
-        self.tool_tabs.setStyleSheet(
-            fmt(VIDEO_TAB_QSS) + "\nQTabWidget#VideoTabWidget::pane { padding: 4px; }"
-        )
-        self._sync_tool_tab_chrome()
-
-    def _sync_tool_tab_chrome(self, *_):
-        tabs = self.tool_tabs
-        tabs.setProperty("firstSelected", "true" if tabs.currentIndex() == 0 else "false")
-        style = tabs.style()
-        style.unpolish(tabs)
-        style.polish(tabs)
-        tabs.update()
+        self.tool_tabs.setStyleSheet(button_tab_qss() + """
+            QTabWidget#VideoTabWidget > QTabBar::tab {padding:0 10px;height:30px;font-size:13px;}
+        """)
 
     def _restyle_sep(self):
         # 占位高度仍用 _SEP_PX，只把可见线画成 1px，不改布局间距
@@ -1545,6 +1560,7 @@ class PageTextEditor(QWidget):
 
     # ── 日志 ──────────────────────────────────────────────────────────
     def _log(self, text: str):
+        self.log_hint.hide()
         self.log.addItem(text)
         self.log.scrollToBottom()
 

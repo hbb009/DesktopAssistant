@@ -87,6 +87,26 @@ class LearningTests(unittest.TestCase):
             self.select("ni", "你")
             self.assertEqual(self.page.editor.toPlainText(), prefix + "你")
 
+    def test_physical_keyboard_feedback(self):
+        kb, editor = self.page.keyboard, self.page.editor
+        for key, btn in ((Qt.Key_1, kb.keys["1"]), (Qt.Key_Question, kb.keys["/"]),
+                         (Qt.Key_Return, kb.enter), (Qt.Key_Control, kb.mods["ctrl_l"])):
+            QTest.keyClick(editor, key)
+            self.assertTrue(btn.isDown())
+        QTest.keyPress(editor, Qt.Key_Shift)
+        self.assertTrue(kb.mods["shift"].isDown())
+        self.assertIn(kb.keys["1"].text(), ("!", "！"))
+        QTest.qWait(140)
+        self.assertFalse(kb.enter.isDown())
+        self.assertTrue(kb.mods["shift"].isDown())
+        QTest.keyRelease(editor, Qt.Key_Shift)
+        self.assertFalse(kb.mods["shift"].isDown())
+        self.page.temp_english.setChecked(True)
+        QTest.keyPress(editor, Qt.Key_A)
+        self.assertTrue(kb.keys["a"].isDown())
+        self.page.hide()
+        self.assertFalse(kb.keys["a"].isDown())
+
     def test_soft_keyboard_english_ends_at_boundary(self):
         kb = self.page.keyboard
         for right, end in ((True, Qt.Key_Space), (False, Qt.Key_Return)):

@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    CenteredTabBar,
     theme, tk, make_card, restyle_card_frame, install_card_title,
     restyle_card_title, CARD_LEFT_GAP, CARD_RIGHT_GAP, CARD_TOP_GAP,
     CARD_BOTTOM_GAP, CARD_TITLE_BODY_GAP,
@@ -597,6 +598,9 @@ class ClockTools(QTabWidget):
     def __init__(self, weather):
         super().__init__()
         self.setObjectName("ClockTools")
+        bar = CenteredTabBar()
+        bar.selected_token = "sel_text"
+        self.setTabBar(bar)
         weather.setObjectName("ClockToolPage")
         weather.setAttribute(Qt.WA_StyledBackground, True)
         self.setDocumentMode(True)

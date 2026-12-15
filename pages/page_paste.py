@@ -9,7 +9,7 @@ page_paste.py  —  粘贴助手（提示词仓库）
   · 录入：主题 + 内容 + 七色选色 + 保存/更新
   · 剪贴板记录：单行显示，新的在最下面，最多 100 条；点击复制原文；录入状态单独一行，在主题上方
   · 单击仓库卡片会复制到系统剪贴板，但不写入本页第一行的复制记录
-  · 白名单命中：右侧提示实时反馈（命中抖音 / B站 等）
+  · 白名单命中：录入区提示实时反馈（命中抖音 / B站 等）
   · Ctrl+Alt+1 把选中文本加入复制；Ctrl+Alt+2 从复制减去选中；Ctrl+Alt+3 互换
     用法直接写在三个按钮上。这三个操作发生在其它窗口，不靠悬停说明
   · 辅助粘贴滑动开关：关掉时三个按钮和 Ctrl+Alt+1/2/3 都不可用。
@@ -43,6 +43,8 @@ from styles.style_all import (
     theme, tk, apply_btn_download, make_card,
     sp,
 )
+from styles.side_nav_icons import paint_side_nav_icon
+from styles.tool_widgets import ToolSwitch
 from utils.logger import get_logger
 
 from PyQt5 import sip
@@ -93,9 +95,9 @@ CARD_COLORS = [
 DEFAULT_COLOR = CARD_COLORS[0][0]
 
 # 「已复制」提示里的操作说明（单独一行，在主题上方）
-_PASTE_SAVE_HINT = "1、保存为新卡，填写主题后点保存；2、替换旧卡，不填主题，点「替换内容」后再点下面已有的卡片。"
+_PASTE_SAVE_HINT = "填主题保存，留空可替换"
 # 没有新状态时也占着这一行，避免提示出现时把下面的内容顶下去。
-_PASTE_IDLE_HINT = "复制文字会出现在这里。点下面的卡片可载入，写上主题后点保存可存成新卡。"
+_PASTE_IDLE_HINT = "点右侧卡片载入，编辑后保存"
 _HINT_FONT_PX = 14
 # 与 ui_main._HISTORY_COPY_MIME 相同。带上后，第一行复制记录不记这一次。
 _HISTORY_COPY_MIME = "application/x-desktop-assistant-history-copy"
@@ -121,12 +123,12 @@ def _card_line_height() -> int:
 
 def _card_metrics():
     fm = QFontMetrics(_card_font())
-    # 用真实四字串测宽（比单字×4 更准）。余量 5px、最小宽 95。
+    # 以四个汉字和两侧内边距确定最小列宽，剩余空间由布局平分。
     text_w = max(fm.horizontalAdvance("汉字汉字"), fm.boundingRect("汉字汉字").width())
     text_h = _card_line_height() * 2
     w = text_w + _CARD_MARGIN_X * 2 + 5
     h = text_h + _CARD_MARGIN_Y * 2
-    return max(95, w), max(50, h)
+    return max(86, w), max(50, h)
 
 MIME_CARD_ID = "application/x-paste-helper-card-id"
 DRAG_THRESHOLD = 8  # 像素，超过才算拖拽，避免误触
@@ -151,11 +153,11 @@ _MOD_CONTROL = 0x0002
 _MOD_NOREPEAT = 0x4000
 _PASTE_HK_MODS = _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT
 _PASTE_HK_KEY_LABELS = {1: "Ctrl+Alt+1", 2: "Ctrl+Alt+2", 3: "Ctrl+Alt+3"}
-# 用法写在按钮上。悬停说明已去掉：这三个操作不在本页里做。
+# 用法和快捷键在同一行显示。
 _ASSIST_BTN_TEXT = {
-    1: "加入  Ctrl+Alt+1\n接到后面，无空行则换行",
-    2: "减去  Ctrl+Alt+2\n从剪贴板去掉",
-    3: "互换  Ctrl+Alt+3\n和剪贴板对调",
+    1: ("加入", "追加到末尾"),
+    2: ("减去", "从剪贴板去掉"),
+    3: ("互换", "和剪贴板对调"),
 }
 _ASSIST_HISTORY_LIMIT = 5
 _VK_CONTROL, _VK_C, _VK_V = 0x11, 0x43, 0x56
@@ -773,28 +775,27 @@ class FlowLayout(QLayout):
     def _layout(self, rect, test_only):
         l, t, r, b = self.getContentsMargins()
         effective = rect.adjusted(l, t, -r, -b)
-        x, y = effective.x(), effective.y()
-        line_h = 0
-        # 宽度无效时按单行处理，避免测试布局时算出夸张高度
-        if effective.width() <= 0:
-            for it in self._items:
-                hint = it.sizeHint()
-                line_h = max(line_h, hint.height())
-            return line_h + t + b
-
-        for it in self._items:
-            hint = it.sizeHint()
-            next_x = x + hint.width() + self._h
-            if next_x - self._h > effective.right() and line_h > 0:
-                x = effective.x()
-                y = y + line_h + self._v
-                next_x = x + hint.width() + self._h
-                line_h = 0
+        if not self._items:
+            return t + b
+        if isinstance(self._items[0].widget(), QLabel):
+            empty = self._items[0]
             if not test_only:
-                it.setGeometry(QRect(QPoint(x, y), hint))
-            x = next_x
-            line_h = max(line_h, hint.height())
-        return y + line_h - rect.y() + b
+                empty.setGeometry(effective)
+            return empty.minimumSize().height() + t + b
+        width, height = _card_metrics()
+        if effective.width() <= 0:
+            return height + t + b
+        span = effective.width() + self._h
+        cols = max(1, span // (width + self._h))
+        rows = (len(self._items) + cols - 1) // cols
+        if not test_only:
+            for i, item in enumerate(self._items):
+                row, col = divmod(i, cols)
+                x = col * span // cols
+                cell = (col + 1) * span // cols - x - self._h
+                item.setGeometry(QRect(effective.x() + x, effective.y() + row * (height + self._v),
+                                       cell, height))
+        return rows * height + (rows - 1) * self._v + t + b
 
 
 # ── 颜色工具 ─────────────────────────────────────────────────────────────────
@@ -866,11 +867,11 @@ class EntrySwatch(QAbstractButton):
 class CircleFilterSwatch(QAbstractButton):
     """
     仓库筛选色块：槽位固定，避免布局抖动。
-    基准 22 × 1.5 = 33；未选中直径 ≈ 30%，选中 ≈ 70%。
+    保持固定点击区域，为右侧搜索和计数留出宽度。
     """
 
-    SLOT = max(16, int(round(_SWATCH_BASE * 1.5)))  # 22 → 33
-    R_OFF = 0.30
+    SLOT = 22
+    R_OFF = 0.46
     R_ON = 0.70
 
     def __init__(self, color_hex: str, parent=None):
@@ -944,7 +945,7 @@ class ColorPickerBar(QWidget):
 
         lay = QHBoxLayout()
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(1)
 
         for i, (hex_c, name) in enumerate(CARD_COLORS):
             btn = EntrySwatch(hex_c)
@@ -993,7 +994,7 @@ class ColorFilterBar(QWidget):
     [筛选/取消] + 七色圆点（可多选）。
     · 无文字标签；按钮文案：无色选中时「筛选」，有色选中时「取消」
     · 点「取消」：清空所有颜色筛选
-    · 未选中小圆 30%，选中中圆 70%；槽位固定不抖布局
+    · 选中后圆点放大，槽位尺寸不变
     """
 
     def __init__(self, on_change, parent=None):
@@ -1004,7 +1005,7 @@ class ColorFilterBar(QWidget):
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(1)
 
         self.btn_action = QPushButton("筛选")
         self.btn_action.setFixedHeight(26)
@@ -1185,10 +1186,11 @@ class ThemeCard(QFrame):
         self.setObjectName("ThemeCard")
         self.setAcceptDrops(True)
         self.setCursor(Qt.OpenHandCursor)
-        # 固定尺寸：约 4 字宽 × 2 行高，杜绝悬停变大变小
+        # 等高卡片，列宽由仓库可用宽度决定。
         cw, ch = _card_metrics()
-        self.setFixedSize(cw, ch)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setMinimumWidth(cw)
+        self.setFixedHeight(ch)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         theme = (record.get("theme") or record.get("title") or "未命名").strip() or "未命名"
 
@@ -1680,6 +1682,12 @@ class _PasteHistoryFrameDelegate(QStyledItemDelegate):
     _ICON = 16
     _PAD_RIGHT = 6
     _HIT = 20
+    ROW_HEIGHT = 28
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setHeight(self.ROW_HEIGHT)
+        return size
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1726,8 +1734,8 @@ class _PasteHistoryFrameDelegate(QStyledItemDelegate):
                 pen.setWidthF(2.0)
                 painter.setPen(pen)
                 painter.setBrush(Qt.NoBrush)
-                # 对齐列表样式：上下留 3px，圆角 4px。2px 线盖住原来的 1px 边。
-                rect = QRectF(option.rect).adjusted(1.0, 4.0, -1.0, -4.0)
+                # 对齐列表样式：上下留 2px，圆角 4px。2px 线盖住原来的 1px 边。
+                rect = QRectF(option.rect).adjusted(1.0, 3.0, -1.0, -3.0)
                 if rect.width() > 4 and rect.height() > 4:
                     painter.drawRoundedRect(rect, 4.0, 4.0)
             finally:
@@ -1874,9 +1882,21 @@ class PagePaste(QWidget):
         page.setContentsMargins(0, 0, 0, 0)
         page.setSpacing(PAGE_ROW_GAP)
         self.clipboard_panel = self._build_clipboard_panel()
-        page.addWidget(self.clipboard_panel, 28)
-        page.addWidget(self._build_entry_panel(), 44)
-        page.addWidget(self._build_warehouse_panel(), 56)
+        page.addWidget(self.clipboard_panel)
+        columns = QHBoxLayout()
+        columns.setSpacing(PAGE_COLUMN_GAP)
+        entry = self._build_entry_panel()
+        entry.setMinimumWidth(238)
+        entry.setMaximumWidth(360)
+        columns.addWidget(entry, 36)
+        columns.addWidget(self._build_warehouse_panel(), 64)
+        page.addLayout(columns, 1)
+
+    def _style_capture_header(self):
+        line = "rgba(255,255,255,28)" if theme.is_dark else "rgba(30,42,65,32)"
+        muted = "#b5bac9" if theme.is_dark else "#535d70"
+        self.capture_rule.setStyleSheet(f"background:{line};border:none;")
+        self.capture_hint.setStyleSheet(f"color:{muted};background:transparent;border:none;font-size:13px;")
 
     def _build_clipboard_panel(self) -> QWidget:
         box = make_card("CardPasteClipboard")
@@ -1885,30 +1905,44 @@ class PagePaste(QWidget):
         controls = _transparent_bg(QWidget())
         controls.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         options = QVBoxLayout(controls)
-        options.setContentsMargins(0, 0, 0, 0)
-        options.setSpacing(3)
+        options.setContentsMargins(3, 5, 3, 5)
+        options.setSpacing(10)
         owner_row = QHBoxLayout()
-        owner_row.setSpacing(5)
+        owner_row.setSpacing(8)
         owner_icon = QLabel()
-        owner_icon.setPixmap(_clipboard_icon(16, tk("ok")).pixmap(16, 16))
+        owner_icon.setPixmap(paint_side_nav_icon("paste", 28).pixmap(28, 28))
         owner_row.addWidget(owner_icon)
-        owner_row.addWidget(QLabel("左侧菜单 · 剪贴板"), 1)
+        caption = QLabel("剪贴板记录")
+        caption.setStyleSheet("font-size:16px;font-weight:600;background:transparent;border:none;")
+        owner_row.addWidget(caption, 1)
+        self.capture_switch = ToolSwitch("记录复制的文本和 F7 选区", on_color="#FACC15")
+        owner_row.addWidget(self.capture_switch)
         options.addLayout(owner_row)
-        owner_hint = QLabel("点亮：记录复制的文本和 F7 选区。\n白名单入队由下载助手独立控制。")
-        options.addWidget(owner_hint)
-        owner_hint.setStyleSheet("background:transparent;border:none;font-size:12px;")
+        self.capture_rule = QFrame()
+        self.capture_rule.setFixedHeight(1)
+        options.addWidget(self.capture_rule)
+        self.capture_hint = QLabel("开启后，自动记录复制的文本和 F7 选区。点击右侧记录可复制原文。")
+        self.capture_hint.setWordWrap(True)
+        self.capture_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        options.addWidget(self.capture_hint)
+        self._style_capture_header()
         options.addStretch()
 
         self.clipboard_history = QListView()
         self.clipboard_history.setObjectName("PasteClipboardHistory")
         self._history_delegate = _PasteHistoryFrameDelegate(self.clipboard_history)
         self.clipboard_history.setItemDelegate(self._history_delegate)
+        self.clipboard_history.setStyleSheet("""
+            QListView#PasteClipboardHistory { padding:0; border:none; }
+            QListView#PasteClipboardHistory::item { margin:2px 0; padding:0 26px 0 8px; }
+        """)
+        self.clipboard_history.setFixedHeight(6 * self._history_delegate.ROW_HEIGHT)
         self.clipboard_history.setAccessibleName("复制记录")
         self.clipboard_history.setMouseTracking(True)
         viewport = self.clipboard_history.viewport()
         self.clipboard_history.entered.connect(lambda _index: viewport.setCursor(Qt.PointingHandCursor))
         self.clipboard_history.viewportEntered.connect(viewport.unsetCursor)
-        self.clipboard_history.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self.clipboard_history.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.clipboard_history.setUniformItemSizes(True)
         self.clipboard_history.setEditTriggers(QListView.NoEditTriggers)
         self.clipboard_history.setWordWrap(False)
@@ -1931,12 +1965,7 @@ class PagePaste(QWidget):
         return box
 
     def _build_entry_panel(self) -> QWidget:
-        """
-        录入区布局：
-          最上单独一行：状态提示（已复制。……），在主题上方
-          左 75%：主题和内容
-          右 25%：颜色 → 保存 → 辅助粘贴，整列顶对齐
-        """
+        """左列从上到下放录入、选色、保存和辅助粘贴。"""
         box = make_card("CardPasteEntry")
         box.setAccessibleName("录入")
         box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -1951,20 +1980,6 @@ class PagePaste(QWidget):
         self.entry_status.setTextFormat(Qt.PlainText)
         form.addWidget(self.entry_status)
 
-        body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(PAGE_COLUMN_GAP)
-        # 不要 AlignTop：否则左侧 Expanding 也不吃满高度，内容框会跟着 sizeHint 变高
-
-        # ── 左 75%：主题 + 内容（标签并入 placeholder，不占侧栏宽度）────────
-        left = _transparent_bg(QWidget())
-        left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        left_l = QVBoxLayout(left)
-        left_l.setContentsMargins(0, 0, 0, 0)
-        left_l.setSpacing(8)
-
-        # 主题 / 内容：圆角浅色底（PasteThemeInput / PasteContentEdit，见 app.qss）
-        # 注意：QTextEdit 默认 documentMargin=4，会比 QLineEdit 多缩进，占位「主题/内容」左不对齐
         self.inp_theme = QLineEdit()
         self.inp_theme.setObjectName("PasteThemeInput")
         self.inp_theme.setProperty("pasteEntry", "1")
@@ -1972,7 +1987,7 @@ class PagePaste(QWidget):
         self.inp_theme.setFixedHeight(32)
         self.inp_theme.setTextMargins(0, 0, 0, 0)
         self.inp_theme.textChanged.connect(self._on_theme_edited)
-        left_l.addWidget(self.inp_theme)
+        form.addWidget(self.inp_theme)
 
         self.inp_content = QTextEdit()
         self.inp_content.setObjectName("PasteContentEdit")
@@ -1995,21 +2010,14 @@ class PagePaste(QWidget):
         # 竖向滚动条样式对齐截图工具「截图与操作记录」(recordStyle dashed 标准)
         # 内容不足时隐藏，避免空输入框右侧也常驻滚轨
         self.inp_content.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.inp_content.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.inp_content.setLineWrapMode(QTextEdit.NoWrap)
+        self.inp_content.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.inp_content.textChanged.connect(self._on_content_edited)
-        left_l.addWidget(self.inp_content, 1)
-
-        # ── 右 25%：颜色 / 保存 / 辅助粘贴，整列顶对齐 ────────
-        right = _transparent_bg(QWidget())
-        right.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        right_l = QVBoxLayout(right)
-        right_l.setContentsMargins(0, 0, 0, 0)
-        right_l.setSpacing(10)
-        right_l.setAlignment(Qt.AlignTop)
+        form.addWidget(self.inp_content, 1)
 
         self.color_bar = ColorPickerBar()
         self.color_bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        right_l.addWidget(self.color_bar, 0, Qt.AlignTop)
+        form.addWidget(self.color_bar)
 
         self._row_btn_h = 28
 
@@ -2049,16 +2057,11 @@ class PagePaste(QWidget):
         icons_l.addWidget(self.btn_delete)
 
         row_save.addWidget(self.edit_icons, 0, Qt.AlignVCenter)
-        right_l.addLayout(row_save)
+        form.addLayout(row_save)
         self._set_selection_actions_frozen(True)
 
-        right_l.addWidget(self._build_assist_paste_panel(), 0, Qt.AlignTop)
-        right_l.addStretch(1)
-
-        # 左 75% 纵向吃满 · 右 25% 同步拉高，颜色/保存顶对齐
-        body.addWidget(left, 75)
-        body.addWidget(right, 25)
-        form.addLayout(body, 1)
+        form.addWidget(self._build_assist_paste_panel())
+        self._refresh_entry_frame()
         self._apply_entry_title_style()
         return box
 
@@ -2066,6 +2069,7 @@ class PagePaste(QWidget):
         """保存下方：滑动开关、历史按钮和三个辅助粘贴操作。"""
         box = _transparent_bg(QWidget())
         box.setObjectName("PasteAssistBox")
+        box.setStyleSheet("QWidget#PasteAssistBox{background:transparent;border:none;}")
         lay = QVBoxLayout(box)
         lay.setContentsMargins(0, 2, 0, 0)
         lay.setSpacing(6)
@@ -2097,9 +2101,11 @@ class PagePaste(QWidget):
 
         self._assist_btns = []
         for op in (1, 2, 3):
-            btn = QPushButton(_ASSIST_BTN_TEXT[op])
+            action, detail = _ASSIST_BTN_TEXT[op]
+            btn = QPushButton(f"{action}  {_PASTE_HK_KEY_LABELS[op]}   {detail}")
             btn.setObjectName("PasteAssistBtn")
-            btn.setFixedHeight(46)
+            btn.setFixedHeight(30)
+            btn.setToolTip("接到剪贴板末尾，无空行时自动换行" if op == 1 else detail)
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
@@ -2328,46 +2334,22 @@ class PagePaste(QWidget):
         outer.setContentsMargins(12, 10, 12, 10)
         outer.setSpacing(8)
 
-        # 工具条：左 50% 七色筛选 | 右 50% 搜索 + 取消 + 计数
         tool = QHBoxLayout()
-        tool.setContentsMargins(0, 0, 0, 0)
-        tool.setSpacing(PAGE_COLUMN_GAP)
-
-        left_tool = _transparent_bg(QWidget())
-        left_l = QHBoxLayout(left_tool)
-        left_l.setContentsMargins(0, 0, 0, 0)
-        left_l.setSpacing(0)
+        tool.setSpacing(7)
         self.color_filter = ColorFilterBar(on_change=self._on_color_filter)
-        left_l.addWidget(self.color_filter, 1)
-
-        right_tool = _transparent_bg(QWidget())
-        right_l = QHBoxLayout(right_tool)
-        right_l.setContentsMargins(0, 0, 0, 0)
-        right_l.setSpacing(8)
+        tool.addWidget(self.color_filter)
 
         self.inp_search = QLineEdit()
         self.inp_search.setObjectName("CalcInput")
         self.inp_search.setPlaceholderText("搜索")
         self.inp_search.setFixedHeight(30)
         self.inp_search.textChanged.connect(self._on_search_changed)
-        right_l.addWidget(self.inp_search, 1)
-
-        # 有搜索内容时才显示；高度与搜索框一致，不超出
-        self.btn_clear_search = QPushButton("取消")
-        self.btn_clear_search.setObjectName("SearchClearBtn")
-        self.btn_clear_search.setFixedHeight(30)
-        self.btn_clear_search.setMinimumWidth(72)
-        self.btn_clear_search.setCursor(Qt.PointingHandCursor)
-        self.btn_clear_search.clicked.connect(self._clear_search)
-        self.btn_clear_search.setVisible(False)
-        right_l.addWidget(self.btn_clear_search)
-
+        self.inp_search.setClearButtonEnabled(True)
+        self.inp_search.setMinimumWidth(70)
+        tool.addWidget(self.inp_search, 1)
         self.lbl_count = QLabel("")
         self.lbl_count.setObjectName("RecordDate")
-        right_l.addWidget(self.lbl_count, 0)
-
-        tool.addWidget(left_tool, 50)
-        tool.addWidget(right_tool, 50)
+        tool.addWidget(self.lbl_count)
         outer.addLayout(tool)
 
         scroll = QScrollArea()
@@ -2411,13 +2393,7 @@ class PagePaste(QWidget):
         self._refresh_cards()
 
     def _on_search_changed(self, text):
-        has = bool((text or "").strip())
-        self.btn_clear_search.setVisible(has)
         self._refresh_cards()
-
-    def _clear_search(self):
-        self.inp_search.clear()
-        # textChanged 会触发隐藏取消按钮并刷新
 
     def _refresh_cards(self):
         while self.cards_layout.count():
@@ -2522,7 +2498,6 @@ class PagePaste(QWidget):
             if w in (
                 self.clipboard_panel,
                 self.btn_save, self.btn_copy, self.btn_delete,
-                self.btn_clear_search,
                 self.inp_theme, self.inp_content, self.inp_search,
             ):
                 return False
@@ -2678,7 +2653,7 @@ class PagePaste(QWidget):
         self._apply_entry_frame("")
 
     def _apply_entry_frame(self, color: str = ""):
-        """点卡片时把主题/内容外框改成卡片色；复制/空白则恢复默认。"""
+        """点卡片时把主题/内容下划线改成卡片色；复制/空白则恢复默认。"""
         self._entry_frame_color = (color or "").strip()
         self._refresh_entry_frame()
 
@@ -2688,34 +2663,27 @@ class PagePaste(QWidget):
         if theme_w is None:
             return
         color = getattr(self, "_entry_frame_color", "") or ""
-        if not color:
-            theme_w.setStyleSheet("")
-            if content_w is not None:
-                content_w.setStyleSheet("")
-            return
-        is_dark = True
-        try:
-            is_dark = bool(theme.is_dark)
-        except Exception:
-            pass
-        bg = "rgba(255,255,255,22)" if is_dark else "#ffffff"
-        fg = "#e8eaf0" if is_dark else "#1f2937"
-        # 与 app.qss 里 pasteEntry 一致：14px，四边内边距 4px。
-        # 选中卡片只改边框颜色，粗细仍是默认 1px。
+        # 用分隔线标示输入位置及所选卡片颜色，避免在录入卡内重复画框。
+        edge = color or tk("border")
+        focus = color or tk("accent")
         common = (
-            f"background:{bg};border:1px solid {color};border-radius:9px;"
-            f"padding:4px;color:{fg};font-size:14px;"
+            f"background:transparent;border:none;border-bottom:1px solid {edge};border-radius:0;"
+            f"padding:4px 1px;color:{tk('text')};font-size:14px;"
         )
         theme_w.setStyleSheet(
             f"QLineEdit#PasteThemeInput{{{common}}}"
-            f"QLineEdit#PasteThemeInput:focus{{{common}}}"
+            f"QLineEdit#PasteThemeInput:focus{{border-bottom-color:{focus};}}"
             f"QLineEdit#PasteThemeInput:read-only{{{common}}}"
         )
         if content_w is None:
             return
         content_w.setStyleSheet(
             f"QTextEdit#PasteContentEdit{{{common}}}"
-            f"QTextEdit#PasteContentEdit:focus{{{common}}}"
+            f"QTextEdit#PasteContentEdit:focus{{border-bottom-color:{focus};}}"
+            "QTextEdit#PasteContentEdit QScrollBar:horizontal{background:transparent;height:7px;margin:0;}"
+            "QTextEdit#PasteContentEdit QScrollBar::handle:horizontal{background:#8994a6;border-radius:3px;min-width:26px;}"
+            "QTextEdit#PasteContentEdit QScrollBar::add-line:horizontal,"
+            "QTextEdit#PasteContentEdit QScrollBar::sub-line:horizontal{width:0;}"
             "QTextEdit#PasteContentEdit QScrollBar:vertical{"
             "background:transparent;width:6px;margin:2px 0;}"
             "QTextEdit#PasteContentEdit QScrollBar::handle:vertical{"
@@ -2731,6 +2699,7 @@ class PagePaste(QWidget):
         )
 
     def restyle_theme(self, *_args):
+        self._style_capture_header()
         self._apply_entry_title_style()
         self._restyle_assist_panel()
         self._refresh_entry_frame()
@@ -3429,7 +3398,7 @@ class PagePaste(QWidget):
         self.setFocus(Qt.OtherFocusReason)
 
     def _on_save_clicked(self):
-        """保存 / 替换内容。替换要先点按钮，再点下面的卡。"""
+        """保存 / 替换内容。替换要先点按钮，再点右侧的卡。"""
         if getattr(self, "_assist_watch", False):
             return
         if self._replace_armed:
@@ -3452,7 +3421,7 @@ class PagePaste(QWidget):
             self._set_selection_actions_frozen(True)
             self._mark_selected()
             self._sync_save_button()
-            self._set_entry_status("点下面一张已有的内容卡，替换它的内容。", "warn")
+            self._set_entry_status("点右侧卡片替换内容", "warn")
             return
         self._save()
 

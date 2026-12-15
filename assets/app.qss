@@ -967,7 +967,7 @@ QFrame[funcCard="1"] QPushButton[kind="mini"] {
   background: rgba(255,255,255,0.06);
   border: 1px solid rgba(255,255,255,0.42);
   color: #fafafd;
-  padding: 0 8px;
+  padding: -1px 8px 1px 8px;
   min-height: 22px;
   max-height: 22px;
   min-width: 26px;
@@ -1090,7 +1090,7 @@ QPushButton[kind="primary"] {
   background: #3a8ee0;
   border: 1px solid #2f7cc8;
   color: #ffffff;
-  padding: 0 8px;
+  padding: -1px 8px 1px 8px;
   /* 高度/字号对齐 kind=mini（「打开文件夹」），两者同在共享播放行里并排 */
   min-height: 22px;
   max-height: 22px;
@@ -1149,7 +1149,7 @@ QFrame[funcCard="1"] QPushButton[kind="live"] {
   background: rgba(99, 102, 241, 0.22);
   border: 1px solid rgba(165, 180, 252, 0.55);
   color: #e0e7ff;
-  padding: 0 12px;
+  padding: -1px 12px 1px 12px;
   min-height: 26px;
   max-height: 26px;
   min-width: 72px;
@@ -1577,12 +1577,6 @@ QFrame#RecordDivider {
     max-height: 1px;
 }
 
-/* 视频时长步进按钮 */
-QPushButton#StepperBtn {
-    font-size: 10px;
-    padding: 0px;
-    min-width: 44px;
-}
 
 /* 秒数显示标签 */
 QLabel#SecsDisplay {

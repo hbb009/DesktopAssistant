@@ -24,7 +24,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
-    theme, tk, sp, CenteredTabBar, button_tab_qss, build_func_card_qss, restyle_all_func_cards,
+    theme, tk, sp, centered_baseline, CenteredTabBar, button_tab_qss, build_func_card_qss, restyle_all_func_cards,
     apply_theme_palette, build_combo_qss,
     polish_combo_widgets,
     format_ui_scale, UI_SCALE_OPTIONS,
@@ -57,8 +57,8 @@ _PAGES_MAIN = {
     "about",
 }
 
-# 主窗最小尺寸（对齐 records/user.txt 当前 window_w/h=960×776；可放大，不锁最大）
-_WIN_MIN_W = 960
+# 主窗口最小尺寸，不限制最大尺寸
+_WIN_MIN_W = 920
 _WIN_MIN_H = 776
 # 侧栏宽：原 200 → 196 → 190 → 166（左右边界各减 12）
 _SIDE_W = 202
@@ -528,14 +528,20 @@ class SideToggleSwitch(QAbstractButton):
             self.setToolTip("")
         self.update()
 
-    def setChecked(self, checked: bool):
-        """外部同步状态时直接到位（不播动画，避免恢复偏好时抖动）。"""
+    def setChecked(self, checked: bool, *, animated=False):
+        """默认直接同步，用户操作或录制状态变化时可播放动画。"""
         checked = bool(checked)
         self.blockSignals(True)
         super().setChecked(checked)
         self.blockSignals(False)
         self._anim.stop()
-        self._knob = 1.0 if checked else 0.0
+        target = 1.0 if checked else 0.0
+        if animated:
+            self._anim.setStartValue(self._knob)
+            self._anim.setEndValue(target)
+            self._anim.start()
+        else:
+            self._knob = target
         self.indicatorChanged.emit(checked)
         self.update()
 
@@ -559,14 +565,7 @@ class SideToggleSwitch(QAbstractButton):
         ):
             self.setDown(False)
             new = not self.isChecked()
-            self.blockSignals(True)
-            super().setChecked(new)
-            self.blockSignals(False)
-            self._anim.stop()
-            self._anim.setStartValue(self._knob)
-            self._anim.setEndValue(1.0 if new else 0.0)
-            self._anim.start()
-            self.indicatorChanged.emit(new)
+            self.setChecked(new, animated=True)
             # clicked(bool) 省略参数时总会发送 False，回写设置会立即关掉刚打开的开关。
             self.clicked.emit(new)
             e.accept()
@@ -663,57 +662,14 @@ class SideToggleSwitch(QAbstractButton):
         return QSize(self.W, self.H)
 
 
-class SideRecordDot(QWidget):
-    """侧栏「区域录屏」状态圆标：空心小圆；录制中圆心红点，结束红点消失。"""
+class SidePasteSwitch(SideToggleSwitch):
+    """辅助粘贴查看系统剪贴板时，暂停归属切换。"""
 
-    SIZE = 12
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(self.SIZE, self.SIZE)
-        self._recording = False
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-
-    def set_recording(self, on: bool):
-        on = bool(on)
-        if self._recording == on:
-            return
-        self._recording = on
+    def setWatchLocked(self, locked):
+        self._frozen = bool(locked)
+        self.setCursor(Qt.ForbiddenCursor if locked else Qt.PointingHandCursor)
+        self.setToolTip("辅助粘贴正在查看系统剪贴板" if locked else self._tip_normal)
         self.update()
-
-    def is_recording(self) -> bool:
-        return self._recording
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        s = float(min(self.width(), self.height()))
-        m = 0.5
-        ring = QRectF(m, m, s - 2 * m, s - 2 * m)
-        # 外圈：录制中用更醒目的红，空闲时中性描边
-        if self._recording:
-            rim = QColor("#F87171") if theme.is_dark else QColor("#EF4444")
-            p.setPen(QPen(rim, 1.4))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(ring)
-            # 圆心红点
-            inset = s * 0.28
-            core = ring.adjusted(inset, inset, -inset, -inset)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(QColor("#EF4444")))
-            p.drawEllipse(core)
-        else:
-            if theme.is_dark:
-                rim = QColor(255, 255, 255, 70)
-            else:
-                rim = QColor(100, 116, 139, 120)
-            p.setPen(QPen(rim, 1.2))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(ring)
-        p.end()
-
-    def sizeHint(self):
-        return QSize(self.SIZE, self.SIZE)
 
 
 def side_count_badge_font() -> QFont:
@@ -892,7 +848,6 @@ class TightPreDlTabBar(QTabBar):
     BATCH_GAP = 4
     BATCH_MIN_W = 28
     LEFT_BTN_W = 24  # 「防」开关（与侧栏「预」同尺寸）
-    TITLE_LIFT = 1  # 标题相对「防」/「批预」单独上移
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1134,14 +1089,13 @@ class TightPreDlTabBar(QTabBar):
             p.setPen(color)
             text = self.tabText(i) or ""
             fm = QFontMetrics(f)
-            th = int(fm.height())
             title_w = self._title_slot_w(i)
             info_w = self._info_slot_w(i)
             prefix, n_show = self._active_count(i)
-            tr = QRect(int(x), int(round(cy - th / 2.0)) - int(self.TITLE_LIFT), title_w, th)
+            tr = QRect(int(x), r.y(), title_w, r.height())
             p.save()
             p.setClipRect(tr)
-            p.drawText(tr, Qt.AlignVCenter | Qt.AlignLeft | Qt.TextSingleLine, text)
+            p.drawText(tr.x(), centered_baseline(fm, tr, text), text)
             p.restore()
             self._paint_count_text(
                 p,
@@ -1177,7 +1131,7 @@ class TightPreDlTabBar(QTabBar):
         p.setPen(QPen(accent))
         prefix = "" if prefix is None else str(prefix)
         text = side_count_label(prefix, n) if prefix else self._count_num_text(n)
-        p.drawText(rect, Qt.AlignVCenter | Qt.AlignLeft, text)
+        p.drawText(rect.x(), centered_baseline(p.fontMetrics(), rect, text), text)
         p.restore()
 
 
@@ -1815,9 +1769,8 @@ class SideMenuButton(QPushButton):
         x += size.width() + 6
         text = self.text().strip()
         fm = painter.fontMetrics()
-        bounds = fm.tightBoundingRect(text)
         painter.setPen(opt.palette.buttonText().color())
-        painter.drawText(x, cy - (bounds.top() + bounds.bottom() + 1)//2, text)
+        painter.drawText(x, centered_baseline(fm, self.rect(), text), text)
 
 
 class MainWindow(GlassWindow):
@@ -1842,7 +1795,7 @@ class MainWindow(GlassWindow):
 
         self.setWindowIcon(QIcon(os.path.join(ASSETS_DIR, 'star.ico')))
         self.setWindowTitle("桌面助手 v9.21")
-        # 主窗最小 960×776（与 user.txt 当前一致）；不设最大，可自由放大
+        # 主窗口最小尺寸，不限制最大尺寸
         self.setMinimumSize(_WIN_MIN_W, _WIN_MIN_H)
         self.resize(_WIN_MIN_W, _WIN_MIN_H)
         self._restoring_geometry = False
@@ -1994,38 +1947,44 @@ class MainWindow(GlassWindow):
         )
         if self.badge_batch_download is not None:
             self.badge_batch_download.setToolTip("批处理剩余条数")
-        # 「区域录屏」状态圆标：录制中圆心红点，结束后消失（空心圆保留）
-        self.led_region_rec = SideRecordDot(parent=self.side_wrap) if self._page_enabled("region_rec") else None
+        self.led_region_rec = (
+            SideToggleSwitch(on_color="#EF4444", parent=self.side_wrap)
+            if self._page_enabled("region_rec") else None
+        )
+        if self.led_region_rec is not None:
+            self.led_region_rec.setAccessibleName("区域录屏")
+            self.led_region_rec.setToolTip("选择录屏区域，确认后开始录制")
+            self.led_region_rec.clicked.connect(self._toggle_region_recording)
 
         # 侧栏剪贴板归属：粘贴助手 / 游戏大脑（互斥，默认无）
         self._clipboard_owner = ""
         self.clip_owner_paste = (
-            SideClipboardOwnerSlot(parent=self.side_wrap, owner_key="paste", on_color=_CLIP_OWNER_ON_COLOR)
+            SidePasteSwitch(parent=self.side_wrap, on_color="#FACC15")
             if self._page_enabled("paste") else None
         )
         self.clip_owner_gamebrain = (
             SideClipboardOwnerSlot(parent=self.side_wrap, owner_key="gamebrain", on_color=_CLIP_OWNER_ON_COLOR)
             if self._page_enabled("gamebrain") else None
         )
-        for _slot, _tip in (
-            (self.clip_owner_paste, "将复制的文本和 F7 选区记入粘贴助手的剪贴板"),
-            (self.clip_owner_gamebrain, "剪贴板归属：游戏大脑"),
+        for _slot, _owner, _tip in (
+            (self.clip_owner_paste, "paste", "将复制的文本和 F7 选区记入粘贴助手的剪贴板"),
+            (self.clip_owner_gamebrain, "gamebrain", "剪贴板归属：游戏大脑"),
         ):
             if _slot is not None:
                 _slot.setToolTip(_tip)
-                try:
-                    _slot._tip_normal = _tip
-                except Exception:
-                    pass
+                _slot.setAccessibleName(_tip)
+                _slot._tip_normal = _tip
                 _slot.clicked.connect(
-                    lambda _=False, k=_slot.owner_key(): self._on_clipboard_owner_clicked(k)
+                    lambda _=False, k=_owner: self._on_clipboard_owner_clicked(k)
                 )
 
-        # 右侧给开关留空（速存 / 截图）
+        # 右侧给滑动开关留空
         for _b, _k in (
             (getattr(self, "btn_fast", None), "fast"),
             (getattr(self, "btn_quick_input", None), "quick_input"),
             (getattr(self, "btn_shot", None), "shot"),
+            (self.btn_region_rec, "region_rec"),
+            (self.btn_paste, "paste"),
         ):
             if _b is not None and self._page_enabled(_k):
                 _b.setProperty("hasLed", True)
@@ -2037,20 +1996,10 @@ class MainWindow(GlassWindow):
             self.btn_download.setProperty("hasPreBadge", True)
             self.btn_download.style().unpolish(self.btn_download)
             self.btn_download.style().polish(self.btn_download)
-        # 粘贴/游戏大脑：右侧给剪贴板归属开关留空
-        for _b in (
-            getattr(self, "btn_paste", None),
-            getattr(self, "btn_gamebrain", None),
-        ):
-            if _b is not None:
-                _b.setProperty("hasClipOwner", True)
-                _b.style().unpolish(_b)
-                _b.style().polish(_b)
-        # 区域录屏圆标较小，只略增右侧内边距
-        if self.btn_region_rec is not None:
-            self.btn_region_rec.setProperty("hasRecDot", True)
-            self.btn_region_rec.style().unpolish(self.btn_region_rec)
-            self.btn_region_rec.style().polish(self.btn_region_rec)
+        if getattr(self, "btn_gamebrain", None) is not None:
+            self.btn_gamebrain.setProperty("hasClipOwner", True)
+            self.btn_gamebrain.style().unpolish(self.btn_gamebrain)
+            self.btn_gamebrain.style().polish(self.btn_gamebrain)
 
         # ── 导航列表：统一滚动容器（支持拖拽排序）────────────────────────
         # 「下载助手」底边进度线：视频 / 音频 / 图集共用一条
@@ -2076,7 +2025,7 @@ class MainWindow(GlassWindow):
         self.nav_container.setObjectName("SideNavContainer")
         self.nav_layout = QVBoxLayout(self.nav_container)
         self.nav_layout.setContentsMargins(0, 0, 0, 0)
-        self.nav_layout.setSpacing(2)
+        self.nav_layout.setSpacing(4)
         self.nav_scroll.setWidget(self.nav_container)
         self.nav_scroll.verticalScrollBar().valueChanged.connect(self._reposition_leds)
         self.nav_scroll.verticalScrollBar().valueChanged.connect(self._sync_nav_scroll_btns)
@@ -2479,6 +2428,7 @@ class MainWindow(GlassWindow):
                 page.set_main_window(self)
                 self.page_about = getattr(page, "about_section", None)
             elif key == "paste":
+                page.capture_switch.clicked.connect(lambda _: self._on_clipboard_owner_clicked("paste"))
                 page.clipboard_history.setModel(self._clipboard_history)
                 page.clipboard_history.clicked.connect(self._copy_history_record)
                 try:
@@ -2497,6 +2447,9 @@ class MainWindow(GlassWindow):
                     cb(self._schedule_save_user_prefs)
             elif key == "img_proc":
                 page.open_station_requested.connect(lambda: self._open_page("yun"))
+                picker = getattr(self.page_overview, "color_pick_card", None)
+                if picker is not None:
+                    page.attach_color_picker(picker)
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
@@ -4194,7 +4147,8 @@ class MainWindow(GlassWindow):
         ):
             if slot is not None:
                 try:
-                    slot.setChecked(key == k)
+                    if slot.isChecked() != (key == k):
+                        slot.setChecked(key == k)
                 except Exception:
                     pass
         self._apply_clipboard_owner_to_pages(sync_now=sync_now)
@@ -4234,6 +4188,7 @@ class MainWindow(GlassWindow):
         self.set_clipboard_owner(saved, persist=False, sync_now=False)
 
     def _apply_assist_watch_slot_lock(self, locked: bool):
+        self._sync_paste_capture_switch()
         for slot in (
             getattr(self, "clip_owner_paste", None),
             getattr(self, "clip_owner_gamebrain", None),
@@ -4245,8 +4200,15 @@ class MainWindow(GlassWindow):
             except Exception:
                 log.exception("辅助粘贴锁定剪贴板归属失败")
 
+    def _sync_paste_capture_switch(self):
+        page = getattr(self, "page_paste", None)
+        if page is not None:
+            page.capture_switch.setChecked(self.get_clipboard_owner() == "paste")
+            page.capture_switch.setEnabled(not getattr(self, "_assist_watch_lock", False))
+
     def _apply_clipboard_owner_to_pages(self, *, sync_now: bool = True):
         """游戏页自行监听剪贴板，粘贴助手的记录由主窗口接收。"""
+        self._sync_paste_capture_switch()
         owner = self.get_clipboard_owner()
         brain = getattr(self, "page_gamebrain", None)
         if brain is not None and hasattr(brain, "set_clipboard_capture_enabled"):
@@ -4955,11 +4917,21 @@ class MainWindow(GlassWindow):
                 st.unpolish(btn)
                 st.polish(btn)
 
+    def _toggle_region_recording(self, on):
+        # 开关只反映实际录制状态，框选或取消时不能误亮。
+        self.led_region_rec.setChecked(not on)
+        page = self._ensure_page("region_rec")
+        if page is not None:
+            if on:
+                page._on_hotkey_start()
+            else:
+                page._on_hotkey_stop()
+
     def _on_region_rec_recording(self, recording: bool):
-        """区域录屏开始/结束 → 侧栏圆标红点显隐。"""
         led = getattr(self, "led_region_rec", None)
         if led is not None:
-            led.set_recording(bool(recording))
+            led.setToolTip("停止录制并保存" if recording else "选择录屏区域，确认后开始录制")
+            led.setChecked(recording, animated=True)
 
     def _reposition_side_prog(self, line, btn):
         """把进度线贴在指定侧栏按钮底边上（与按钮同宽，左右各缩 8px 对齐内边距）。
@@ -5134,7 +5106,7 @@ class MainWindow(GlassWindow):
             compact = self.height() < 845
             if compact != getattr(self, "_compact_nav", None):
                 self._compact_nav = compact
-                self.nav_layout.setSpacing(1 if compact else 2)
+                self.nav_layout.setSpacing(3 if compact else 4)
                 for btn in self.side_btns:
                     btn.setFixedHeight(26 if compact else 29)
             self._nav_align_timer.start(0)

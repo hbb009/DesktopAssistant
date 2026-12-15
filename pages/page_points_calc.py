@@ -12,7 +12,7 @@ from styles.style_all import (
     PAGE_COLUMN_GAP, PAGE_ROW_GAP, restyle_card_frame,
     CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
     install_card_title, theme, apply_btn_download, make_card,
-    apply_mini_button, tk, TabCorner, button_tab_qss,
+    apply_mini_button, tk, TabCorner, button_tab_qss, SegmentButton,
 )
 
 from PyQt5.QtCore import (
@@ -545,17 +545,20 @@ class _DragContainer(QWidget):
 # ── 主页面 ───────────────────────────────────────────────────────────────────
 
 class _SecsSlider(QWidget):
-    """简易秒数滑块：2px 蓝线 + 4px 小圆。左=3秒，右=60秒。"""
+    """视频时长，支持点击定位、拖动和键盘逐秒调整。"""
 
     valueChanged = pyqtSignal(int)
     MIN_S, MAX_S = 3, 60
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(8)
-        self.setMinimumWidth(78)
+        self.setFixedHeight(28)
+        self.setMinimumWidth(60)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.NoFocus)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("视频时长")
+        self.setToolTip("3–60 秒，拖动或按方向键调整")
         self._value = 10
         self._dragging = False
 
@@ -566,18 +569,19 @@ class _SecsSlider(QWidget):
         v = max(self.MIN_S, min(self.MAX_S, int(v)))
         changed = v != self._value
         self._value = v
+        self.setAccessibleDescription(f"{v} 秒")
         self.update()
         if emit and changed:
             self.valueChanged.emit(self._value)
 
     def _x_to_val(self, x: float) -> int:
-        pad = 4.0  # 半个 8px 小圆
+        pad = 8.0
         span = max(1.0, float(self.width()) - 2.0 * pad)
         t = max(0.0, min(1.0, (float(x) - pad) / span))
         return int(round(self.MIN_S + t * (self.MAX_S - self.MIN_S)))
 
     def _val_to_x(self) -> float:
-        pad = 4.0
+        pad = 8.0
         span = max(1.0, float(self.width()) - 2.0 * pad)
         t = (self._value - self.MIN_S) / float(self.MAX_S - self.MIN_S)
         return pad + t * span
@@ -606,21 +610,28 @@ class _SecsSlider(QWidget):
                 pass
         e.accept()
 
+    def keyPressEvent(self, event):
+        values = {Qt.Key_Left: self._value - 1, Qt.Key_Right: self._value + 1,
+                  Qt.Key_Home: self.MIN_S, Qt.Key_End: self.MAX_S}
+        if event.key() in values:
+            self.setValue(values[event.key()], emit=True)
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        w, h = float(self.width()), float(self.height())
-        enabled = self.isEnabled()
-        blue = QColor("#4ea1ff") if enabled else QColor("#64748B")
-        ty = h * 0.5 - 1.0
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(blue))
-        p.drawRoundedRect(QRectF(4.0, ty, max(0.0, w - 8.0), 2.0), 1.0, 1.0)
-        cx = self._val_to_x()
-        cy = h * 0.5
-        p.setBrush(QBrush(QColor("#FFFFFF") if enabled else QColor("#CBD5E1")))
-        p.setPen(QPen(blue, 1.0))
-        p.drawEllipse(QPointF(cx, cy), 4.0, 4.0)  # 8px 直径
+        p.setRenderHint(QPainter.Antialiasing)
+        cx, cy = self._val_to_x(), self.height() / 2
+        track = QColor("#555a65" if theme.is_dark else "#cbd2dd")
+        accent = QColor("#439eff" if theme.is_dark else "#087bee") if self.isEnabled() else track
+        p.setPen(QPen(track, 4, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(8, cy), QPointF(self.width() - 8, cy))
+        p.setPen(QPen(accent, 4, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(8, cy), QPointF(cx, cy))
+        p.setBrush(QColor("#ffffff") if self.isEnabled() else track)
+        p.setPen(QPen(accent, 2 if self.hasFocus() else 1))
+        p.drawEllipse(QPointF(cx, cy), 7, 7)
         p.end()
 
 
@@ -1050,21 +1061,29 @@ class PagePointsCalc(QWidget):
         self._rate_nam.finished.connect(self._on_rate_reply)
 
         # 积分用量和视频时长
-        def _stepper_btn(symbol):
-            b = QPushButton(symbol)
-            b.setObjectName("StepperBtn")
-            b.setFixedSize(44, 20)  # 高再 +4
+        def _stepper_btn(symbol, hint):
+            b = SegmentButton(symbol)
+            b.setFixedSize(26, 26)
             b.setCursor(Qt.PointingHandCursor)
+            b.setAutoRepeat(True)
+            b.setAutoRepeatInterval(100)
+            b.setToolTip(hint)
+            b.setAccessibleName(hint)
+            b.setStyleSheet("""
+                QPushButton {border:none;border-radius:13px;padding:0;
+                    background:rgba(135,145,165,38);font:600 17px 'Segoe UI';}
+                QPushButton:hover {background:rgba(65,149,255,65);}
+                QPushButton:pressed {background:#087bee;color:white;}
+                QPushButton:disabled {background:rgba(135,145,165,18);}
+            """)
             return b
 
-        self._video_secs = 10
         self.lbl_secs_display = QLabel("10 秒")
         self.lbl_secs_display.setObjectName("SecsDisplay")
         self.lbl_secs_display.setAlignment(Qt.AlignCenter)
-        self.lbl_secs_display.setFixedWidth(56)
-        self.lbl_secs_display.setFixedHeight(20)
-        self.btn_secs_dec = _stepper_btn("◀")
-        self.btn_secs_inc = _stepper_btn("▶")
+        self.lbl_secs_display.setFixedWidth(48)
+        self.btn_secs_dec = _stepper_btn("−", "减少一秒")
+        self.btn_secs_inc = _stepper_btn("+", "增加一秒")
         self.secs_slider = _SecsSlider(self)
         self.secs_slider.setValue(10)
 
@@ -1091,30 +1110,16 @@ class PagePointsCalc(QWidget):
             self.cmb_video_secs.addItem(f"{s} 秒", s)
         self.cmb_video_secs.setCurrentIndex(7)  # 10 秒
 
-        # 上：减1 / 秒数 / 加1；下：滑块贴本行底边
-        secs_row = QHBoxLayout()
-        secs_row.setContentsMargins(0, 0, 0, 0)
-        secs_row.setSpacing(2)
-        secs_row.addWidget(self.btn_secs_dec, 0, Qt.AlignVCenter)
-        secs_row.addWidget(self.lbl_secs_display, 0, Qt.AlignVCenter)
-        secs_row.addWidget(self.btn_secs_inc, 0, Qt.AlignVCenter)
-
-        # 滑块宽度对齐上方三钮
-        _secs_w = 44 + 2 + 56 + 2 + 44  # 各 +8
-        self.secs_slider.setFixedWidth(_secs_w)
-
-        secs_col = QVBoxLayout()
-        secs_col.setContentsMargins(0, 0, 0, 0)
-        secs_col.setSpacing(2)  # 三钮与滑块空隙 2px
-        secs_col.addLayout(secs_row)
-        secs_col.addWidget(self.secs_slider, 0, Qt.AlignTop)
-
         self.secs_box = QWidget()
         self.secs_box.setObjectName("SecsBox")
-        self.secs_box.setLayout(secs_col)
-        self.secs_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        # 钮 20 + 间距 2 + 滑块 8
-        self.secs_box.setFixedHeight(20 + 2 + 8)
+        self.secs_box.setFixedHeight(28)
+        secs_row = QHBoxLayout(self.secs_box)
+        secs_row.setContentsMargins(0, 0, 0, 0)
+        secs_row.setSpacing(5)
+        secs_row.addWidget(self.btn_secs_dec)
+        secs_row.addWidget(self.secs_slider, 1)
+        secs_row.addWidget(self.btn_secs_inc)
+        secs_row.addWidget(self.lbl_secs_display)
 
         self._video_dur_widgets = [self.secs_box]
 
@@ -1159,7 +1164,7 @@ class PagePointsCalc(QWidget):
         duration = _field_lbl("视频时长")
         self._video_dur_widgets.append(duration)
         grid.addWidget(duration, 2, 3)
-        grid.addWidget(self.secs_box, 2, 4, Qt.AlignLeft | Qt.AlignVCenter)
+        grid.addWidget(self.secs_box, 2, 4)
 
         # 结果与保存操作同一行。
         self.lbl_cost_image = _metric_chip("每张图片", "—")

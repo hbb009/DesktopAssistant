@@ -3,12 +3,14 @@
 from PyQt5.QtCore import Qt, QTimer, QSize, QEvent, QAbstractNativeEventFilter, QCoreApplication
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar,
-    QGroupBox, QScrollArea, QFrame, QSizePolicy, QPushButton, QApplication,
+    QButtonGroup, QScrollArea, QFrame, QSizePolicy, QPushButton, QApplication,
 )
 import ctypes
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPen
+from styles.tool_widgets import tool_icon
 import platform, shutil, sys, subprocess
 from styles.style_all import (
-    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP, SegmentButton,
     install_card_title,
     make_card,
     make_grid_row,
@@ -29,10 +31,8 @@ from utils.logger import get_logger
 
 log = get_logger(__name__)
 
-# 统一行高（像素）：环境信息 / 资源监控 两栏共用，逐行对齐。
-# 相对旧值 26 加高 2px（行距加大）；字号比全局正文 14px 小一码。
-ROW_H = 26
-OVERVIEW_ROW_H = ROW_H + 2  # 收紧行高，全页项对齐
+# 首页两列与指南高度对齐。
+OVERVIEW_ROW_H = 23
 OVERVIEW_FONT_PX = 13
 
 # 屏幕取色全局热键 Ctrl+2。id 避开速存 0x1002–0x1006、截图 0x1010、粘贴 0x1020、F7 0x1030。
@@ -83,6 +83,7 @@ class _ShrinkLabel(QLabel):
     def __init__(self, text: str = "", parent=None):
         super().__init__(parent)
         self._full = text or ""
+        self.setToolTip(self._full)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.setWordWrap(False)
@@ -168,17 +169,11 @@ class _EqualWidthRow(QWidget):
     def _col_h(self, col, half):
         if col is None:
             return 0
-        h = 1
-        # heightForWidth 在 Maximum 子项上容易偏矮，只作下限，再和 sizeHint 取大
-        if col.hasHeightForWidth():
-            h = max(h, int(col.heightForWidth(half)))
-        sh = col.sizeHint()
-        mh = col.minimumSizeHint()
-        h = max(h, int(sh.height()), int(mh.height()), int(col.minimumHeight()))
-        lay = col.layout()
-        if lay is not None:
-            h = max(h, int(lay.sizeHint().height()), int(lay.minimumSize().height()))
-        return h
+        # 流式控件按当前列宽换行，避免窄宽度下的默认 sizeHint 留出整屏空白。
+        h = col.heightForWidth(half) if col.hasHeightForWidth() else -1
+        if h <= 0:
+            h = col.sizeHint().height()
+        return max(1, h, col.minimumSizeHint().height(), col.minimumHeight())
 
     def _needed_height(self, total_w):
         half = self._half(total_w)
@@ -243,13 +238,9 @@ class _EqualWidthRow(QWidget):
 
 # 资源监控进度条：已达段颜色 / 未达轨道（浅色）
 _BAR_CHUNK = {
-    "BarGpu": "#30c86b",
     "BarVram": "#3aa0ff",
-    "BarMem": "#f0a542",
-    "BarCpu": "#9aa0ac",
     "BarTemp": "#f07f3c",
     "BarPower": "#9b59b6",
-    "BarDisk": "#ff6b6b",
 }
 
 
@@ -412,6 +403,32 @@ try:
 except Exception:
     psutil = None
 
+class _UsageRing(QProgressBar):
+    """复用监控值和无障碍进度信息，圆心显示原始读数。"""
+    def __init__(self, caption, color):
+        super().__init__()
+        self.setAccessibleName(caption)
+        self.setFixedSize(62, 62)
+        self.setRange(0, 100)
+        self.color = QColor(color)
+        self.reading = QLabel("--", self)
+        self.reading.setGeometry(self.rect())
+        self.reading.setAlignment(Qt.AlignCenter)
+        self.reading.setStyleSheet("background:transparent;border:none;font:600 14px 'Segoe UI';")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect().adjusted(5, 5, -5, -5)
+        track = QColor(self.color)
+        track.setAlpha(49 if theme.is_dark else 35)
+        painter.setPen(QPen(track, 5))
+        painter.drawEllipse(rect)
+        if self.value() > 0:
+            painter.setPen(QPen(self.color, 5, Qt.SolidLine, Qt.RoundCap))
+            painter.drawArc(rect, 90 * 16, -round(self.value() * 57.6))
+
+
 class PageOverview(QWidget):
     # ===== 窗口高度 BUG 防护（与截图/速存/时区汇率页同一套路）=====
     # FlowLayout / wordWrap 会让整页 hasHeightForWidth()=True，Qt 拖窗口时抬高推荐高度。
@@ -435,16 +452,49 @@ class PageOverview(QWidget):
         super().__init__()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        outer.setSpacing(PAGE_ROW_GAP)
+        self._tabs = QButtonGroup(self)
+        strip = QFrame()
+        strip.setObjectName("OverviewTabs")
+        strip.setStyleSheet("""
+            QFrame#OverviewTabs {background:rgba(145,150,165,40);border:none;border-radius:16px;}
+            QFrame#OverviewTabs QPushButton {background:transparent;border:none;border-radius:15px;
+                padding:0;font-size:13px;font-weight:500;}
+            QFrame#OverviewTabs QPushButton:hover {background:rgba(145,160,185,54);}
+            QFrame#OverviewTabs QPushButton:checked {background:rgba(145,160,185,105);}
+        """)
+        buttons = QHBoxLayout(strip)
+        buttons.setContentsMargins(2, 2, 2, 2)
+        buttons.setSpacing(2)
+        for index, (name, icon) in enumerate((
+            ("系统状态", "history"), ("工具设置", "options"), ("保存下载", "folder"),
+            ("模型组件", "text"),
+        )):
+            btn = SegmentButton(QIcon(tool_icon(icon, 16)), name)
+            btn.setAccessibleName(name)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedHeight(30)
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            self._tabs.addButton(btn, index)
+            buttons.addWidget(btn, 1)
+        strip.setMaximumWidth(440)
+        outer.addWidget(strip)
 
-        # 原教程区改为设置卡后内容变高，整体包一层滚动区
         scroll = QScrollArea(self)
         scroll.setObjectName("OverviewScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        # 垂直：保留滚轮滚动，隐藏滚动条
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.verticalScrollBar().setStyleSheet("""
+            QScrollBar:vertical {background:transparent;width:5px;margin:0;}
+            QScrollBar::handle:vertical {background:rgba(145,150,165,126);border-radius:2px;min-height:28px;}
+            QScrollBar::handle:vertical:hover {background:rgba(145,150,165,210);}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transparent;}
+        """)
         scroll.setAttribute(Qt.WA_StyledBackground, True)
         scroll.setStyleSheet(
             "QScrollArea#OverviewScroll{background:transparent;border:none;}"
@@ -471,39 +521,25 @@ class PageOverview(QWidget):
         root.setSpacing(PAGE_ROW_GAP)
         root.setAlignment(Qt.AlignTop)
 
-        # 整页通栏左右两列（顶对齐）：
-        # 左：功能与说明 → 热键占用 → 公共保存 → 白名单 → 环境信息
-        # 右：界面缩放 → 屏幕取色 → 看图器 → 文件阅读器 → 数据管理 → 模型 → 组件 → 资源监控
-        left_wrap = QWidget()
-        left_wrap.setObjectName("OverviewLeftCol")
-        left_wrap.setMinimumWidth(0)
-        left_wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        left_col = QVBoxLayout(left_wrap)
-        left_col.setContentsMargins(0, 0, 0, 0)
-        left_col.setSpacing(PAGE_ROW_GAP)
-        left_col.setAlignment(Qt.AlignTop)
+        self._scroll = scroll
+        self._rows = []
+        self._positions = {}
+        self._current = 0
 
-        right_wrap = QWidget()
-        right_wrap.setObjectName("OverviewRightCol")
-        right_wrap.setMinimumWidth(0)
-        right_wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        right_col = QVBoxLayout(right_wrap)
-        right_col.setContentsMargins(0, 0, 0, 0)
-        right_col.setSpacing(PAGE_ROW_GAP)
-        right_col.setAlignment(Qt.AlignTop)
+        def columns():
+            row = _EqualWidthRow(spacing=PAGE_COLUMN_GAP)
+            sides = [QWidget(), QWidget()]
+            for side in sides:
+                layout = QVBoxLayout(side)
+                layout.setContentsMargins(0, 0, 0, 0)
+                layout.setSpacing(PAGE_ROW_GAP)
+                layout.setAlignment(Qt.AlignTop)
+            row.set_columns(*sides)
+            row.setVisible(False)
+            root.addWidget(row, 0, Qt.AlignTop)
+            self._rows.append(row)
+            return tuple(side.layout() for side in sides)
 
-        cols_row = _EqualWidthRow(spacing=PAGE_COLUMN_GAP)
-        cols_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        cols_row.set_columns(left_wrap, right_wrap)
-        self._cols_row = cols_row
-        root.addWidget(cols_row, 0, Qt.AlignTop)
-
-        def _apply_new_title(box: QGroupBox):
-            box.setProperty("titleClass", "newTitle1")   # 让 QSS 命中“新标题1”
-            box.style().unpolish(box); box.style().polish(box)  # 立即刷新样式
-
-        # v9.9.2：这几张卡片改用内联样式画外观（见 style_common.make_card 的注释），
-        # 不再吃全局 QSS 级联，所以主题切换时要自己收集控件引用、手动重刷。
         self._theme_frames = []          # 卡片外框（背景/边框）
         self._theme_titles = []          # 标题 QLabel
         self._theme_primary_labels = []  # 资源监控·第1列标签（常规字重）
@@ -511,9 +547,39 @@ class PageOverview(QWidget):
         self._theme_secondary_bold = []    # 环境信息·字段名
         self._theme_secondary_plain = []   # 环境信息·字段值
 
-        # 左：环境信息
-        # v9.9.2：改用 make_card() —— 无原生标题/无隐藏预留高度的 QFrame，
-        # 避免 QGroupBox 原生标题机制在不同卡片上留白不一致的问题。
+        self._dashboard = make_card("CardUsage")
+        self._theme_frames.append(self._dashboard)
+        dashboard = QVBoxLayout(self._dashboard)
+        dashboard.setContentsMargins(12, 7, 12, 6)
+        dashboard.setSpacing(4)
+        self._theme_titles.append(install_card_title(self._dashboard, dashboard, "资源监控"))
+        rings = QHBoxLayout()
+        dashboard.addLayout(rings)
+        rings.setSpacing(4)
+
+        def gauge(title, color):
+            column = QVBoxLayout()
+            column.setSpacing(2)
+            ring = _UsageRing(title, color)
+            column.addWidget(ring, 0, Qt.AlignCenter)
+            label = QLabel(title)
+            label.setAlignment(Qt.AlignCenter)
+            self._theme_primary_labels.append(label)
+            column.addWidget(label)
+            rings.addLayout(column, 1)
+            return ring, ring.reading
+
+        self.bar_cpu, self.txt_cpu = gauge("CPU", "#3395ff")
+        self.bar_mem, self.txt_mem = gauge("内存", "#ac79f5")
+        self.bar_gpu, self.txt_gpu = gauge("GPU", "#27c78a")
+        self.bar_disk, self.txt_disk = gauge("系统盘", "#ff9f30")
+
+        status, guide = columns()
+        tools, photos = columns()
+        save_paths, downloads = columns()
+        models, components = columns()
+        self._cols_row = self._rows[1]  # 热键清单异步更新时检查所在列高度
+
         card_env = make_card("CardEnv")
         card_env.setMinimumWidth(0)
         self._theme_frames.append(card_env)
@@ -523,10 +589,6 @@ class PageOverview(QWidget):
         _env_box.setSpacing(0)
         self._theme_titles.append(install_card_title(card_env, _env_box, "环境信息"))
 
-        # 环境信息正文：
-        #  - 左列字段名去掉「：」
-        #  - 右列从本区宽度 20% 处起左对齐（stretch 1:4）
-        #  - 字号减一码；行高 = OVERVIEW_ROW_H（与资源监控项对齐）
         for label_text, value_text in self._env_fields():
             row_widget, row_lay = make_grid_row(OVERVIEW_ROW_H, spacing=0)
             row_widget.setMinimumWidth(0)
@@ -538,21 +600,19 @@ class PageOverview(QWidget):
                 f"font-weight:600; font-size:{OVERVIEW_FONT_PX}px;"
             )
             val = _ShrinkLabel(value_text)
-            val.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             val.setStyleSheet(
                 f"background:transparent; color:{content_secondary_color()}; "
                 f"font-size:{OVERVIEW_FONT_PX}px;"
             )
-            # 1:4 → 右列起点落在当前区 20% 处
-            row_lay.addWidget(lab, 1)
-            row_lay.addWidget(val, 4)
+            lab.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+            lab.setFixedWidth(68)
+            row_lay.addWidget(lab)
+            row_lay.addWidget(val, 1)
             _env_box.addWidget(row_widget)
             self._theme_secondary_bold.append(lab)
             self._theme_secondary_plain.append(val)
 
-        # 环境信息卡先建好，稍后沉到页面最底部。
-
-        # 右：资源监控 —— 卡片
         card_res = make_card("CardRes")
         card_res.setMinimumWidth(0)
         self._theme_frames.append(card_res)
@@ -560,13 +620,8 @@ class PageOverview(QWidget):
         res_layout = QVBoxLayout(card_res)
         res_layout.setContentsMargins(CARD_LEFT_GAP, 8, CARD_RIGHT_GAP, 8)
         res_layout.setSpacing(0)
-        self._theme_titles.append(install_card_title(card_res, res_layout, "资源监控"))
+        self._theme_titles.append(install_card_title(card_res, res_layout, "显卡状态"))
 
-        # 资源监控卡先建好，稍后沉到页面最底部。
-
-        # 资源监控：与环境信息同规格
-        #  - 左列去掉「：」、常规字重（不加粗）；右列从 20% 处起（stretch 1:4）
-        #  - 字号减一码；行高 OVERVIEW_ROW_H，与左侧逐行对齐
         def meter_row(label_text: str):
             row_widget, row = make_grid_row(OVERVIEW_ROW_H, spacing=0)
             row_widget.setMinimumWidth(0)
@@ -610,7 +665,9 @@ class PageOverview(QWidget):
             right_l.addWidget(bar, 1)
             right_l.addWidget(num, 0)
 
-            row.addWidget(lab, 1)
+            lab.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+            lab.setFixedWidth(68)
+            row.addWidget(lab)
             row.addWidget(right, 4)
 
             res_layout.addWidget(row_widget)
@@ -618,25 +675,16 @@ class PageOverview(QWidget):
             self._theme_primary_nums.append(num)
             return bar, num
 
-        # 7 个指标条（标签已去「：」）；objectName 后立即刷内联轨道样式
-        self._meter_bars = []  # (bar, chunk_color) 供主题切换重刷
-
-        def _bind_bar(bar: QProgressBar, name: str):
+        self._meter_bars = []
+        def metric(title, name):
+            bar, number = meter_row(title)
             bar.setObjectName(name)
-            chunk = _BAR_CHUNK[name]
-            _apply_meter_bar_style(bar, chunk)
-            self._meter_bars.append((bar, chunk))
-            return bar
+            self._meter_bars.append((bar, _BAR_CHUNK[name]))
+            return bar, number
 
-        self.bar_gpu,   self.txt_gpu   = meter_row("GPU使用率"); _bind_bar(self.bar_gpu, "BarGpu")
-        self.bar_vram,  self.txt_vram  = meter_row("显存使用");  _bind_bar(self.bar_vram, "BarVram")
-        self.bar_mem,   self.txt_mem   = meter_row("内存使用");  _bind_bar(self.bar_mem, "BarMem")
-        self.bar_cpu,   self.txt_cpu   = meter_row("CPU使用");   _bind_bar(self.bar_cpu, "BarCpu")
-        self.bar_temp,  self.txt_temp  = meter_row("GPU温度");   _bind_bar(self.bar_temp, "BarTemp")
-        self.bar_power, self.txt_power = meter_row("GPU功耗");   _bind_bar(self.bar_power, "BarPower")
-        self.bar_disk,  self.txt_disk  = meter_row("硬盘使用");  _bind_bar(self.bar_disk, "BarDisk")
-
-        # 同理：资源监控也不再内部撑高，贴合 7 行内容本身的高度即可。
+        self.bar_vram, self.txt_vram = metric("显存使用", "BarVram")
+        self.bar_temp, self.txt_temp = metric("温度", "BarTemp")
+        self.bar_power, self.txt_power = metric("功耗", "BarPower")
 
         # 集显利用率读取器（仅 Windows 且无 NVIDIA 时兜底使用）
         self._pdh_gpu = None
@@ -648,13 +696,20 @@ class PageOverview(QWidget):
 
         # 检测显卡名称（监控占位/日志用）
         self._gpu_name = _detect_gpu_name()
+        gpu = _ShrinkLabel(self._gpu_name or "未识别显卡")
+        gpu.setFixedHeight(OVERVIEW_ROW_H)
+        self._theme_secondary_plain.append(gpu)
+        res_layout.insertWidget(1, gpu)
 
-        # 屏幕取色在界面缩放下面（点按钮后再点屏幕，HEX 进剪贴板，卡片保留 RGB）
+        # 屏幕取色：HEX 进剪贴板，卡片保留 RGB。
         self._color_overlay = None
         self._picked_rgb = None
         card_pick = make_card("CardColorPick")
         card_pick.setMinimumWidth(0)
-        self._theme_frames.append(card_pick)
+        # 总览在启动时创建，始终负责全局热键。图片处理首次打开时接收取色卡。
+        self.color_pick_card = card_pick
+        card_pick.setParent(self)
+        card_pick.hide()
         pick_box = QVBoxLayout(card_pick)
         pick_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         pick_box.setSpacing(6)
@@ -662,7 +717,11 @@ class PageOverview(QWidget):
         pick_title_row.setContentsMargins(0, 0, 0, 0)
         pick_title_row.setSpacing(8)
         pick_title = install_card_title(card_pick, pick_title_row, "屏幕取色", gap=0)
-        self._theme_titles.append(pick_title)
+        self._pick_title = pick_title
+        icon = QLabel()
+        icon.setPixmap(tool_icon("camera", 18))
+        icon.setFixedSize(18, 18)
+        pick_title_row.insertWidget(0, icon)
         pick_title_row.addStretch(1)
         from ui_main import SideToggleSwitch
         self.sw_color_hotkey = SideToggleSwitch(on_color="#38bdf8", parent=card_pick)
@@ -722,35 +781,58 @@ class PageOverview(QWidget):
         line.addWidget(self._color_value, 0, Qt.AlignVCenter)
         line.addWidget(self._color_swatch, 0, Qt.AlignVCenter)
         pick_box.addLayout(line)
-        self._style_color_pick_value()
+        theme.changed.connect(self._refresh_picker_theme)
+        self._refresh_picker_theme()
         self._color_hotkey_ok = False
         self._color_hotkey_filter = None
-        right_col.addWidget(card_pick, 0, Qt.AlignTop)
         QTimer.singleShot(0, self._bind_color_hotkey)
 
-        # 设置 + 白名单/组件/热键 都进整页两列；环境/资源挂各列底部
-        self.settings_section = SettingsSection(self)
-        try:
-            scale_card = self.settings_section.take_scale_card()
-        except Exception:
-            log.exception("取出界面缩放卡失败")
-            scale_card = None
-        if scale_card is not None:
-            right_col.insertWidget(0, scale_card, 0, Qt.AlignTop)
         from pages.page_about import PageAbout
-        self.about_section = PageAbout(embedded=True)
-        # 公共保存：从设置右栏挪到左栏热键占用下方
-        try:
-            self.about_section.attach_public_save_card(
-                self.settings_section.take_public_save_card()
-            )
-        except Exception:
-            pass
-        self.settings_section.install_into(left_col, right_col)
-        self.about_section.install_into(left_col, right_col)
+        settings = self.settings_section = SettingsSection(self)
+        about = self.about_section = PageAbout(embedded=True)
+        status.addWidget(self._dashboard)
+        status.addWidget(card_env)
+        status.addWidget(card_res)
+        status.addWidget(settings.take_scale_card())
+        save_paths.addWidget(settings.take_public_save_card())
+        settings.install_into(guide, photos)
+        about.install_into(tools, components)
 
-        left_col.addWidget(card_env, 0, Qt.AlignTop)
-        right_col.addWidget(card_res, 0, Qt.AlignTop)
+        # 移动原有卡片，保持设置、下载进度和快捷键的信号连接。
+        def move(panel, name, target):
+            card = panel.findChild(QFrame, name, Qt.FindDirectChildrenOnly)
+            target.addWidget(card)
+
+        tools.insertWidget(0, settings.left_panel.findChild(QFrame, "CardMdReader", Qt.FindDirectChildrenOnly))
+        move(settings.left_panel, "CardAboutInfo", save_paths)
+        downloads.setAlignment(Qt.Alignment())
+        move(about.left_panel, "CardAboutAutoDl", downloads)
+        move(about.right_panel, "CardAboutModels", models)
+        icons = {
+            "CardUsage": "history", "CardEnv": "options", "CardRes": "image",
+            "CardAboutScale": "preview", "CardAboutInfo": "folder",
+            "CardPhotoViewer": "image", "CardMdReader": "text", "CardPublicSave": "folder",
+            "CardAboutModels": "options", "CardAboutComponents": "history",
+            "CardAboutHotkeys": "keyboard", "CardAboutAutoDl": "preview",
+        }
+        for name, kind in icons.items():
+            card = host.findChild(QFrame, name)
+            head = card.findChild(QWidget, "CardTitleHead", Qt.FindDirectChildrenOnly) if card else None
+            if head is not None:
+                line = head.layout()
+                line.setDirection(QHBoxLayout.LeftToRight)
+            elif card and name in ("CardAboutInfo", "CardAboutAutoDl", "CardAboutHotkeys"):
+                line = card.layout().itemAt(0).layout()
+            else:
+                continue
+            if line is not None:
+                line.setSpacing(6)
+                glyph = QLabel()
+                glyph.setPixmap(tool_icon(kind, 18))
+                glyph.setFixedSize(18, 18)
+                line.insertWidget(0, glyph)
+        self._tabs.buttonClicked[int].connect(self._select_tab)
+        self._select_tab(0)
 
         # 定时刷新（每 1s）
         self.timer = QTimer(self); self.timer.timeout.connect(self._tick)
@@ -759,6 +841,23 @@ class PageOverview(QWidget):
         # v9.9.2：这几张卡片改用内联样式画外观，不再随全局 QSS 自动换肤，
         # 所以要监听主题切换信号，手动重刷一遍配色（背景/边框/标题/正文）。
         theme.changed.connect(self._apply_theme)
+        self._theme_pending = True
+
+    def _select_tab(self, index):
+        bar = self._scroll.verticalScrollBar()
+        self._positions[self._current] = bar.value()
+        self._current = index
+        self._tabs.button(index).setChecked(True)
+        for i, row in enumerate(self._rows):
+            row.setVisible(i == index)
+        self.relayout_columns()
+        self._scroll.widget().layout().activate()
+        # 等滚动区按新分页的高度更新范围，再恢复该页的阅读位置。
+        QTimer.singleShot(0, self._restore_position)
+
+    def _restore_position(self):
+        self._scroll.verticalScrollBar().setValue(self._positions.get(self._current, 0))
+
 
     def shutdown(self):
         """主窗口关窗：停资源监控定时器。"""
@@ -781,6 +880,11 @@ class PageOverview(QWidget):
                 t.stop()
             except Exception:
                 pass
+
+    def _refresh_picker_theme(self, *_):
+        restyle_card_frame(self.color_pick_card)
+        restyle_card_title(self._pick_title)
+        self._style_color_pick_value()
 
     def _paint_swatch(self, swatch: QFrame, fill: str, border: str):
         if swatch is None:
@@ -1034,7 +1138,6 @@ class PageOverview(QWidget):
         about = getattr(self, "about_section", None)
         if about is not None and hasattr(about, "restyle_theme"):
             about.restyle_theme()
-        self._style_color_pick_value()
 
     # ---------------- internal ----------------
     def _env_fields(self):
@@ -1056,8 +1159,7 @@ class PageOverview(QWidget):
             du = shutil.disk_usage(root_drive)
             disk_total = round(du.total / (1024**3))
             disk_free  = round(du.free  / (1024**3))
-            disk_used  = disk_total - disk_free
-            disk_line  = f"{disk_free} GB 可用 / 共 {disk_total} GB（已用 {disk_used} GB）"
+            disk_line = f"{disk_free} GB 可用 / 共 {disk_total} GB"
         except Exception:
             disk_line = "未知"
 
@@ -1066,8 +1168,8 @@ class PageOverview(QWidget):
         return [
             ("设备名",     node),
             ("处理器",     cpu),
-            ("机带 RAM",   f"{ram_gb} GB"),
-            ("系统类型",   f"64 位操作系统，基于 {arch} 的处理器"),
+            ("内存",   f"{ram_gb} GB"),
+            ("系统架构",   f"{platform.architecture()[0]} · {arch}"),
             ("系统版本",   f"Windows {sys_release} {sys_version}"),
             ("Python",    py),
             ("磁盘空间",   disk_line),
@@ -1084,7 +1186,7 @@ class PageOverview(QWidget):
 
     def relayout_columns(self):
         """热键占用等异步内容填入后，按新 sizeHint 重切两列高度。"""
-        row = getattr(self, "_cols_row", None)
+        row = self._rows[self._current]
         if row is None:
             return
         try:
@@ -1187,7 +1289,7 @@ class PageOverview(QWidget):
 
     def _tick(self):
         """每 1s 刷新资源数据：GPU(优先 nvidia-smi) + CPU/内存/磁盘(psutil)"""
-        if not self.isVisible():
+        if not self.isVisible() or self._current != 0:
             return
         # ========= GPU（来自 nvidia-smi）=========
         info = self._query_nvidia()
@@ -1251,6 +1353,7 @@ class PageOverview(QWidget):
                 root_drive = home.drive + "\\" if getattr(home, "drive", "") else "/"
                 du = psutil.disk_usage(root_drive)
                 disk_pct = int(du.percent)
+                self.bar_disk.setToolTip(f"已用 {du.used / 1024**3:.1f} GB / 共 {du.total / 1024**3:.1f} GB")
                 self.bar_disk.setValue(disk_pct)
                 self.txt_disk.setText(f"{disk_pct}%")
             except Exception:

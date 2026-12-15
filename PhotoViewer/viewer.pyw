@@ -353,7 +353,7 @@ def snap_hit(rel_x, rel_y, w, h, border, title_h, caption_on, zoomed, fullscreen
             return HTMAXBUTTON
         if w-b-3*CAP_W <= rel_x < w-b:
             return None
-        tools = _ZoomStrip.visible_width(w)
+        tools = _RotationStrip.visible_width(w)
         if tools and w-b-3*CAP_W-tools-8 <= rel_x < w-b-3*CAP_W:
             return None
         return HTCAPTION
@@ -512,18 +512,15 @@ def save_win(x, y, w, h):
     except Exception:
         pass
 
-class _ZoomStrip(tk.Canvas):
-    """缩放、全屏和左右旋转。"""
-    RANGES = ((0, 30), (30, 82), (82, 112), (120, 186), (194, 226), (226, 258))
+class _RotationStrip(tk.Canvas):
+    """Title bar rotation controls."""
+    RANGES = ((0, 32), (32, 64))
     WIDTH = RANGES[-1][1]
     HEIGHT = 26
 
     @classmethod
     def visible_width(cls, width):
-        # 竖图贴合窗口后仍能转回来。窄标题栏只显示最右侧旋转组。
-        if width >= 480:
-            return cls.WIDTH
-        return cls.WIDTH - cls.RANGES[4][0] if width >= 240 else 0
+        return cls.WIDTH if width >= 240 else 0
 
     def __init__(self, parent, actions):
         super().__init__(parent, width=self.WIDTH, height=self.HEIGHT, bg=TITLE_BG,
@@ -575,24 +572,15 @@ class _ZoomStrip(tk.Canvas):
             img = Image.new('RGB', (4*self.WIDTH, 4*self.HEIGHT), TITLE_BG)
             d = ImageDraw.Draw(img)
             ink = '#faf9fc'
-            for x, end in ((0,112), (120,186), (194,258)):
-                d.rounded_rectangle((4*x+2, 2, 4*end-3, 101), radius=46,
-                                    fill='#48464d', outline='#65636a', width=3)
+            d.rounded_rectangle((2, 2, 4*self.WIDTH-3, 101), radius=46,
+                                fill='#48464d', outline='#65636a', width=3)
             if self.hot is not None:
                 left, right = self.RANGES[self.hot]
                 d.rounded_rectangle((4*left+4, 5, 4*right-5, 98), radius=42,
                                     fill='#797680' if key[1] else '#605e67')
-            for x in (30,82,226):
-                d.line((4*x, 26, 4*x, 78), fill='#73717a', width=3)
-            for x in (15,97):
-                d.rounded_rectangle((4*x-21,49,4*x+21,55), radius=3, fill=ink)
-            d.rounded_rectangle((385,31,391,73), radius=3, fill=ink)
-            for dx in (-1,1):
-                for dy in (-1,1):
-                    x, y = 550+dx*23, 52+dy*21
-                    d.line([(x-dx*16,y),(x,y),(x,y-dy*16)], fill=ink, width=6)
+            d.line((128, 26, 128, 78), fill='#73717a', width=3)
             # 以左右镜像的圆弧和箭头表示逆时针、顺时针。
-            for cx, direction in ((210, -1), (242, 1)):
+            for cx, direction in ((16, -1), (48, 1)):
                 x = cx * 4
                 start, end = (0, 298) if direction == 1 else (242, 540)
                 d.arc((x-24, 28, x+24, 76), start, end, fill=ink, width=6)
@@ -602,8 +590,6 @@ class _ZoomStrip(tk.Canvas):
                 img.resize((self.WIDTH,self.HEIGHT), Image.Resampling.LANCZOS), master=self)
         self.delete('all')
         self.create_image(0, 0, image=self.images[key], anchor='nw')
-        self.create_text(56, 13, text='100%', font=('Segoe UI', -13), fill='#faf9fc')
-        self.create_text(163, 13, text='全屏', font=('Microsoft YaHei UI', -13), fill='#faf9fc')
 
 
 class Viewer:
@@ -911,10 +897,8 @@ class Viewer:
             anchor='center', bd=0, padx=0, pady=0, highlightthickness=0,
         )
         self.title_lbl = lbl
-        self.zoom_tools = tk.Frame(bar, bg=TITLE_BG)
-        _ZoomStrip(self.zoom_tools, (
-            lambda: self.setzoom(self._shown_scale / 1.15), self.actual_size,
-            lambda: self.setzoom(self._shown_scale * 1.15), self.fs,
+        self.rotation_tools = tk.Frame(bar, bg=TITLE_BG)
+        _RotationStrip(self.rotation_tools, (
             lambda: self.rotate(-1), lambda: self.rotate(1),
         )).place(relx=1, anchor="ne")
         self._layout_title(TITLE)
@@ -934,7 +918,7 @@ class Viewer:
     def _title_span(self, bar_w):
         left = self._snap_border + 28
         right = self._snap_border + 3*CAP_W + 8
-        tools = _ZoomStrip.visible_width(bar_w)
+        tools = _RotationStrip.visible_width(bar_w)
         if tools:
             right += tools + 8
         # Keep the name centred when room permits, otherwise use the free span.
@@ -962,11 +946,11 @@ class Viewer:
         lbl.place_configure(x=left, y=0, width=avail, height=TITLE_H, anchor='nw', relx=0, rely=0)
 
     def _on_title_resize(self, e=None):
-        tools = _ZoomStrip.visible_width(self.title_bar.winfo_width())
+        tools = _RotationStrip.visible_width(self.title_bar.winfo_width())
         if tools:
-            self.zoom_tools.place(width=tools, height=_ZoomStrip.HEIGHT, relx=1, x=-self._snap_border-3*CAP_W-8, rely=.5, anchor="e")
+            self.rotation_tools.place(width=tools, height=_RotationStrip.HEIGHT, relx=1, x=-self._snap_border-3*CAP_W-8, rely=.5, anchor="e")
         else:
-            self.zoom_tools.place_forget()
+            self.rotation_tools.place_forget()
         self._refresh_title()
 
     def _refresh_title(self):

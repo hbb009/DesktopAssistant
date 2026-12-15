@@ -93,7 +93,7 @@ def brief_speak_note(text):
 
 
 PILL_MIN = 48
-PILL_W = 16
+PILL_W = 5
 PILL_GAP = 8
 TREE_W = 204
 # Obsidian 的整页缩放：每一档是上一档的 1.2 倍，停在 50% 和 300%。
