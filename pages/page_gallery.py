@@ -8,10 +8,12 @@ import queue
 import re
 import time
 import html as html_lib
+from functools import wraps
 from collections import OrderedDict
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
 
+from utils.pre_download import is_forced_retry, remember_download, report_download_failure
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QSize, QRectF, QPointF
 from PyQt5.QtGui import QTextCursor, QIcon, QPixmap, QPainter, QColor, QPen, QBrush
 from PyQt5.QtWidgets import (
@@ -4149,6 +4151,10 @@ class GalleryNameCard(QFrame):
             fg = tk("text_dim")
             bd = tk("border_soft")
             weight = "400"
+        style = (bg, fg, bd, weight, self._downloaded)
+        if getattr(self, "_card_style", None) == style:
+            return
+        self._card_style = style
         # 仅已下载灰卡可点切换；未下载用箭头光标，避免「能点」的错觉
         self.setCursor(Qt.PointingHandCursor if not self._downloaded else Qt.ArrowCursor)
         self.setStyleSheet(
@@ -4348,7 +4354,7 @@ def _should_skip_by_record(page, name: str, *, note_continue: bool = True) -> bo
     关开关或序列补全（_bypass_record）时不跳过。
     关开关但记录命中时，note_continue=True 会打一条「继续」日志。
     """
-    if getattr(page, "_bypass_record", False):
+    if getattr(page, "_bypass_record", False) or is_forced_retry(page):
         return False
     key = (getattr(page, "_record_key", "") or "").strip()
     label = (name or "").strip()
@@ -4766,78 +4772,65 @@ def _gallery_relayout_cards(page):
         pass
 
 
+def _batch_card_layout(fn):
+    """批量显示卡片时，避免 Qt 每显示一张都重排整个列表。"""
+    @wraps(fn)
+    def update(page, *args, **kwargs):
+        layout = page._card_layout
+        if not layout.isEnabled():
+            return fn(page, *args, **kwargs)
+        layout.setEnabled(False)
+        try:
+            return fn(page, *args, **kwargs)
+        finally:
+            layout.setEnabled(True)
+            layout.invalidate()
+            _schedule_card_layout(page)
+    return update
+
+
+def _schedule_card_layout(page):
+    """同一轮连续到达的图片只排版一次，定时器随页面销毁。"""
+    timer = getattr(page, "_card_layout_timer", None)
+    if timer is None:
+        timer = page._card_layout_timer = QTimer(page)
+        timer.setSingleShot(True)
+        timer.timeout.connect(page._relayout_name_cards)
+    if not timer.isActive():
+        timer.start(0)
+
+
 def _gallery_push_pending_card(page, item: dict):
-    """下载队列里多一张还没落盘的图，图源列表就多一张卡。"""
+    """保留流式任务的全部图源，已完成项由复选框控制可见性。"""
     if not isinstance(item, dict):
-        return None
+        return
     name = str(item.get("name") or item.get("index") or "").strip()
     if not name:
-        return None
-    by = getattr(page, "_card_by_name", None)
-    if not isinstance(by, dict):
-        page._card_by_name = {}
-        by = page._card_by_name
-    if name in by:
-        return by[name]
-    stems = getattr(page, "_stream_stems", None)
-    if stems is not None and _stem_hit(stems, name):
-        return None
+        return
+    done = _stem_hit(page._stream_stems, name)
+    card = page._card_by_name.get(name)
+    if card is not None:
+        if done and not card._downloaded:
+            _gallery_mark_done(page, name)
+        return
     card = GalleryNameCard(item)
-    card.set_downloaded(False)
-    card.set_selected(True)
-    if not isinstance(getattr(page, "_name_cards", None), list):
-        page._name_cards = []
+    if done:
+        card.set_downloaded(True)
     page._name_cards.append(card)
-    by[name] = card
-    lay = getattr(page, "_card_layout", None)
-    if lay is not None:
-        lay.addWidget(card)
-    # 父控件已经显示时，setParent 会把新卡藏起来。
-    # FlowLayout 会跳过隐藏项，列表高度就停在空白，看起来像没卡。
-    card.show()
-    try:
-        page._relayout_name_cards()
-    except Exception:
-        pass
-    return card
+    page._card_by_name[name] = card
+    page._card_layout.addWidget(card)
+    card.setVisible(not (done and page.chk_hide_done.isChecked()))
+    _schedule_card_layout(page)
 
 
-def _gallery_drop_done_card(page, name: str) -> bool:
-    """这一张已经下完：从列表拿走，后面的卡补上。"""
-    name = str(name or "").strip()
-    if not name:
-        return False
-    by = getattr(page, "_card_by_name", None) or {}
-    card = by.get(name)
+def _gallery_mark_done(page, name):
+    card = page._card_by_name.get(str(name or "").strip())
     if card is None:
-        return False
-    try:
-        del page._card_by_name[name]
-    except Exception:
-        pass
-    names = getattr(page, "_name_cards", None)
-    if isinstance(names, list):
-        try:
-            names.remove(card)
-        except ValueError:
-            pass
-    lay = getattr(page, "_card_layout", None)
-    if lay is not None:
-        try:
-            lay.removeWidget(card)
-        except Exception:
-            pass
-    try:
+        return
+    card.set_downloaded(True)
+    if page.chk_hide_done.isChecked():
         card.hide()
-        card.setParent(None)
-        card.deleteLater()
-    except Exception:
-        pass
-    try:
-        page._relayout_name_cards()
-    except Exception:
-        pass
-    return True
+        _schedule_card_layout(page)
 
 
 class _GalleryEHentaiPage(QWidget):
@@ -5640,12 +5633,13 @@ class _GalleryEHentaiPage(QWidget):
             stream_images=stream,
             local_complete_fn=_disk_complete if stream else None,
             record_key=self._record_key if (
-                not fill_names and not self._bypass_record
+                not fill_names and not self._bypass_record and not is_forced_retry(self)
                 and not getattr(self, "_refetch_complete", False) and _record_skip_enabled(self)
             ) else "",
             known_titles=self._confirmed_titles,
         )
         tag_batch_worker(self, self._parse_worker)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -5695,6 +5689,7 @@ class _GalleryEHentaiPage(QWidget):
         self._stream_suppress = False
         return True
 
+    @_batch_card_layout
     def _flush_stream_buffer(self) -> None:
         items = list(getattr(self, "_stream_buffer", None) or [])
         self._stream_buffer = []
@@ -5801,8 +5796,9 @@ class _GalleryEHentaiPage(QWidget):
             return
         _gallery_push_pending_card(self, item)
 
+    @_batch_card_layout
     def _sync_stream_cards(self, images: list):
-        """解析收口只补还没落盘、列表里也没有的页。已经刷掉的不要再画回来。"""
+        """解析结束时补齐卡片并同步磁盘状态。"""
         stems = folder_image_stems(self._gallery_dir())
         self._stream_stems = stems
         for it in images or []:
@@ -6533,12 +6529,13 @@ class _GalleryEHentaiPage(QWidget):
         self._log("目录已下全：将覆盖已有同名文件", "warn")
         return {"title": title, "skip_existing": False}
 
+    @_batch_card_layout
     def _mark_all_cards_for_redownload(self):
         """覆盖模式：全部亮起，当作未下载。"""
         for card in getattr(self, "_name_cards", []) or []:
             try:
                 card.set_downloaded(False)
-                card.set_selected(True)
+                card.show()
             except Exception:
                 pass
         self._update_action_buttons()
@@ -6836,6 +6833,8 @@ class _GalleryEHentaiPage(QWidget):
         self._last_batch_note = "失败"
         self._last_failed = []
         self.btn_sel_dl.setEnabled(False)
+        if not self._cancel[0]:
+            report_download_failure(self)
         self._set_status("解析失败 ✗", tk("err"))
         self._log("━" * 36, "err")
         for line in (msg or "").split("\n"):
@@ -6865,11 +6864,11 @@ class _GalleryEHentaiPage(QWidget):
             self._report_unified_batch_result(False, note="失败")
         self._log("━" * 36, "err")
 
+    @_batch_card_layout
     def _toggle_hide_done(self):
         hide = self.chk_hide_done.isChecked()
         for c in (self._name_cards or []):
-            if getattr(c, "_downloaded", False):
-                c.setVisible(not hide)
+            c.setVisible(not (hide and c._downloaded))
         self._relayout_name_cards()
 
     def _sync_card_selection_ui(self):
@@ -6927,6 +6926,7 @@ class _GalleryEHentaiPage(QWidget):
                 self._mark_all_cards_for_redownload()
                 jobs = self._selected_images() or all_imgs
                 if not jobs:
+                    report_download_failure(self)
                     self._log("没有可下载的项目", "warn")
                     self._last_download_ok = False
                     self._emit_nav_progress(False)
@@ -6946,6 +6946,7 @@ class _GalleryEHentaiPage(QWidget):
                 self._mark_all_cards_for_redownload()
             jobs = self._selected_images() or all_imgs
             if not jobs:
+                report_download_failure(self)
                 self._log("没有可下载的项目", "warn")
                 self._last_download_ok = False
                 self._emit_nav_progress(False)
@@ -7017,6 +7018,7 @@ class _GalleryEHentaiPage(QWidget):
             self._log("解析尚未结束", "warn")
             return
         if not images:
+            report_download_failure(self)
             self._log("没有可下载的项目", "warn")
             return
 
@@ -7158,6 +7160,7 @@ class _GalleryEHentaiPage(QWidget):
         self._clear_name_cards()
         self._set_status("粘贴链接 → 回车自动解析")
 
+    @_batch_card_layout
     def _fill_name_cards(self, images: list):
         self._clear_name_cards()
         folder = self._gallery_dir()
@@ -7214,6 +7217,7 @@ class _GalleryEHentaiPage(QWidget):
                 card.set_downloaded(False)
             if card.is_selected():
                 sel_n += 1
+        self._toggle_hide_done()
         total = len(self._card_by_name)
         if total:
             self._set_status(
@@ -7222,7 +7226,7 @@ class _GalleryEHentaiPage(QWidget):
             )
 
     def _on_item_done(self, name: str):
-        _gallery_drop_done_card(self, name)
+        _gallery_mark_done(self, name)
         # 序列补全气泡：单张成功/跳过累加
         if getattr(self, "_fill_only_names", None) is not None or getattr(
             self, "_fill_active_once", False
@@ -7437,6 +7441,8 @@ class _GalleryEHentaiPage(QWidget):
             self._batch_schedule_next(3000)
 
     def _on_dl_finished(self):
+        if not self._last_download_ok and not self._cancel[0]:
+            report_download_failure(self)
         self.btn_cancel.setEnabled(False)
         self._refresh_card_states(
             failed_names=[
@@ -8263,6 +8269,7 @@ class _GalleryPixivPage(QWidget):
             url_text, "", self._cancel
         )
         tag_batch_worker(self, self._parse_worker)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -8506,11 +8513,12 @@ class _GalleryPixivPage(QWidget):
         )
         return {"title": new_leaf, "skip_existing": True}
 
+    @_batch_card_layout
     def _mark_all_cards_for_redownload(self):
         for card in getattr(self, "_name_cards", []) or []:
             try:
                 card.set_downloaded(False)
-                card.set_selected(True)
+                card.show()
             except Exception:
                 pass
         self._update_action_buttons()
@@ -8670,6 +8678,8 @@ class _GalleryPixivPage(QWidget):
         self._last_download_ok = False
         self._last_failed = []
         self.btn_sel_dl.setEnabled(False)
+        if not self._cancel[0]:
+            report_download_failure(self)
         self._set_status("解析失败 ✗", tk("err"))
         self._log("━" * 36, "err")
         for line in (msg or "").split("\n"):
@@ -8680,11 +8690,11 @@ class _GalleryPixivPage(QWidget):
             self._clear_fill_state()
         self._log("━" * 36, "err")
 
+    @_batch_card_layout
     def _toggle_hide_done(self):
         hide = self.chk_hide_done.isChecked()
         for c in (self._name_cards or []):
-            if getattr(c, "_downloaded", False):
-                c.setVisible(not hide)
+            c.setVisible(not (hide and c._downloaded))
         self._relayout_name_cards()
 
     def _sync_card_selection_ui(self):
@@ -8725,6 +8735,7 @@ class _GalleryPixivPage(QWidget):
                 self._mark_all_cards_for_redownload()
                 jobs = self._selected_images() or all_imgs
                 if not jobs:
+                    report_download_failure(self)
                     self._log("没有可下载的项目", "warn")
                     self._last_download_ok = False
                     self._emit_nav_progress(False)
@@ -8745,6 +8756,7 @@ class _GalleryPixivPage(QWidget):
                 self._mark_all_cards_for_redownload()
             jobs = self._selected_images() or all_imgs
             if not jobs:
+                report_download_failure(self)
                 self._log("没有可下载的项目", "warn")
                 self._last_download_ok = False
                 self._emit_nav_progress(False)
@@ -8800,6 +8812,7 @@ class _GalleryPixivPage(QWidget):
             self._log("解析尚未结束", "warn")
             return
         if not images:
+            report_download_failure(self)
             self._log("没有可下载的项目", "warn")
             return
         save_dir = self._save_root()
@@ -8974,7 +8987,7 @@ class _GalleryPixivPage(QWidget):
                     set_batch_progress_note("失败")
 
     def _on_item_done(self, name: str):
-        _gallery_drop_done_card(self, name)
+        _gallery_mark_done(self, name)
 
     def _on_dl_detail(self, detail: dict):
         """记录失败项，并把刷新后的 url 写回 _info，方便下次补全。"""
@@ -9051,6 +9064,8 @@ class _GalleryPixivPage(QWidget):
             self._batch_schedule_next(3000)
 
     def _on_dl_finished(self):
+        if not self._last_download_ok and not self._cancel[0]:
+            report_download_failure(self)
         self.btn_cancel.setEnabled(False)
         self._refresh_card_states(
             failed_names=[
@@ -9117,6 +9132,7 @@ class _GalleryPixivPage(QWidget):
         self._card_by_name = {}
         self._relayout_name_cards()
 
+    @_batch_card_layout
     def _fill_name_cards(self, images: list):
         self._clear_name_cards()
         stems = folder_image_stems(self._gallery_dir())
@@ -9164,6 +9180,7 @@ class _GalleryPixivPage(QWidget):
                 card.set_failed(True)
             else:
                 card.set_downloaded(False)
+        self._toggle_hide_done()
         total = len(self._card_by_name)
         if total:
             self._set_status(
@@ -9361,9 +9378,10 @@ class _GalleryHitomiPage(_GalleryPixivPage):
         self._emit_nav_progress(True, mode="busy")
         self._parse_worker = HitomiParseWorker(
             url_text, self._cancel, known_titles=self._confirmed_titles,
-            check_records=not self._bypass_record and _record_skip_enabled(self),
+            check_records=not self._bypass_record and not is_forced_retry(self) and _record_skip_enabled(self),
         )
         tag_batch_worker(self, self._parse_worker)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -9526,13 +9544,14 @@ class _GalleryHitomiPage(_GalleryPixivPage):
         done_n = 0
         for name, card in (self._card_by_name or {}).items():
             was_sel = card.is_selected()
-            if zip_ok or getattr(card, "_downloaded", False):
+            if name in failed_names:
+                card.set_failed(True)
+            elif zip_ok or card._downloaded:
                 card.set_downloaded(True, keep_selected=was_sel and not zip_ok)
                 done_n += 1
-            elif name in failed_names:
-                card.set_failed(True)
             else:
                 card.set_downloaded(False)
+        self._toggle_hide_done()
         total = len(self._card_by_name or {})
         if total:
             if zip_ok:
@@ -9614,6 +9633,7 @@ class _GalleryHitomiPage(_GalleryPixivPage):
             self._log("解析尚未结束", "warn")
             return
         if not images:
+            report_download_failure(self)
             self._log("没有可下载的项目", "warn")
             return
         # 整包 zip：始终用解析得到的完整列表（选中部分也打同一 zip，保证完整图集）
@@ -9794,9 +9814,10 @@ class _GalleryNhentaiPage(_GalleryHitomiPage):
         self._emit_nav_progress(True, mode="busy")
         self._parse_worker = NhentaiParseWorker(
             url_text, self._cancel, known_titles=self._confirmed_titles,
-            check_records=not self._bypass_record and _record_skip_enabled(self),
+            check_records=not self._bypass_record and not is_forced_retry(self) and _record_skip_enabled(self),
         )
         tag_batch_worker(self, self._parse_worker)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -9858,6 +9879,7 @@ class _GalleryNhentaiPage(_GalleryHitomiPage):
             self._log("解析尚未结束", "warn")
             return
         if not images:
+            report_download_failure(self)
             self._log("没有可下载的项目", "warn")
             return
         full = list((self._info or {}).get("images") or images)

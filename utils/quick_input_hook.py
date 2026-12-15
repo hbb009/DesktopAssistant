@@ -6,6 +6,8 @@
 import ctypes
 import os
 import logging
+import queue
+import threading
 from ctypes import wintypes
 
 from PyQt5.QtCore import QObject, QRectF, QSize, Qt, QTimer
@@ -209,19 +211,17 @@ ole32.CoCreateInstance.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DW
                                    ctypes.POINTER(ctypes.c_void_p)]
 oleaut32.SafeArrayAccessData.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
 oleaut32.SafeArrayUnaccessData.argtypes = [ctypes.c_void_p]
-_uia = None
+_uia = threading.local()
 UIA_EDIT, UIA_COMBOBOX, UIA_DOCUMENT, UIA_GROUP, UIA_CUSTOM, UIA_PANE = 50004, 50003, 50030, 50026, 50025, 50033
 
 
 def _uia_client():
-    global _uia
-    if _uia is None:
-        ole32.CoInitializeEx(None, 2)
+    if not hasattr(_uia, "ptr"):
         ptr = ctypes.c_void_p()
         hr = ole32.CoCreateInstance(ctypes.byref(CLSID_CUIAutomation), None, 1,
                                     ctypes.byref(IID_IUIAutomation), ctypes.byref(ptr))
-        _uia = ptr.value if hr == 0 and ptr.value else 0
-    return _uia
+        _uia.ptr = ptr.value if hr == 0 and ptr.value else 0
+    return _uia.ptr
 
 
 def _uia_prop(element, prop):
@@ -288,7 +288,7 @@ def uia_focus(pid):
     finally:
         _release(element.value)
 
-def probe_caret(hwnd=None):
+def probe_caret(hwnd=None, *, native_only=False):
     """检测前台程序是否有输入框：先看 Win32 闪烁光标，再看 MSAA/UIA 焦点元素。
     返回 dict(editable, password, rect(屏幕坐标 left,top,right,bottom), source)。"""
     hwnd = hwnd or user32.GetForegroundWindow()
@@ -319,6 +319,8 @@ def probe_caret(hwnd=None):
             return {**result, "editable": False, "password": bool(style & 0x20)}
         if result["editable"]:
             return result
+    if native_only:
+        return None  # 仍需 UIA/MSAA 确认的控件交给工作线程。
     if not result["editable"]:
         try:
             found = uia_focus(pid.value)
@@ -358,6 +360,53 @@ def probe_caret(hwnd=None):
     if result["password"]:
         result["editable"] = False
     return result
+
+
+class _FocusWorker:
+    """在独立的 COM 多线程单元查询焦点。只允许一个请求，不排队、不复用旧结果。"""
+    def __init__(self):
+        self.jobs = queue.SimpleQueue()
+        self.busy = threading.Lock()
+        self.thread = threading.Thread(target=self._run, name="quick-input-focus", daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        initialized = ole32.CoInitializeEx(None, 0) in (0, 1)
+        try:
+            if initialized:
+                try:
+                    _uia_client()
+                except OSError:
+                    _uia.ptr = 0
+            while True:
+                request = self.jobs.get()
+                if request is None:
+                    return
+                hwnd, reply, ready = request
+                try:
+                    if initialized:
+                        reply.append(probe_caret(hwnd))
+                except Exception:
+                    logging.exception("急速输入法焦点检测失败")
+                finally:
+                    self.busy.release()
+                    ready.set()
+        finally:
+            if initialized:
+                _release(getattr(_uia, "ptr", None))
+                ole32.CoUninitialize()
+
+    def query(self, hwnd, timeout):
+        if not self.busy.acquire(blocking=False):
+            return None
+        reply, ready = [], threading.Event()
+        self.jobs.put((hwnd, reply, ready))
+        if not ready.wait(timeout):
+            return None
+        return reply[0] if reply else {}
+
+    def stop(self):
+        self.jobs.put(None)
 
 
 def send_text(text):
@@ -569,6 +618,11 @@ class KeyboardComposer(QObject):
         self.swallowed = set()
         self.rect = self.anchor = None
         self._paint_pending = False
+        self._focus_worker = None
+        self._focus_timeout = False
+        self._learning = []
+        self._learn_timer = QTimer(self, singleShot=True, interval=0)
+        self._learn_timer.timeout.connect(self._flush_learning)
         self.window = CandidateWindow(self._click_choose, self._click_turn)
         self.mouse_hook = None
         self.mouse_proc = HOOKPROC(self._on_mouse)
@@ -598,6 +652,7 @@ class KeyboardComposer(QObject):
         if not self.mouse_hook or len(self.events) != 2:
             self.stop()
             raise RuntimeError("无法监听鼠标或焦点变化，急速输入法已关闭。")
+        self._focus_worker = _FocusWorker()
         self.layout_timer.start()
         self._check_layout()
         return True
@@ -614,6 +669,10 @@ class KeyboardComposer(QObject):
         self.events.clear()
         self._cancel()
         self.layout_timer.stop()
+        if self._focus_worker is not None:
+            self._focus_worker.stop()
+            self._focus_worker = None
+        self._flush_learning()
         self.layout.restore()
         self.swallowed.clear()
         self.english_at = None
@@ -649,6 +708,7 @@ class KeyboardComposer(QObject):
         try:
             if code == 0 and wparam in WM_MOUSE_DOWN:
                 self.right_tap = False
+                self.english_at = None
             if code == 0 and wparam in WM_MOUSE_DOWN and self.code:
                 pt = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents.pt
                 under = user32.WindowFromPoint(pt)
@@ -660,6 +720,7 @@ class KeyboardComposer(QObject):
         return user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _editable(self):
+        self._focus_timeout = False
         place = self._place()
         if not place or not self.layout.ensure():
             return False
@@ -667,8 +728,16 @@ class KeyboardComposer(QObject):
         user32.GetWindowThreadProcessId(place[1], ctypes.byref(pid))
         if not pid.value or pid.value == os.getpid():
             return False
-        result = probe_caret(place[0])
-        if not result["editable"] or result["password"] or place != self._place():
+        if self._focus_worker is None:
+            return False
+        # 未确认焦点时不接管首键。上屏前始终重新验证，慢应用不阻塞后续按键。
+        result = probe_caret(place[0], native_only=True)
+        if result is None:
+            result = self._focus_worker.query(place[0], 0.035 if self.code else 0.018)
+        if result is None:
+            self._focus_timeout = True
+            return False
+        if not result.get("editable") or result["password"] or place != self._place():
             return False
         self.rect = result["rect"]
         return place
@@ -707,7 +776,12 @@ class KeyboardComposer(QObject):
 
     def _commit(self, text, learn_word=None, tail=""):
         code, anchor = self.code, self.anchor
-        if not self._same_place() or self._editable() != anchor or self.anchor != anchor:
+        if not self._same_place():
+            self._cancel()
+            return
+        if self._editable() != anchor or self.anchor != anchor:
+            if self._focus_timeout and code and self._same_place():
+                return  # 目标程序暂时无响应，保留候选供再次确认，不向未知目标发送。
             self._cancel()
             return
         self._cancel()
@@ -719,10 +793,22 @@ class KeyboardComposer(QObject):
             return
         try:
             if learn_word and code:
-                self.page.engine.learn(code, learn_word, "混输", True)
+                # 不在 Windows 按键回调内提交 SQLite 事务。仍由连接所属的 Qt 线程写入。
+                self._learning.append((code, learn_word))
+                if not self._learn_timer.isActive():
+                    self._learn_timer.start()
             self.page.external_commit(len(text + tail))
         except Exception:
             logging.exception("急速输入法更新统计失败")
+
+    def _flush_learning(self):
+        self._learn_timer.stop()
+        pending, self._learning = self._learning, []
+        for code, word in pending:
+            try:
+                self.page.engine.learn(code, word, "混输", True)
+            except Exception:
+                logging.exception("急速输入法保存学习记录失败")
 
     def _choose(self, slot):
         index = self.offset + slot
@@ -764,7 +850,9 @@ class KeyboardComposer(QObject):
             if vk == 0xA1 and self.right_tap:
                 self.right_tap = False
                 place = self._editable()
-                self.english_at = place[:2] if place and not self.english_at else None
+                if place:
+                    self._cancel()
+                self.english_at = place[:2] if place and self.english_at != place[:2] else None
             if vk in self.swallowed:
                 self.swallowed.discard(vk)
                 return True
@@ -777,7 +865,7 @@ class KeyboardComposer(QObject):
                 self.english_at = None
             return False
         if vk in (VK_SHIFT, 0xA0, 0xA1):
-            self.right_tap = vk == 0xA1 and not self.code and not down(0xA0)
+            self.right_tap = vk == 0xA1 and not down(0xA0)
             return False
         shift = bool(down(VK_SHIFT))
         caps = bool(user32.GetKeyState(VK_CAPITAL) & 1)
@@ -785,6 +873,8 @@ class KeyboardComposer(QObject):
         if self.code and not self._same_place():
             self._cancel()
             return False
+        if vk in (VK_ESCAPE, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28):
+            self.english_at = None
         # 英文输入时光标会随每个字符移动，只比较窗口和焦点控件。
         if self.english_at:
             place = self._place()
@@ -793,10 +883,10 @@ class KeyboardComposer(QObject):
                     self.english_at = None
                 return False
             self.english_at = None
-        if letter and (shift or caps):
-            if shift:
-                place = self._editable()
-                self.english_at = place[:2] if place else None
+        # Caps Lock 本身不启动英文。只有 Shift 实际打出大写字母时才进入。
+        if letter and shift and not caps:
+            place = self._editable()
+            self.english_at = place[:2] if place else None
             if self.code:
                 self._commit(self.code)
             return False

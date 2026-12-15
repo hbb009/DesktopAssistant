@@ -12,6 +12,8 @@ import os
 import subprocess
 import time
 
+from utils.pre_download import is_forced_retry, remember_download, report_download_failure
+from utils.qt_safe import live
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QFileDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
@@ -781,6 +783,7 @@ class PageOtherVideo(PageJimeng):
         self._emit_nav_progress(True, mode="busy")
         self._parse_worker = OtherParseWorker(url_text, "")
         tag_batch_worker(self, self._parse_worker)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -811,7 +814,9 @@ class PageOtherVideo(PageJimeng):
         referer = (self._info or {}).get("referer") or ""
         page_url = (self._info or {}).get("page_url") or ""
         plat = str((self._info or {}).get("platform") or self._current_platform or "")
-        for c in self._cards:
+        cards = live(self._cards)
+        self._cards = cards
+        for c in cards:
             if not c.is_checked():
                 continue
             it = c.item
@@ -838,6 +843,8 @@ class PageOtherVideo(PageJimeng):
                 },
             })
         if not jobs:
+            if not self._cards:
+                report_download_failure(self)
             self._log("请先勾选至少一项", "warn")
             self._set_status("未勾选媒体", "#f97316")
             if self._auto_dl:
@@ -885,6 +892,7 @@ class PageOtherVideo(PageJimeng):
         try:
             os.makedirs(save_dir, exist_ok=True)
         except Exception as e:
+            report_download_failure(self)
             self._log(f"无法创建保存目录：{e}", "err")
             self._last_download_ok = False
             self._last_batch_note = "失败"
@@ -1128,6 +1136,9 @@ class PageOtherVideo(PageJimeng):
 
     def _partition_recorded(self, jobs):
         """这一平台的防开着，且记录里已有该档时拆出去。返回 (要下的, 跳过的)。"""
+        if is_forced_retry(self):
+            self._record_known = set()
+            return list(jobs), []
         try:
             known = active_names()
         except Exception:

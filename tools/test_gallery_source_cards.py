@@ -1,4 +1,4 @@
-"""图源列表：下载中要有文件卡，下完一张就从列表拿走。"""
+"""图源列表：下载中要有文件卡，完成卡可按需隐藏和恢复。"""
 import os
 import queue
 import shutil
@@ -63,12 +63,12 @@ class GallerySourceCardTests(unittest.TestCase):
         names = []
         for i in range(lay.count()):
             widget = lay.itemAt(i).widget()
-            if widget is None:
+            if widget is None or widget.isHidden():
                 continue
             names.append(getattr(widget, "_name", ""))
         return names
 
-    def test_stream_page_adds_card_then_done_removes_it(self):
+    def test_stream_done_follows_checkbox(self):
         eh = self.eh
         eh._clear_name_cards()
         eh._auto_dl = True
@@ -92,10 +92,15 @@ class GallerySourceCardTests(unittest.TestCase):
 
         eh._on_item_done("0004")
         _APP.processEvents()
-        self.assertNotIn("0004", eh._card_by_name)
+        self.assertTrue(card._downloaded)
+        self.assertFalse(card.is_selected())
+        self.assertEqual(self._visible_names(), ["0004"])
+        eh.chk_hide_done.setChecked(True)
         self.assertEqual(self._visible_names(), [])
+        eh.chk_hide_done.setChecked(False)
+        self.assertEqual(self._visible_names(), ["0004"])
 
-    def test_already_on_disk_does_not_take_a_card(self):
+    def test_existing_card_can_be_restored(self):
         eh = self.eh
         eh._clear_name_cards()
         eh._auto_dl = True
@@ -104,6 +109,7 @@ class GallerySourceCardTests(unittest.TestCase):
         eh._stream_suppress = False
         eh._cancel[0] = False
         eh._fill_only_names = None
+        eh.chk_hide_done.setChecked(True)
         eh._stream_stems = {"0001"}
         eh._stream_q = queue.Queue()
 
@@ -111,9 +117,12 @@ class GallerySourceCardTests(unittest.TestCase):
         eh._on_stream_image(_imgs(2)[0])
         _APP.processEvents()
 
-        self.assertNotIn("0001", eh._card_by_name)
+        self.assertTrue(eh._card_by_name["0001"]._downloaded)
         self.assertIn("0002", eh._card_by_name)
         self.assertEqual(eh._stream_q.qsize(), 2)
+        self.assertEqual(self._visible_names(), ["0002"])
+        eh.chk_hide_done.setChecked(False)
+        self.assertEqual(self._visible_names(), ["0001", "0002"])
 
     def test_parse_end_does_not_bring_finished_cards_back(self):
         eh = self.eh
@@ -122,7 +131,7 @@ class GallerySourceCardTests(unittest.TestCase):
         with open(os.path.join(self._tmp, "0001.webp"), "wb") as f:
             f.write(b"x" * 300)
         eh._sync_stream_cards(_imgs(1, 2))
-        self.assertNotIn("0001", eh._card_by_name)
+        self.assertTrue(eh._card_by_name["0001"]._downloaded)
         self.assertIn("0002", eh._card_by_name)
 
         eh._on_item_done("0002")
@@ -130,10 +139,10 @@ class GallerySourceCardTests(unittest.TestCase):
             f.write(b"x" * 300)
         eh._sync_stream_cards(_imgs(1, 2, 3))
         _APP.processEvents()
-        self.assertNotIn("0002", eh._card_by_name)
+        eh.chk_hide_done.setChecked(True)
         self.assertEqual(self._visible_names(), ["0003"])
 
-    def test_hitomi_cards_show_in_visible_strip_and_drop_one_by_one(self):
+    def test_hitomi_uses_visible_checkbox(self):
         self.host._use_engine("hitomi")
         hit = self.host.page_hitomi
         hit._gallery_dir_override = self._tmp
@@ -150,10 +159,12 @@ class GallerySourceCardTests(unittest.TestCase):
             self.assertFalse(widget.isHidden())
             self.assertIs(widget.parent(), inner)
 
+        self.eh.chk_hide_done.setChecked(True)
         hit._on_item_done("0002")
         _APP.processEvents()
         self.assertEqual(self._visible_names(), ["0001", "0003"])
-        self.assertNotIn("0002", hit._card_by_name)
+        self.eh.chk_hide_done.setChecked(False)
+        self.assertEqual(self._visible_names(), ["0001", "0002", "0003"])
 
 
 if __name__ == "__main__":

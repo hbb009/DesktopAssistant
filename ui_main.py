@@ -24,7 +24,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
-    theme, tk, sp, fmt, VIDEO_TAB_QSS, build_func_card_qss, restyle_all_func_cards,
+    theme, tk, sp, CenteredTabBar, button_tab_qss, build_func_card_qss, restyle_all_func_cards,
     apply_theme_palette, build_combo_qss,
     polish_combo_widgets,
     format_ui_scale, UI_SCALE_OPTIONS,
@@ -35,7 +35,7 @@ from styles.side_nav_icons import (
     paint_header_clock_icon, paint_header_bubble_icon, paint_header_rename_icon,
 )
 from utils.user_prefs import (
-    load_user_prefs, save_user_prefs, default_prefs, DEFAULT_SIDE_ORDER,
+    load_user_prefs, save_user_prefs, default_prefs, DEFAULT_SIDE_SECTIONS as _SIDE_SECTIONS,
     fill_missing_side_keys,
 )
 from utils.logger import get_logger
@@ -53,7 +53,7 @@ _PASTE_CLIP_HISTORY_MAX = 100
 _PAGES_MAIN = {
     "overview", "fast", "download",
     "boot", "marks", "paste", "img_proc", "media", "video_proc", "voice", "auk", "text_edit", "quick_input", "prompt", "points", "sub_usage", "shot", "region_rec",
-    "ratio", "disk_analysis", "tz_fx", "ben3", "ollama", "yun",
+    "ratio", "tz_fx", "yun",
     "about",
 }
 
@@ -68,15 +68,14 @@ _NAV_WHEEL_STEP = 38
 _NAV_WHEEL_COALESCE_S = 0.09
 
 # ── 侧栏导航分区与默认顺序（支持拖拽排序，顺序保存到 userdata/user.txt）────
-# 分区：pinned=置顶常用（不显示标签）/ assistant=助手 / tool=工具小偏门
-# 出厂顺序：视频/图集/速存/截图/录屏 → 助手 → 工具（按当前主菜单定稿）
-_SIDE_SECTION_MAP = {
+# 电子钟空闲跳转沿用原有策略，独立于侧栏显示分组。
+_IDLE_SECTION_MAP = {
     "fast": "pinned", "download": "pinned",
     "shot": "pinned", "region_rec": "pinned",
     "boot": "assistant", "marks": "assistant", "paste": "assistant", "img_proc": "assistant", "media": "assistant", "points": "assistant", "sub_usage": "assistant",
-    "prompt": "assistant", "ben3": "assistant", "ollama": "assistant", "yun": "assistant",
+    "prompt": "assistant", "yun": "assistant",
     "ratio": "assistant",
-    "text_edit": "tool", "quick_input": "tool", "tz_fx": "tool", "disk_analysis": "tool",
+    "text_edit": "tool", "quick_input": "tool", "tz_fx": "tool",
 }
 
 # 导航 key → 按钮属性名（key 与按钮属性名并非一一对应）
@@ -87,12 +86,9 @@ _NAV_BTN_ATTR = {
     "text_edit": "btn_text_edit", "quick_input": "btn_quick_input",
     "prompt": "btn_prompt",
     "points": "btn_points", "sub_usage": "btn_sub_usage", "shot": "btn_shot", "region_rec": "btn_region_rec",
-    "ratio": "btn_ratio", "disk_analysis": "btn_disk_analysis", "tz_fx": "btn_tz_fx",
-    "ben3": "btn_ben3", "ollama": "btn_ollama", "yun": "btn_yun",
+    "ratio": "btn_ratio", "tz_fx": "btn_tz_fx",
+    "yun": "btn_yun",
 }
-
-# 新页在旧的自定义侧栏顺序里固定插到某按钮正上方（user.txt 里没有该 key 时）
-_NAV_INSERT_BEFORE = {"ben3": "ollama"}
 
 # 页面在第一次用到时再导入。视频下载这条导入就要一秒多，不能放在窗口出现之前。
 _PAGE_LOADERS = {
@@ -114,10 +110,7 @@ _PAGE_LOADERS = {
     "shot": ("pages.page_screenshot", "PageScreenshot", "page_shot"),
     "download": ("pages.page_download", "PageDownload", "page_download"),
     "ratio": ("pages.page_ratio_calc", "PageRatioCalc", "page_ratio"),
-    "disk_analysis": ("pages.page_disk_analysis", "PageDiskAnalysis", "page_disk_analysis"),
     "tz_fx": ("pages.page_timezone_fx", "PageTimezoneFx", "page_tz_fx"),
-    "ben3": ("pages.page_ben3", "PageBen3", "page_ben3"),
-    "ollama": ("pages.page_ollama_chat", "PageOllamaChat", "page_ollama"),
     "yun": ("pages.page_yun", "PageYun", "page_yun"),
     "region_rec": ("pages.page_region_record", "PageRegionRecord", "page_region_rec"),
     "clock": ("pages.page_clock", "PageClock", "page_clock"),
@@ -138,12 +131,8 @@ _SUB_PAGE_ALLOW = {
     "media": tuple(_MEDIA_TABS),
     "download": ("video", "audio", "gallery"),
     "auk": ("auk", "cosvoice3"),
-    "disk": ("tree", "files"),
-    "ollama": ("chat", "agent", "config", "work"),
-    "ollama_side": ("log", "files"),
     "text_tool": ("edit", "check"),
     "points": ("image", "video"),
-    "agent_task": ("new", "run"),
 }
 
 
@@ -214,19 +203,9 @@ def _fold_download_nav_keys(keys):
 # 窗口显示后立刻补建，F4 / 粘贴热键 / 截图 / 区域录屏不用等用户点进去
 _HOTKEY_PAGE_KEYS = ("fast", "paste", "shot", "region_rec")
 
-# 分区默认标题（可被用户重命名，存于 ui.section_names）
-_DEFAULT_SECTION_TITLES = {
-    "assistant": "助手 · 主手脚",
-    "tool":      "工具 · 小偏门",
-}
-
-# 分区结构：分区key → (标题, 该分区按钮)。分项名是「固定占位槽」，
-# 与按钮一起参与拖拽占位计算，只是分项名本身不可被拖拽。
-_SIDE_SECTIONS = [
-    ("pinned",    None,                  ["download", "fast", "shot", "region_rec"]),
-    ("assistant", "助手 · 主手脚",          ["boot", "marks", "paste", "img_proc", "media", "points", "sub_usage", "ratio", "prompt", "ben3", "ollama", "yun"]),
-    ("tool",      "工具 · 小偏门",          ["text_edit", "quick_input", "tz_fx", "disk_analysis"]),
-]
+# 分区默认标题可由 ui.section_names 覆盖。
+_DEFAULT_SECTION_TITLES = {sec: title for sec, title, _ in _SIDE_SECTIONS if title}
+_SIDE_SECTION_MAP = {key: sec for sec, _, keys in _SIDE_SECTIONS for key in keys}
 
 # 分区名集合（用于校验 @hdr:xxx 槽位）
 _SECTION_NAMES = {s for s, _t, _ks in _SIDE_SECTIONS}
@@ -575,8 +554,10 @@ class SideToggleSwitch(QAbstractButton):
         if (
             e.button() == Qt.LeftButton
             and self.isEnabled()
+            and self.isDown()
             and self.rect().contains(e.pos())
         ):
+            self.setDown(False)
             new = not self.isChecked()
             self.blockSignals(True)
             super().setChecked(new)
@@ -586,7 +567,8 @@ class SideToggleSwitch(QAbstractButton):
             self._anim.setEndValue(1.0 if new else 0.0)
             self._anim.start()
             self.indicatorChanged.emit(new)
-            self.clicked.emit()
+            # clicked(bool) 省略参数时总会发送 False，回写设置会立即关掉刚打开的开关。
+            self.clicked.emit(new)
             e.accept()
             return
         super().mouseReleaseEvent(e)
@@ -1817,7 +1799,10 @@ from styles.glass_window import GlassWindow, DragBar, TitleStrip, brand_mark
 
 
 class SideMenuButton(QPushButton):
-    """Align icon and visible glyph bounds on the same axis as the side switches."""
+    """当前页不响应重复按下，仍允许侧栏事件过滤器处理拖动排序。"""
+    def hitButton(self, pos):
+        return not self.property("active") and super().hitButton(pos)
+
     def paintEvent(self, event):
         opt = QStyleOptionButton()
         self.initStyleOption(opt)
@@ -1865,7 +1850,9 @@ class MainWindow(GlassWindow):
         self._apply_app_font()
 
         # 页面堆栈
+        self._record_home_lock = None
         self.stack = _CurrentOnlyStack()
+        self.stack.currentChanged.connect(self._keep_record_home)
         self.stack.setAttribute(Qt.WA_StyledBackground, True)
         self.stack.setObjectName("StackArea")
 
@@ -1944,10 +1931,7 @@ class MainWindow(GlassWindow):
         self.btn_region_rec   = _nav("region_rec", "区域录屏") if self._page_enabled("region_rec") else None
         # 工具 · 小偏门（原「实用工具」合页拆成三个单页）
         self.btn_ratio        = _nav("ratio", "比例计算") if self._page_enabled("ratio") else None
-        self.btn_disk_analysis = _nav("disk_analysis", "磁盘分析") if self._page_enabled("disk_analysis") else None
         self.btn_tz_fx        = _nav("tz_fx", "时区汇率") if self._page_enabled("tz_fx") else None
-        self.btn_ben3         = _nav("ben3", "BEN3") if self._page_enabled("ben3") else None
-        self.btn_ollama       = _nav("ollama", "Ollama") if self._page_enabled("ollama") else None
         self.btn_yun          = _nav("yun", "中转站") if self._page_enabled("yun") else None
 
         # 侧栏顺序：置顶常用 → 助手 → 工具·小偏门
@@ -1961,14 +1945,11 @@ class MainWindow(GlassWindow):
                 getattr(self, "btn_media", None),
                 getattr(self, "btn_text_edit", None), getattr(self, "btn_quick_input", None),
                 getattr(self, "btn_prompt", None),
-                getattr(self, "btn_ben3", None),
-                getattr(self, "btn_ollama", None),
                 getattr(self, "btn_yun", None),
                 getattr(self, "btn_points", None), getattr(self, "btn_sub_usage", None),
                 getattr(self, "btn_shot", None),
                 getattr(self, "btn_region_rec", None),
                 getattr(self, "btn_ratio", None),
-                getattr(self, "btn_disk_analysis", None),
                 getattr(self, "btn_tz_fx", None),
             )
             if b is not None
@@ -1995,7 +1976,7 @@ class MainWindow(GlassWindow):
             "预下载\n"
             "关：当前图集/视频下完后停止，不再开下一条\n"
             "开：空闲时按队列自动处理（打开后先等 3 秒）\n"
-            "与「系统总览 → 预下载」开关同步"
+            "与「下载助手 → 预下载」开关同步"
         )
         self.led_video_auto = None
         self.led_gallery_auto = None
@@ -2170,7 +2151,7 @@ class MainWindow(GlassWindow):
             self.btn_overview.setText("系统总览")
         self.btn_overview.style().unpolish(self.btn_overview)
         self.btn_overview.style().polish(self.btn_overview)
-        self.btn_overview.clicked.connect(self._goto_overview_page)
+        self.btn_overview.clicked.connect(lambda: self._on_side_page_clicked("overview"))
         foot.addWidget(self.btn_overview, 1, Qt.AlignVCenter)
         # 旧「配置」按钮位已改成系统总览；保留别名以免其它代码还引用 btn_settings
         self.btn_settings = self.btn_overview
@@ -2327,7 +2308,7 @@ class MainWindow(GlassWindow):
             btn = getattr(self, attr, None)
             if btn is None or not self._page_enabled(key):
                 continue
-            btn.clicked.connect(lambda _=False, k=key: self._open_page(k))
+            btn.clicked.connect(lambda _=False, k=key: self._on_side_page_clicked(k))
 
         try:
             self._ensure_page("overview")
@@ -2402,7 +2383,7 @@ class MainWindow(GlassWindow):
         QTimer.singleShot(0, self._boot_yun_station)
 
         self._clock_idle = ClockIdleController.install(
-            self, section_of_key=_SIDE_SECTION_MAP,
+            self, section_of_key=_IDLE_SECTION_MAP,
         )
 
 
@@ -2434,6 +2415,10 @@ class MainWindow(GlassWindow):
         page.setAttribute(Qt.WA_StyledBackground, True)
         if key == "media":
             page.setObjectName("VideoTabWidget")
+            page.setTabBar(CenteredTabBar())
+            # 页面挂入已显示的主窗口前先应用分段按钮样式，避免首帧沿用系统页签。
+            self._refresh_media_theme()
+            theme.changed.connect(self._refresh_media_theme)
         elif key != "download" and (key not in _MEDIA_TABS or not page.objectName()):
             page.setObjectName("PageRoot")
         if key in _MEDIA_TABS:
@@ -2453,9 +2438,11 @@ class MainWindow(GlassWindow):
         self._wire_page(key, page)
         self._apply_page_settings(key, page)
         if key == "media":
-            self._refresh_media_theme()
-            theme.changed.connect(self._refresh_media_theme)
             page.currentChanged.connect(lambda _: self._enter_media_tab())
+        if key in ("boot", "marks", "paste", "img_proc", "media", "points", "ratio",
+                   "prompt", "text_edit", "yun", "tz_fx", "sub_usage") or key in _MEDIA_TABS:
+            from styles.tool_pages import install_tool_design
+            install_tool_design(page, key)
         # 页面就绪后，按恢复后的实际状态同步侧栏开关。
         if key == "fast":
             self._sync_fast_led()
@@ -2499,8 +2486,6 @@ class MainWindow(GlassWindow):
                 except Exception:
                     log.exception("接线复制记录删除失败")
                 QTimer.singleShot(0, self._scroll_paste_clipboard_history)
-                page.whitelist_switch.setChecked(self._clipboard_whitelist_enabled)
-                page.whitelist_switch.clicked.connect(self._set_clipboard_whitelist_enabled)
             elif key == "fast":
                 page.background_enabled_changed.connect(self._sync_fast_led)
                 page.request_show.connect(
@@ -2553,6 +2538,7 @@ class MainWindow(GlassWindow):
                 page.checkbox_enable.toggled.connect(
                     lambda checked: self.led_shot.setChecked(checked))
             elif key == "download":
+                page.install_download_controls(self._ensure_page("fast"), self)
                 video = getattr(page, "page_video", None)
                 audio = getattr(page, "page_audio", None)
                 gallery = getattr(page, "page_gallery", None)
@@ -2613,7 +2599,7 @@ class MainWindow(GlassWindow):
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
-            elif key in ("tz_fx", "ben3", "ollama", "sub_usage", "boot", "marks"):
+            elif key in ("tz_fx", "sub_usage", "boot", "marks"):
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
                     cb(self._schedule_save_user_prefs)
@@ -2696,10 +2682,6 @@ class MainWindow(GlassWindow):
                 page.apply_settings(prefs.get("clock") or {})
             elif key == "tz_fx" and hasattr(page, "apply_settings"):
                 page.apply_settings(prefs.get("timezone_fx") or {})
-            elif key == "ben3" and hasattr(page, "apply_settings"):
-                page.apply_settings(prefs.get("ben3") or {})
-            elif key == "ollama" and hasattr(page, "apply_settings"):
-                page.apply_settings(prefs.get("ollama_chat") or {})
             elif key == "boot" and hasattr(page, "apply_settings"):
                 page.apply_settings(prefs.get("boot") or {})
             elif key == "marks" and hasattr(page, "apply_settings"):
@@ -2717,25 +2699,35 @@ class MainWindow(GlassWindow):
             log.exception("恢复子分页失败 key=%s", key)
 
     def _refresh_media_theme(self, *_):
-        self.page_media.setStyleSheet(fmt(VIDEO_TAB_QSS) + (
-            'QWidget[mediaTabSurface="true"]'
-            f"{{background:{tk('panel_2')};border:none;}}"
+        self.page_media.setStyleSheet(button_tab_qss() + (
+            'QWidget[mediaTabSurface="true"]{background:transparent;border:none;}'
         ))
 
     def _enter_media_tab(self):
         host = self.page_media
-        first = "true" if host.currentIndex() == 0 else "false"
-        if host.property("firstSelected") != first:
-            host.setProperty("firstSelected", first)
-            host.style().unpolish(host)
-            host.style().polish(host)
         key = host.currentWidget().objectName()
         child = self._ensure_page(key)
         if key == "auk":
             child.on_enter()
 
+    def _on_side_page_clicked(self, key: str):
+        """只过滤主菜单重复激活，快捷键和程序内部跳转仍可调用页面入口。"""
+        if self._record_home_lock is not None:
+            return
+        current = self.stack.currentWidget()
+        if current is not None and current is getattr(self, _PAGE_LOADERS[key][2], None):
+            return
+        if key == "download":
+            self.open_download("home")
+        elif key == "overview":
+            self._goto_overview_page()
+        else:
+            self._open_page(key)
+
     def _open_page(self, key: str):
         """侧栏点进某页：没有就现建，图片处理这时才做缩略图。"""
+        if self._record_home_lock is not None:
+            return
         if key in _MEDIA_TABS:
             host = self._ensure_page("media")
             host.setCurrentIndex(list(_MEDIA_TABS).index(key))
@@ -2754,7 +2746,7 @@ class MainWindow(GlassWindow):
                 page.ensure_output_preview()
             elif key == "media":
                 self._enter_media_tab()
-            elif key in ("prompt", "tz_fx", "ben3", "ollama", "yun", "region_rec", "overview", "boot", "marks"):
+            elif key in ("prompt", "tz_fx", "yun", "region_rec", "overview", "boot", "marks"):
                 if hasattr(page, "on_enter"):
                     page.on_enter()
             elif key == "paste":
@@ -2873,6 +2865,8 @@ class MainWindow(GlassWindow):
 
     def open_download(self, section: str = "video", *, auto: bool = False) -> bool:
         """打开下载助手，并选中视频 / 音频 / 图集。auto 时助手页按住不切。"""
+        if self._record_home_lock is not None:
+            return False
         page = self._ensure_page("download")
         btn = getattr(self, "btn_download", None)
         if page is None or btn is None:
@@ -2890,6 +2884,8 @@ class MainWindow(GlassWindow):
         return True
 
     def _switch(self, index, btn):
+        if self._record_home_lock is not None:
+            return
         if self.stack.currentIndex() != index:
             self._end_points_record_edit()
         self.stack.setCurrentIndex(index)
@@ -2909,6 +2905,8 @@ class MainWindow(GlassWindow):
 
     def _should_hold_page(self) -> bool:
         """当前是否应按住不切：助手分区在前台时，后台任务/热键不得跳页。"""
+        if self._record_home_lock is not None:
+            return True
         idle = getattr(self, "_clock_idle", None)
         try:
             return bool(idle is not None and idle.should_hold_page())
@@ -3063,6 +3061,8 @@ class MainWindow(GlassWindow):
 
     def _goto_prompt_page(self):
         """侧栏「提示词」：切页并让双栏重新对齐。"""
+        if self._record_home_lock is not None:
+            return
         page = self._ensure_page("prompt")
         btn = getattr(self, "btn_prompt", None)
         if page is None or btn is None:
@@ -3077,6 +3077,8 @@ class MainWindow(GlassWindow):
 
     def _goto_clock_page(self):
         """顶栏时间图标 / 空闲超时：进入电子钟页。"""
+        if self._record_home_lock is not None:
+            return
         page = self._ensure_page("clock")
         if page is None:
             log.warning("电子钟页未初始化")
@@ -3115,10 +3117,7 @@ class MainWindow(GlassWindow):
         if w is getattr(self, "page_shot",         None): return "截图工具"
         if w is getattr(self, "page_download",     None): return "下载助手"
         if w is getattr(self, "page_ratio",       None): return "比例计算"
-        if w is getattr(self, "page_disk_analysis", None): return "磁盘分析"
         if w is getattr(self, "page_tz_fx",       None): return "时区汇率"
-        if w is getattr(self, "page_ben3",        None): return "BEN3"
-        if w is getattr(self, "page_ollama",      None): return "Ollama"
         if w is getattr(self, "page_yun",         None): return "中转站"
         if w is getattr(self, "page_region_rec",   None): return "区域录屏"
         if w is getattr(self, "page_about",        None): return "系统总览"
@@ -3134,9 +3133,42 @@ class MainWindow(GlassWindow):
         if self.led_fast.isChecked() != enabled:
             self.led_fast.setChecked(enabled)
 
+    def _keep_record_home(self, *_):
+        page = self._record_home_lock
+        if page is not None and self.stack.currentWidget() is not page:
+            self.stack.setCurrentWidget(page)
+
     def _on_record_mode_toggled(self, action: str):
-        """F6 记录模式：与预下载并存，不再联动已移除的侧栏自动下载开关。"""
-        del action
+        """记录期间只允许使用下载首页，停止后原地解锁。"""
+        if action == "stopped":
+            page = self._record_home_lock
+            if page is None:
+                return
+            self._record_home_lock = None
+            for widget, enabled in self._record_nav_states:
+                widget.setEnabled(enabled)
+            self._record_nav_states = ()
+            page.set_record_home_locked(False)
+            self.top_title.setText(self._title_for(page))
+            return
+        if action != "started" or self._record_home_lock is not None:
+            return
+        try:
+            # 主动记录优先于助手页驻留和空闲时钟。
+            if not self.open_download("home"):
+                raise RuntimeError("下载助手首页不可用")
+            page = self.page_download
+            self._record_nav_states = tuple(
+                (w, w.isEnabled()) for w in (self.side_wrap, self.btn_clock)
+            )
+            self._record_home_lock = page
+            page.set_record_home_locked(True)
+            for widget, _ in self._record_nav_states:
+                widget.setEnabled(False)
+            self.top_title.setText("下载助手 · 记录中（F6 停止）")
+        except Exception:
+            log.exception("无法锁定下载首页，停止本次记录")
+            self.page_fast._stop_recording()
 
     def _toggle_fast_led(self):
         requested = self.led_fast.isChecked()
@@ -3144,10 +3176,6 @@ class MainWindow(GlassWindow):
         if page is not None:
             page.chk_background_image.setChecked(requested)
             self._sync_fast_led()
-
-    def _toggle_fast_txt_led(self):
-        if hasattr(self, "page_fast"):
-            self.page_fast.chk_manual.setChecked(not self.page_fast.chk_manual.isChecked())
 
     def _toggle_shot_led(self):
         if self._ensure_page("shot") is not None:
@@ -3159,10 +3187,16 @@ class MainWindow(GlassWindow):
         if not enabled:
             self._clipboard_auto_timer.stop()
             self._clipboard_auto_pending.clear()
-        page = getattr(self, "page_paste", None)
+        page = getattr(self, "page_download", None)
         if page is not None:
             page.whitelist_switch.setChecked(enabled)
+            page.home.sync_state()
         if persist:
+            prefs = getattr(self, "_user_prefs", None)
+            if isinstance(prefs, dict):
+                if not isinstance(prefs.get("clipboard_auto"), dict):
+                    prefs["clipboard_auto"] = {}
+                prefs["clipboard_auto"]["whitelist_enabled"] = bool(enabled)
             self._schedule_save_user_prefs()
 
     def _copy_history_record(self, index):
@@ -3193,7 +3227,8 @@ class MainWindow(GlassWindow):
 
     def _on_global_clipboard_changed(self):
         """记录每次复制的文本，白名单开启时按复制顺序送到预下载入口。"""
-        if self.get_clipboard_owner() != "paste":
+        save_history = self.get_clipboard_owner() == "paste"
+        if not save_history and not self._clipboard_whitelist_enabled:
             return
         if int(getattr(self, "_f7_sel_suppress", 0) or 0) > 0:
             return
@@ -3214,7 +3249,9 @@ class MainWindow(GlassWindow):
         if not text.strip():
             return
         self._clipboard_last_sequence = sequence
-        self._append_paste_clipboard_record(text)
+        if save_history:
+            self._append_paste_clipboard_record(text)
+        self._queue_whitelist_text(text)
 
     def _make_paste_clipboard_item(self, text: str) -> QStandardItem:
         record = QStandardItem(" ".join(text.splitlines()))
@@ -3230,11 +3267,13 @@ class MainWindow(GlassWindow):
             self._clipboard_history.removeRows(0, overflow)
         self._scroll_paste_clipboard_history()
         QTimer.singleShot(0, self._scroll_paste_clipboard_history)
+        self._schedule_save_user_prefs()
+
+    def _queue_whitelist_text(self, text: str):
         if self._clipboard_whitelist_enabled and "https://" in text.lower():
             self._clipboard_auto_pending.append(text.strip())
             if not self._clipboard_auto_timer.isActive():
                 self._clipboard_auto_timer.start()
-        self._schedule_save_user_prefs()
 
     def _paste_clipboard_history_texts(self) -> list:
         """复制记录原文，旧的在前、新的在后，最多 100 条。"""
@@ -3489,6 +3528,8 @@ class MainWindow(GlassWindow):
         from utils.pre_download import PreDownloadStore
 
         self._pre_dl_store = PreDownloadStore()
+        self._failed_retry_url = ""
+        self._failed_retry_pasted = False
         self._pre_dl_auto_process = False  # 默认关；启动后从 user.txt 恢复
         self._pre_dl_running = False
         self._pre_dl_current_plat = ""
@@ -3621,6 +3662,9 @@ class MainWindow(GlassWindow):
     def _refresh_pre_dl_panels(self, plat: str = None):
         """刷新子页页签条数 + 侧栏「预N」角标。"""
         del plat
+        download = getattr(self, "page_download", None)
+        if download is not None:
+            download.refresh_failures()
         self._update_pre_dl_tab_labels()
         self._update_side_pre_dl_badges()
 
@@ -3977,7 +4021,10 @@ class MainWindow(GlassWindow):
                 log.exception("接入预下载取消按钮失败 plat=%s", plat)
 
     def _on_pre_dl_page_cancel(self, plat: str):
-        """预下载进行中点「取消」：立刻改 pre_download.txt；仅剩一条则无法操作并关开关。"""
+        """主动取消的批处理不归入失败列表。预下载取消后仍走原排队逻辑。"""
+        batch = getattr(self, "page_douyin", None)
+        if getattr(batch, "_batch_active", False) and batch._batch_current_platform == plat:
+            batch._cancelled_batch_gen = batch._batch_item_gen
         if not getattr(self, "_pre_dl_running", False):
             return
         if (getattr(self, "_pre_dl_current_plat", "") or "") != (plat or "").strip():
@@ -3985,6 +4032,9 @@ class MainWindow(GlassWindow):
         store = getattr(self, "_pre_dl_store", None)
         url = getattr(self, "_pre_dl_current_url", "") or ""
         if store is None or not url:
+            return
+        if getattr(self, "_failed_retry_url", "") == url:
+            self._pre_dl_user_cancelled = True
             return
         if not store.can_move_to_end():
             self._pre_dl_user_cancelled = False
@@ -4037,7 +4087,32 @@ class MainWindow(GlassWindow):
         cancel_blocked = bool(getattr(self, "_pre_dl_cancel_blocked", False))
         self._pre_dl_user_cancelled = False
         self._pre_dl_cancel_blocked = False
-        if store is not None:
+        retry = bool(url and getattr(self, "_failed_retry_url", "") == url)
+        self._failed_retry_url = ""
+        if retry:
+            pasted = self._failed_retry_pasted
+            self._failed_retry_pasted = False
+            try:
+                if user_cancelled or cancel_blocked:
+                    status = "已取消" if pasted else "已取消，记录已保留"
+                elif not ok:
+                    if pasted:
+                        store.record_failure(url)
+                    status = "下载失败，已记入失败列表" if pasted else "下载失败，记录已保留"
+                else:
+                    # 剪贴板监听可能已经将刚复制的原文加入预下载。
+                    if pasted:
+                        store.remove_match(plat, url)
+                    if store.remove_failure(url):
+                        self.page_download.page_failed.mark_completed(url)
+                        status = "下载成功，重新进入本页后隐藏"
+                    else:
+                        status = "强制下载成功"
+            except (OSError, UnicodeError):
+                log.exception("强制下载结果保存失败")
+                status = "已下载，请核对记录" if ok else "下载失败，未能保存失败记录"
+            self.page_download.page_failed.notice(status)
+        elif store is not None:
             try:
                 if not (user_cancelled or cancel_blocked) and url:
                     if ok:
@@ -4112,9 +4187,6 @@ class MainWindow(GlassWindow):
             key = ""
         prev = self.get_clipboard_owner()
         self._clipboard_owner = key
-        if prev == "paste" and key != "paste":
-            self._clipboard_auto_timer.stop()
-            self._clipboard_auto_pending.clear()
         # 刷新图标勾选态
         for slot, k in (
             (getattr(self, "clip_owner_paste", None), "paste"),
@@ -4309,6 +4381,7 @@ class MainWindow(GlassWindow):
         try:
             if owner == "paste":
                 self._append_paste_clipboard_record(text)
+                self._queue_whitelist_text(text)
                 return
             page = self._ensure_page(owner)
             if page is not None and hasattr(page, "ingest_external_text"):
@@ -4342,7 +4415,7 @@ class MainWindow(GlassWindow):
         return bool(getattr(self, "_pre_dl_auto_process", False))
 
     def _on_side_pre_dl_clicked(self):
-        """侧栏「系统总览」右侧开关 → 与设置区预下载开关同一套状态。"""
+        """侧栏「系统总览」右侧开关 → 与下载助手预下载开关同一套状态。"""
         led = getattr(self, "led_pre_dl", None)
         on = bool(led.isChecked()) if led is not None else False
         self.set_pre_dl_auto_process_enabled(on)
@@ -4378,15 +4451,10 @@ class MainWindow(GlassWindow):
         self._pre_dl_auto_process = on
         if prev != on:
             log.info("预下载自动处理 %s → %s", "开" if prev else "关", "开" if on else "关")
-        # 同步系统总览设置区 + 侧栏「预」开关
-        try:
-            sec = getattr(
-                getattr(self, "page_overview", None), "settings_section", None
-            )
-            if sec is not None and hasattr(sec, "sync_pre_dl_auto_checkbox"):
-                sec.sync_pre_dl_auto_checkbox(on)
-        except Exception:
-            log.exception("同步系统总览预下载开关失败")
+        page = getattr(self, "page_download", None)
+        if page is not None:
+            page.sw_pre_dl_auto.setChecked(bool(on))
+            page.home.sync_state()
         try:
             led = getattr(self, "led_pre_dl", None)
             if led is not None and bool(led.isChecked()) != bool(on):
@@ -4479,6 +4547,38 @@ class MainWindow(GlassWindow):
         plat, url = item
         self._pre_dl_start(plat, url)
 
+    def retry_failed_download(self, url, *, pasted=False):
+        """失败行和粘贴框共用单条强制下载，不切换自动下载设置。"""
+        from utils.pre_download import PLATFORMS
+        if getattr(self, "_data_restore_pending", False) or getattr(self, "_data_backup_worker", None) is not None:
+            return "正在备份或恢复数据，请稍后重试"
+        if self._is_any_download_busy() or self._pre_dl_paused_for_batch:
+            return "有下载正在进行，请稍后重试"
+        if pasted:
+            from utils.pre_download_format import normalize_line
+            url = normalize_line(url)
+            if len(re.findall(r"https?://", url, re.I)) > 1:
+                return "一次只能强制下载一条链接"
+            if not self._extract_https_urls(url):
+                return "请粘贴包含 HTTPS 链接的分享内容"
+        elif url not in self._pre_dl_store.failed:
+            return "这条记录已变更，请刷新"
+        try:
+            plat = self._detect_pre_download_platform(url)
+            if not plat and not pasted:
+                plat = self.page_douyin._batch_platform_for(url)
+        except ValueError:
+            return "链接格式无效，请核对原文"
+        if plat not in PLATFORMS:
+            return "未识别平台，请核对链接或白名单"
+        self._failed_retry_pasted = pasted
+        self._failed_retry_url = url
+        self._pre_dl_start(plat, url)
+        self._refresh_pre_dl_panels()
+        if not self._failed_retry_url:
+            return ""  # 同步启动失败时，收尾逻辑已显示具体结果
+        return "正在强制下载" if pasted else "正在重新下载"
+
     def _pre_dl_start(self, plat: str, url: str):
         """按平台启动一条下载（不依赖侧栏开关；静默后台，不跳转页面）。"""
         url = (url or "").strip()
@@ -4489,12 +4589,27 @@ class MainWindow(GlassWindow):
         self._pre_dl_running = True
         self._pre_dl_current_plat = plat
         self._pre_dl_current_url = url
+        download = getattr(self, "page_download", None)
+        if download is not None and download.current_section() == "home":
+            download.home.refresh()
         self._pre_dl_was_busy = False
         self._pre_dl_saw_download = False
         self._pre_dl_idle_gap_rounds = 0
         self._pre_dl_user_cancelled = False
         self._pre_dl_cancel_blocked = False
         self._pre_dl_start_retry = False
+        job = self._pre_dl_job = object()
+
+        def launch(page):
+            if not self._pre_dl_running or self._pre_dl_job is not job:
+                return
+            try:
+                page._start_flow(False)
+            except Exception:
+                log.exception("下载子页启动失败 platform=%s", plat)
+                if self._pre_dl_running and self._pre_dl_job is job:
+                    self._pre_dl_finish_current(ok=False)
+
         try:
             self._pre_dl_idle_timer.stop()
         except Exception:
@@ -4517,7 +4632,7 @@ class MainWindow(GlassWindow):
                     raise RuntimeError("下载页未加载")
                 if hasattr(page, "url_edit"):
                     page.url_edit.setText(url)
-                QTimer.singleShot(0, lambda pg=page: pg._start_flow(False))
+                QTimer.singleShot(0, lambda: launch(page))
             elif plat in ("ehentai", "pixiv", "hitomi", "nhentai"):
                 self._ensure_page("gallery")
                 gal = getattr(self, "page_gallery", None)
@@ -4535,13 +4650,16 @@ class MainWindow(GlassWindow):
                     sub.url_edit.setText(url)
                 elif hasattr(gal, "url_edit") and plat == "ehentai":
                     gal.url_edit.setText(url)
-                QTimer.singleShot(0, lambda s=sub: s._start_flow(False))
+                QTimer.singleShot(0, lambda: launch(sub))
             else:
                 raise RuntimeError(f"未知平台 {plat}")
             # 若子页未立刻报 busy，稍后仍由定时器/超时收口
-            QTimer.singleShot(1500, self._pre_dl_check_started)
+            QTimer.singleShot(1500, lambda: self._pre_dl_check_started() if self._pre_dl_job is job else None)
         except Exception:
             log.exception("预下载启动失败 platform=%s", plat)
+            if getattr(self, "_failed_retry_url", "") == url:
+                self._pre_dl_finish_current(ok=False)
+                return
             # 启动失败：移入无法处理，避免反复开跑同一条
             write_failed = False
             try:
@@ -4573,7 +4691,8 @@ class MainWindow(GlassWindow):
         # 图集/视频可能启动较慢：再等一轮
         if not getattr(self, "_pre_dl_start_retry", False):
             self._pre_dl_start_retry = True
-            QTimer.singleShot(2500, self._pre_dl_check_started)
+            job = self._pre_dl_job
+            QTimer.singleShot(2500, lambda: self._pre_dl_check_started() if self._pre_dl_job is job else None)
             return
         self._pre_dl_start_retry = False
         log.warning("预下载启动后无活动 platform=%s", getattr(self, "_pre_dl_current_plat", ""))
@@ -4596,6 +4715,7 @@ class MainWindow(GlassWindow):
         if button.property("active") == active:
             return
         button.setProperty("active", active)
+        button.setCursor(Qt.ArrowCursor if active else Qt.PointingHandCursor)
         style = button.style()
         style.unpolish(button)
         style.polish(button)
@@ -5145,7 +5265,7 @@ class MainWindow(GlassWindow):
         return box.clickedButton() is btn_close
 
     def _set_pre_dl_ui_frozen(self, frozen: bool):
-        """批处理期间锁住预下载开关（侧栏「预」+ 系统总览），不改开关本身的开/关。"""
+        """批处理期间锁住预下载开关（侧栏「预」+ 下载助手），不改开关本身的开/关。"""
         frozen = bool(frozen)
         led = getattr(self, "led_pre_dl", None)
         if led is not None and hasattr(led, "setFrozen"):
@@ -5154,12 +5274,12 @@ class MainWindow(GlassWindow):
             except Exception:
                 log.exception("冻结侧栏预下载开关失败 frozen=%s", frozen)
         try:
-            sec = getattr(getattr(self, "page_overview", None), "settings_section", None)
-            sw = getattr(sec, "sw_pre_dl_auto", None) if sec is not None else None
+            sw = getattr(getattr(self, "page_download", None), "sw_pre_dl_auto", None)
             if sw is not None and hasattr(sw, "setFrozen"):
                 sw.setFrozen(frozen)
+                self.page_download.home.sync_state()
         except Exception:
-            log.exception("冻结系统总览预下载开关失败 frozen=%s", frozen)
+            log.exception("冻结下载助手预下载开关失败 frozen=%s", frozen)
 
     def _kick_pending_batch(self):
         """预下载当前条结束后，启动已排队的批处理。"""
@@ -5366,10 +5486,7 @@ class MainWindow(GlassWindow):
             getattr(self, "page_audio", None),
             getattr(self, "page_gallery", None),
             getattr(self, "page_ratio", None),      # 工具·小偏门
-            getattr(self, "page_disk_analysis", None),
             getattr(self, "page_tz_fx", None),
-            getattr(self, "page_ben3", None),     # BEN3（抠图 / 抠视频子进程）
-            getattr(self, "page_ollama", None),   # 本地对话（流式线程）
             getattr(self, "page_yun", None),      # 中转站（本进程拉起的 Yun）
         getattr(self, "page_boot", None),     # 开机员（记录当前目录的后台线程）
             getattr(self, "page_sub_usage", None),  # 订阅用量（重置计时）
@@ -5451,37 +5568,6 @@ class MainWindow(GlassWindow):
                 "auk" if w is getattr(p, "page_auk", None) else
                 "cosvoice3" if w is getattr(p, "page_cosvoice3", None) else ""
             ))
-        elif key == "disk_analysis":
-            self._track_sub_tabs(key, "disk", getattr(page, "tabs", None), lambda w, p=page: (
-                "tree" if w is getattr(p, "tables", None) else
-                "files" if w is getattr(p, "files", None) else ""
-            ))
-        elif key == "ollama":
-            self._track_sub_tabs(key, "ollama", getattr(page, "tabs", None), lambda w, p=page: (
-                "chat" if w is getattr(p, "direct_chat", None) else
-                "agent" if w is getattr(p, "agent_panel", None) else
-                "config" if w is getattr(p, "page_config", None) else
-                "work" if w is getattr(p, "page_work", None) else ""
-            ))
-            self._track_sub_tabs(key, "ollama_side", getattr(page, "side_tabs", None), lambda w: (
-                "log" if w is not None and w.objectName() == "OllamaSideLog" else
-                "files" if w is not None and w.objectName() == "OllamaSideFiles" else ""
-            ))
-            agent = getattr(page, "agent_panel", None)
-            agent_tabs = getattr(agent, "tabs", None)
-
-            def _agent_key(w, tabs=agent_tabs):
-                if w is None or tabs is None:
-                    return ""
-                index = tabs.indexOf(w)
-                text = tabs.tabText(index) if index >= 0 else ""
-                if text == "新建任务":
-                    return "new"
-                if text == "执行与结果":
-                    return "run"
-                return ""
-
-            self._track_sub_tabs(key, "agent_task", agent_tabs, _agent_key)
         elif key == "text_edit":
             self._track_sub_tabs(key, "text_tool", getattr(page, "tool_tabs", None), lambda w, p=page: (
                 "edit" if w is not None and w.objectName() == "TextEditorEditZone" else
@@ -5619,21 +5705,6 @@ class MainWindow(GlassWindow):
                 prefs["timezone_fx"].update(tz.export_settings())
         except Exception:
             log.exception("导出时区汇率设置失败")
-        try:
-            page = getattr(self, "page_ben3", None)
-            if page is not None and hasattr(page, "export_settings"):
-                if not isinstance(prefs.get("ben3"), dict):
-                    prefs["ben3"] = {}
-                prefs["ben3"].update(page.export_settings())
-        except Exception:
-            log.exception("导出 BEN3 设置失败")
-        try:
-            page = getattr(self, "page_ollama", None)
-            if page is not None and hasattr(page, "export_settings"):
-                prefs["ollama_chat"] = page.export_settings()
-        except Exception:
-            log.exception("导出本地对话设置失败")
-
         try:
             page = getattr(self, "page_boot", None)
             if page is not None and hasattr(page, "export_settings"):
@@ -5803,13 +5874,8 @@ class MainWindow(GlassWindow):
             wired.add("fast")
             for sig in (
                 pf.chk_background_image.toggled,
-                pf.chk_manual.toggled,
-                pf.chk_mkdir.toggled,
                 pf.save_path.textChanged,
                 pf.mkdir_name.textChanged,
-                pf.mkdir_name_b.textChanged,
-                pf._txt_hotkey_group.buttonClicked,
-                pf._mkdir_hotkey_group.buttonClicked,
             ):
                 try:
                     sig.connect(self._schedule_save_user_prefs)
@@ -5860,6 +5926,7 @@ class MainWindow(GlassWindow):
                 sh.chk_edit.toggled,
                 sh.chk_copy.toggled,
                 sh.chk_hide.toggled,
+                sh.chk_detect_win.toggled,
                 sh.mod_group.buttonClicked,
                 sh.key_group.buttonClicked,
                 sh.fmt_group.buttonClicked,
@@ -6775,46 +6842,13 @@ class MainWindow(GlassWindow):
         return False
 
     def _default_side_order(self) -> list:
-        """默认顺序（含分项名槽位，按当前运行变体过滤）。
-
-        以 user_prefs.DEFAULT_SIDE_ORDER 为准（与出厂 user.txt 一致）；只决定「画在哪」，
-        页面分类（电子钟空闲 / 按住不切）仍按 _SIDE_SECTION_MAP / _SIDE_SECTIONS。
-        清单里没有的已启用页：按旧 _SIDE_SECTIONS 分区补到同分区最后一个按钮之后；
-        同分区一个都没画出时，置顶区插到首个分项名前，其它分区补分项名后追加到末尾。
-        """
+        """按当前运行变体过滤出厂菜单，跳过空分区。"""
         out = []
-        seen_btn = set()
-        seen_hdr = set()
-        for k in DEFAULT_SIDE_ORDER:
-            if _is_hdr(k):
-                sec = k[len("@hdr:"):]
-                if (
-                    sec in _SECTION_NAMES and sec != "pinned"
-                    and sec not in seen_hdr and self._section_enabled(sec)
-                ):
-                    out.append(k)
-                    seen_hdr.add(sec)
-            elif k in _NAV_BTN_ATTR and self._page_enabled(k) and k not in seen_btn:
-                out.append(k)
-                seen_btn.add(k)
-        for sec, _t, keys in _SIDE_SECTIONS:
-            for k in keys:
-                if k in seen_btn or not self._page_enabled(k):
-                    continue
-                pos = None
-                for i, v in enumerate(out):
-                    if not _is_hdr(v) and _SIDE_SECTION_MAP.get(v) == sec:
-                        pos = i + 1
-                if pos is None:
-                    if sec == "pinned":
-                        pos = next((i for i, v in enumerate(out) if _is_hdr(v)), len(out))
-                    else:
-                        if sec not in seen_hdr:
-                            out.append(_hdr_key(sec))
-                            seen_hdr.add(sec)
-                        pos = len(out)
-                out.insert(pos, k)
-                seen_btn.add(k)
+        for sec, title, keys in _SIDE_SECTIONS:
+            enabled = [k for k in keys if k in _NAV_BTN_ATTR and self._page_enabled(k)]
+            if enabled and title:
+                out.append(_hdr_key(sec))
+            out.extend(enabled)
         return out
 
     def _build_side_headers(self):
@@ -7019,9 +7053,9 @@ class MainWindow(GlassWindow):
                     pos = len(valid)
                 valid.insert(pos, _hdr_key(sec))
                 seen_hdr.add(sec)
-            # 3) 补齐缺失的按钮。已有的不搬动；BEN3 仍插在 Ollama 正上方。
+            # 3) 补齐缺失的按钮。已有的不搬动。
             valid = fill_missing_side_keys(
-                valid, self._default_side_order(), _NAV_INSERT_BEFORE,
+                valid, self._default_side_order(),
             )
             # 4) 剔除误入的底栏项（系统总览 / 关于）
             valid = [k for k in valid if k not in ("about", "overview")]
@@ -7370,6 +7404,8 @@ class MainWindow(GlassWindow):
 
     def _goto_overview_page(self):
         """打开底栏「系统总览」。"""
+        if self._record_home_lock is not None:
+            return
         page = self._ensure_page("overview")
         btn = getattr(self, "btn_overview", None)
         if page is None:
@@ -7542,7 +7578,6 @@ class MainWindow(GlassWindow):
             (getattr(self, "page_prompt", None), "prompt_editor"),
             (getattr(self, "page_clock", None), "clock"),
             (getattr(self, "page_tz_fx", None), "timezone_fx"),
-            (getattr(self, "page_ollama", None), "ollama_chat"),
         )
         for page, key in page_keys:
             if page is None or not hasattr(page, "apply_settings"):
@@ -7735,10 +7770,8 @@ class MainWindow(GlassWindow):
         if getattr(self, "_data_backup_worker", None) is not None:
             return
         parent = parent or self
-        ollama = getattr(self, "page_ollama", None)
-        agent = getattr(ollama, "agent_panel", None)
-        if self._is_any_download_busy() or (agent and (agent.busy or agent.after)):
-            message_box_warn(parent, "导入本地数据", "请先停止下载或 Agent 任务，再导入备份。")
+        if self._is_any_download_busy():
+            message_box_warn(parent, "导入本地数据", "请先停止下载，再导入备份。")
             return
         path, _ = QFileDialog.getOpenFileName(
             parent, "导入本地数据", "", "ZIP 文件 (*.zip);;所有文件 (*.*)"
@@ -7754,7 +7787,7 @@ class MainWindow(GlassWindow):
             )
             if reply != QMessageBox.Yes:
                 return
-            if self._is_any_download_busy() or (agent and (agent.busy or agent.after)):
+            if self._is_any_download_busy():
                 message_box_warn(parent, "导入本地数据", "后台任务仍在运行，请停止后重试。")
                 return
             self._prefs_timer.stop()
@@ -7799,9 +7832,6 @@ class MainWindow(GlassWindow):
         self._pre_dl_store = PreDownloadStore()
         self._refresh_pre_dl_panels()
         self._apply_prefs_to_all_pages(prefs, allow_scale_restart=False)
-        agent = getattr(getattr(self, "page_ollama", None), "agent_panel", None)
-        if agent is not None:
-            agent.reload_from_disk()
         try:
             want = self._normalize_ui_scale(float((prefs.get("ui") or {}).get("scale", 1.0) or 1.0))
             return abs(want - self._read_active_qt_scale()) > 1e-6

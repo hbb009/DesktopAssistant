@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_ROW_GAP,
     apply_transparent_surface, apply_medium_button, apply_mini_button,
     apply_primary_button,
     make_card, install_card_title, theme, tk,
@@ -44,7 +45,7 @@ _SITE_GLYPH = 40
 _SITE_FRAME = 52
 _SITE_TILE_W = _SITE_FRAME
 _SITE_TILE_H = _SITE_FRAME
-_HINT = "双击直接打开/运行，单击加选，再点减选，目录/程序可拖拽到对应区域，网站手动录入"
+_HINT = "单击多选，双击打开。拖入文件夹或程序即可添加。"
 MIME_BOOT_CARD = "application/x-boot-card"
 DRAG_THRESHOLD = 8
 _MONOGRAM = (
@@ -533,7 +534,7 @@ class PageBoot(QWidget):
         lay = QVBoxLayout(self)
         # ContentRoot 已经有内边距。这里再加一层，会比其它页松一圈。
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(PAGE_ROW_GAP)
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
@@ -568,8 +569,6 @@ class PageBoot(QWidget):
         bar.addWidget(self.btn_startup, 0)
         lay.addLayout(bar)
 
-        cols = QHBoxLayout()
-        cols.setSpacing(6)
         self.card_dirs = self._make_section(
             "BootDirs", "目录", self._add_dir, lambda: self._open_group("dirs"), "dirs",
             on_record=self._record_current_dirs,
@@ -591,17 +590,12 @@ class PageBoot(QWidget):
             extra_buttons=(self.btn_site_delete,),
             stacked_tools=True,
         )
-        # 网站区改挂到网站收藏夹。这里先留空，数据仍由本页保存。
+        # 网站区挂到网站收藏夹，数据仍由本页保存。
         sites_card = self.card_sites["card"]
         sites_card.setParent(self)
         sites_card.hide()
         sites_card.setMinimumSize(0, 0)
-        self.sites_gap = QWidget()
-        self.sites_gap.setMinimumSize(0, 0)
-        self.sites_gap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        cols.addWidget(self.card_dirs["card"], 1)
-        cols.addWidget(self.sites_gap, 1)
-        lay.addLayout(cols, 3)
+        lay.addWidget(self.card_dirs["card"], 3)
 
         self.card_apps = self._make_section(
             "BootApps", "程序", self._add_app, lambda: self._open_group("apps"),

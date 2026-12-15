@@ -2,6 +2,7 @@
 from collections import defaultdict
 from bisect import bisect_left, bisect_right
 from itertools import chain
+from functools import lru_cache
 import gzip
 import math
 from pathlib import Path
@@ -267,6 +268,8 @@ class InputEngine:
             if any(initial in code for initial in "zcs"):
                 self.fuzzy_codes[fuzzy_key(code)].append(code)
         self.wubi_codes = sorted(self.tables["wubi"])
+        # 仅缓存静态字典的展开和排序。个人学习、置顶和词库编辑每次仍然实时读取。
+        self._base_words = lru_cache(maxsize=128)(self._dictionary_words)
         self.db = sqlite3.connect(memory)
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS overridden_words(word TEXT PRIMARY KEY)")
@@ -275,6 +278,9 @@ class InputEngine:
             self.db.execute("""CREATE TABLE IF NOT EXISTS learned(
                 code TEXT, word TEXT, hits INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0,
                 PRIMARY KEY(code, word))""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS candidate_order(
+                code TEXT, mode TEXT, word TEXT, position INTEGER NOT NULL,
+                PRIMARY KEY(code, mode, word))""")
             self.db.execute("CREATE TABLE IF NOT EXISTS options(name TEXT PRIMARY KEY, enabled INTEGER NOT NULL)")
             self.db.execute("CREATE TABLE IF NOT EXISTS recent_choices(context TEXT PRIMARY KEY, word TEXT NOT NULL)")
             self.db.execute("""CREATE TABLE IF NOT EXISTS shared_pinyin(
@@ -394,6 +400,7 @@ class InputEngine:
                 raise ValueError("没有找到这个词，请确认原词。")
             self.db.execute("INSERT OR IGNORE INTO overridden_words VALUES(?)", (original,))
             self.db.execute("DELETE FROM custom_words WHERE word=?", (original,))
+            self.db.execute("DELETE FROM candidate_order WHERE word=?", (original,))
             self._store_word(word, codes)
 
     def _share(self, code, word, fuzzy):
@@ -444,6 +451,7 @@ class InputEngine:
     def delete_phrase(self, word):
         with self.db:
             self.db.execute("DELETE FROM phrases WHERE word=?", (word,))
+            self.db.execute("DELETE FROM candidate_order WHERE word=?", (word,))
             self.db.execute("DELETE FROM shared_pinyin WHERE word=?", (word,))
             self.db.execute("DELETE FROM learned WHERE word=? AND pinned=0", (word,))
 
@@ -526,9 +534,7 @@ class InputEngine:
         results.sort(key=lambda entry: -entry[0])
         return [word for _, word in results]
 
-    def candidates(self, code, mode="混输", fuzzy=False):
-        if not code:
-            return []
+    def _dictionary_words(self, code, mode, fuzzy):
         methods = {"混输": ("wubi", "pinyin"), "五笔": ("wubi",),
                    "拼音": ("pinyin",)}.get(mode, ())
         wubi = [w for _, w in self.tables["wubi"].get(code, ())] if "wubi" in methods else []
@@ -557,7 +563,14 @@ class InputEngine:
             mixed = self.mixed_spellings(code, fuzzy)
             position = 9 if len(code) <= 2 else 3
             words = words[:position] + mixed[:3] + words[position:] + mixed[3:]
-        if "pinyin" in methods:
+        return words
+
+    def candidates(self, code, mode="混输", fuzzy=False):
+        if not code:
+            return []
+        words = self._base_words(code, mode, fuzzy)
+        use_pinyin = mode in ("混输", "拼音")
+        if use_pinyin:
             rows = self.db.execute("SELECT reading,word FROM phrases WHERE initial=? AND hits>=2 ORDER BY hits DESC,rowid DESC", (code[0],))
             personal = [word for reading, word in rows if matches_reading(code, reading, fuzzy)]
             if personal:
@@ -568,10 +581,11 @@ class InputEngine:
         preferred = [w for w, pin, hits in learned if (pin or hits >= 1)
                      and (mode == "混输" or w in words or pin)]
         pinned = [w for w, pin, _ in learned if pin]
-        recent = self.recent("mode/"+mode+"/"+code, self.recent(code))
+        mode_recent = self.recent("mode/"+mode+"/"+code)
+        recent = mode_recent or self.recent(code)
         latest = [recent] if recent in preferred else []
         shared = []
-        if "pinyin" in methods:
+        if use_pinyin:
             rows = self.db.execute("""SELECT reading,word FROM shared_pinyin WHERE initial=?
                 AND NOT EXISTS(SELECT 1 FROM options WHERE name=? || shared_pinyin.word)
                 ORDER BY rowid DESC""", (code[0], "forget/"+code+"/"))
@@ -581,7 +595,35 @@ class InputEngine:
         allowed = set(exact) | set(prefix)
         ordered = [w for w in dict.fromkeys(pinned + exact + latest + shared + preferred + words)
                    if w not in overridden or w in allowed]
-        return self._place_custom_prefix(ordered, pinned + exact, prefix, len(code))
+        ordered = self._place_custom_prefix(ordered, pinned + exact, prefix, len(code))
+        # 自定义编码和拼音共享只决定初始位置。最终排序按当前编码独立学习。
+        saved = self._saved_order(code, mode)
+        if not saved:
+            # 旧词库中被自定义编码压住的最近选择，按原始顺序补一次。
+            # 不写库，反复展开候选不会累加。
+            if latest and mode_recent and recent in ordered:
+                self._advance(ordered, recent, int(bool(pinned and ordered[0] in pinned)))
+            return ordered
+        available = set(ordered)
+        head = dict.fromkeys(w for w in pinned + saved if w in available)
+        return list(head) + [w for w in ordered if w not in head]
+
+    def _saved_order(self, code, mode):
+        return [w for w, in self.db.execute(
+            "SELECT word FROM candidate_order WHERE code=? AND mode=? ORDER BY position",
+            (code, mode))]
+
+    def _save_order(self, code, mode, words):
+        self.db.execute("DELETE FROM candidate_order WHERE code=? AND mode=?", (code, mode))
+        self.db.executemany("INSERT INTO candidate_order(code,mode,word,position) VALUES(?,?,?,?)",
+                            ((code, mode, word, i) for i, word in enumerate(words)))
+
+    @staticmethod
+    def _advance(words, word, fixed):
+        index = words.index(word)
+        if index > fixed:
+            words[index - 1], words[index] = words[index], words[index - 1]
+        return index
 
     def _drop_single_letter_aliases(self):
         self.db.execute("""DELETE FROM custom_words WHERE length(code)=1 AND word IN (
@@ -589,11 +631,14 @@ class InputEngine:
 
     def _custom_matches(self, code):
         """精确编码在前。打到两个字母后，编码以已输入内容开头的词也算上。"""
-        rows = self.db.execute(
-            """SELECT word, code FROM custom_words
-               WHERE code=? OR (? AND code LIKE ? || '%')
-               ORDER BY (code=?) DESC, length(code), rowid DESC""",
-            (code, int(len(code) >= 2), code, code)).fetchall()
+        # 自定义编码只含小写英文字母，按主键范围查前缀，避免每次按键扫描整表。
+        if len(code) == 1:
+            rows = self.db.execute(
+                "SELECT word,code FROM custom_words WHERE code=? ORDER BY rowid DESC LIMIT 6", (code,))
+        else:
+            rows = self.db.execute(
+                """SELECT word,code FROM custom_words WHERE code>=? AND code<?
+                   ORDER BY length(code), rowid DESC""", (code, code + "{"))
         exact, prefix, seen = [], [], set()
         for word, stored in rows:
             if word in seen:
@@ -623,6 +668,18 @@ class InputEngine:
 
     def learn(self, code, word, mode="混输", fuzzy=False):
         with self.db:
+            # 必须先读选择前的顺序，再更新命中次数及共享拼音，否则会跳到首位。
+            old_order = self._saved_order(code, mode)
+            words = self.candidates(code, mode, fuzzy)
+            if word in words:
+                pin = self.db.execute("SELECT word FROM learned WHERE code=? AND pinned=1", (code,)).fetchone()
+                fixed = int(bool(pin and words[0] == pin[0]))
+                index = self._advance(words, word, fixed)
+                # 只记受影响的前段；保留以前从后页逐次移上来的候选进度。
+                end = max(index + 1, len(old_order))
+                order = words[:end]
+                if order != old_order:
+                    self._save_order(code, mode, order)
             previous = self.recent(code)
             context = "mode/"+mode+"/"+code
             previous_mode = self.recent(context)
@@ -635,13 +692,14 @@ class InputEngine:
             self.db.execute("INSERT OR REPLACE INTO recent_choices VALUES(?,?)", (context, word))
             if mode in ("混输", "拼音"):
                 self._share(code, word, fuzzy)
-            return code, word, previous, old_hits, old_shared, context, previous_mode
+            return code, word, previous, old_hits, old_shared, context, previous_mode, mode, old_order
 
     def undo_choice(self, change):
-        code, word, previous, old_hits, old_shared, context, previous_mode = change
+        code, word, previous, old_hits, old_shared, context, previous_mode, mode, old_order = change
         with self.db:
             if self.recent(code) != word:
                 return
+            self._save_order(code, mode, old_order)
             if old_hits:
                 self.db.execute("UPDATE learned SET hits=? WHERE code=? AND word=?", (*old_hits, code, word))
             else:
@@ -666,7 +724,9 @@ class InputEngine:
             self.db.execute("DELETE FROM custom_words WHERE code=? AND word=?", (code, word))
             self.db.execute("DELETE FROM learned WHERE code=? AND word=?", (code, word))
             self.db.execute("INSERT OR REPLACE INTO options VALUES(?,1)", ("forget/"+code+"/"+word,))
-            self.db.execute("DELETE FROM recent_choices WHERE context=? AND word=?", (code, word))
+            self.db.execute("DELETE FROM candidate_order WHERE code=? AND word=?", (code, word))
+            self.db.execute("DELETE FROM recent_choices WHERE (context=? OR context GLOB ?) AND word=?",
+                            (code, "mode/*/"+code, word))
 
     def similar(self, char):
         shape = list(dict.fromkeys(c for group in SHAPES if char in group

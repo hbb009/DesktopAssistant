@@ -9,10 +9,11 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import Qt, QTimer, QSize, QEvent
 from PyQt5.QtGui import QFont
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP, add_page_divider,
     install_card_title,
     restyle_card_title,
     make_card,
-    CARD_BOTTOM_GAP,
+    CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP, restyle_card_frame,
     CARD_TITLE_BODY_GAP,
     theme,
     tk,
@@ -106,7 +107,11 @@ class PageRatioCalc(QWidget):
             pass
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scroll)
+        self._page_card = make_card("CardRatioPage")
+        outer.addWidget(self._page_card)
+        body = QVBoxLayout(self._page_card)
+        body.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, 4, CARD_BOTTOM_GAP)
+        body.addWidget(scroll)
 
         container = QWidget()
         container.setObjectName("RatioScrollHost")
@@ -117,9 +122,9 @@ class PageRatioCalc(QWidget):
         scroll.setWidget(container)
 
         # 顶层：左（比例 + 金额 + 汉字）· 竖线 · 右（简易计算）
-        # Tab pane 已是最外框，内部分区全部 borderless，不再套矩形卡
         root = QHBoxLayout(container)
-        root.setContentsMargins(0, 0, 0, 0)
+        # 在滚动条与计算器之间保留空隙。
+        root.setContentsMargins(0, 0, CARD_RIGHT_GAP - 4, 0)
         root.setSpacing(0)  # 列间「空隙+竖线+空隙」显式控制
         root.setAlignment(Qt.AlignTop)
 
@@ -286,12 +291,9 @@ class PageRatioCalc(QWidget):
             res_row.addWidget(b)
         self._style_cd_target()
 
-        # 空隙 + 实线 + 空隙（预设数值 → 分隔线 = 6px）
-        left.addSpacing(6)
         h1 = _make_h_sep()
         self._h_seps.append(h1)
-        left.addWidget(h1)
-        left.addSpacing(10)
+        add_page_divider(left, h1, PAGE_ROW_GAP)
 
         # ── 金额大写 ──────────────────────────────────────
         sec_case = make_card("CardRatioCase", borderless=True)
@@ -330,11 +332,9 @@ class PageRatioCalc(QWidget):
         case_box.addLayout(row_out)
 
         # 空隙 + 实线 + 空隙
-        left.addSpacing(10)
         h2 = _make_h_sep()
         self._h_seps.append(h2)
-        left.addWidget(h2)
-        left.addSpacing(10)
+        add_page_divider(left, h2, PAGE_ROW_GAP)
 
         # ── 汉字速查 ──────────────────────────────────────
         sec_chars = make_card("CardRatioChars", borderless=True)
@@ -369,11 +369,9 @@ class PageRatioCalc(QWidget):
         left.addStretch(1)
 
         # 列间：空隙 + 竖线 + 空隙
-        root.addSpacing(12)
         v_mid = _make_v_sep()
         self._v_seps.append(v_mid)
-        root.addWidget(v_mid)
-        root.addSpacing(12)
+        add_page_divider(root, v_mid, PAGE_COLUMN_GAP)
 
         # ═══════════════ 右列 ═══════════════
         right = QVBoxLayout()
@@ -388,11 +386,9 @@ class PageRatioCalc(QWidget):
         self._build_calc_pad(sec_pad)
 
         # 空隙 + 实线 + 空隙（计算器 → 分隔线 = 10px）
-        right.addSpacing(10)
         h3 = _make_h_sep()
         self._h_seps.append(h3)
-        right.addWidget(h3)
-        right.addSpacing(10)
+        add_page_divider(right, h3, PAGE_ROW_GAP)
 
         # ── 公式计算 ──────────────────────────────────────
         sec_calc = make_card("CardRatioSimple", borderless=True)
@@ -451,6 +447,7 @@ class PageRatioCalc(QWidget):
             f.setStyleSheet(v_qss)
 
     def _apply_theme(self, *_args):
+        restyle_card_frame(self._page_card)
         for lbl in self._theme_titles:
             restyle_card_title(lbl)
         self._restyle_seps()

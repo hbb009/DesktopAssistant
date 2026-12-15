@@ -441,10 +441,15 @@ class TestSideOrder(unittest.TestCase):
         self.assertLess(got.index("ben3"), got.index("ollama"))
         self.assertEqual(got[got.index("boot") + 1], "marks")
 
-    def test_factory_order_puts_marks_under_boot(self):
+    def test_factory_menu_order(self):
         from utils.user_prefs import DEFAULT_SIDE_ORDER, default_prefs
-        self.assertEqual(DEFAULT_SIDE_ORDER.index("marks"), DEFAULT_SIDE_ORDER.index("boot") + 1)
-        self.assertLess(DEFAULT_SIDE_ORDER.index("marks"), DEFAULT_SIDE_ORDER.index("paste"))
+        expected = [
+            "quick_input", "download", "fast", "shot", "region_rec",
+            "@hdr:assistant", "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit",
+            "@hdr:tool", "yun", "tz_fx", "marks", "prompt", "sub_usage",
+        ]
+        self.assertEqual(list(DEFAULT_SIDE_ORDER), expected)
+        self.assertEqual(default_prefs()["ui"]["side_order"], expected)
         marks = default_prefs()["marks"]
         self.assertEqual(set(marks), {"last_folder", "import_mode", "expanded"})
         self.assertEqual(marks["import_mode"], "into_current")

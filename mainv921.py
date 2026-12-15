@@ -72,14 +72,6 @@ if "--matting-job" in sys.argv:
     from utils.matting_job import main as _matting_job_main
     raise SystemExit(_matting_job_main(_mj_args))
 
-# ── BEN3 抠图 / 抠视频子进程：在 import PyQt5 之前退出，torch 只在这里加载 ──
-# 开发：python mainv921.py --ben3-job <meta.json>
-# 打包：mainv921.exe --ben3-job <meta.json>
-if "--ben3-job" in sys.argv:
-    _bj_args = [a for a in sys.argv[1:] if a != "--ben3-job"]
-    from utils.ben3_job import main as _ben3_job_main
-    raise SystemExit(_ben3_job_main(_bj_args))
-
 # ── 界面缩放：必须在创建 QApplication 之前写入 QT_SCALE_FACTOR ──────────
 # 「关于」弹窗改倍数 → 写 user.txt → 重启；此处读偏好并设全局缩放。
 # v9.13 重构时曾漏掉这段，导致选 1.5× 等后重启仍停在 1×；入口为 mainv921.py。

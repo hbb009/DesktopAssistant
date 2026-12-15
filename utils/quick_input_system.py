@@ -9,9 +9,9 @@ from uuid import uuid4
 import winreg
 
 from PyQt5.QtCore import QAbstractNativeEventFilter, QEvent, QObject, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QCursor
+from PyQt5.QtGui import QColor, QCursor, QIcon, QPainter, QPainterPath, QPixmap
 from PyQt5.QtNetwork import QLocalServer
-from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from utils.quick_input_hint import ActivationHint, foreground
 from utils.quick_input_hook import KeyboardComposer
@@ -69,6 +69,48 @@ WinEventProc = ctypes.WINFUNCTYPE(None, wintypes.HANDLE, wintypes.DWORD, wintype
                                   wintypes.LONG, wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
 
 
+class QuickInputTray(QSystemTrayIcon):
+    """仅跨应用输入已开启时显示，不占用系统语言指示器。"""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setToolTip("DA · 急速输入法已开启\nAlt＋· 关闭跨应用输入")
+        icon = QIcon()
+        # 按 16px 网格绘制，避免小尺寸下系统字体把两个字母挤在一起。
+        letters = QPainterPath()
+        letters.moveTo(1, 3)
+        letters.lineTo(4, 3)
+        letters.cubicTo(9, 3, 9, 13, 4, 13)
+        letters.lineTo(1, 13)
+        letters.closeSubpath()
+        letters.moveTo(3, 5)
+        letters.lineTo(4, 5)
+        letters.cubicTo(6.5, 5, 6.5, 11, 4, 11)
+        letters.lineTo(3, 11)
+        letters.closeSubpath()
+        letters.moveTo(7.5, 13)
+        for x, y in ((10, 3), (12.5, 3), (15, 13), (13, 13), (12.5, 11),
+                     (10, 11), (9.5, 13)):
+            letters.lineTo(x, y)
+        letters.closeSubpath()
+        letters.moveTo(10.4, 9)
+        letters.lineTo(11.25, 5.3)
+        letters.lineTo(12.1, 9)
+        letters.closeSubpath()
+        for size in (16, 20, 24, 28, 32, 40, 48, 64):
+            pm = QPixmap(size, size)
+            pm.fill(Qt.transparent)
+            painter = QPainter(pm)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.scale(size / 16, size / 16)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#1464dd"))
+            painter.drawRoundedRect(0, 0, 16, 16, 3.5, 3.5)
+            painter.fillPath(letters, QColor("#ffffff"))
+            painter.end()
+            icon.addPixmap(pm)
+        self.setIcon(icon)
+
+
 class QuickInputSystem(QObject):
     shortcut = pyqtSignal()
     active_changed = pyqtSignal(bool)
@@ -93,6 +135,8 @@ class QuickInputSystem(QObject):
         self.pending_choice = None
         self.panel_window = None
         QApplication.instance().installEventFilter(self)
+        self.tray = QuickInputTray(self)
+        self.active_changed.connect(self.tray.setVisible)
         self.activation_hint = ActivationHint(self)
         self.filter = ShortcutFilter(self)
         QApplication.instance().installNativeEventFilter(self.filter)
@@ -364,6 +408,7 @@ class QuickInputSystem(QObject):
         self._close_server()
 
     def release(self):
+        self.tray.hide()
         if self.bound:
             win_unregister_hotkey(HOTKEY_ID)
             self.bound = False

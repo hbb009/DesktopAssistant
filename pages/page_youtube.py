@@ -10,6 +10,7 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from utils.download_reuse import MediaProbes, completed_file, remember_file
 
+from utils.pre_download import is_forced_retry, remember_download, report_download_failure
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
@@ -19,6 +20,7 @@ from PyQt5.QtWidgets import (
 )
 
 from pages.page_douyin import MediaCard, MediaItem, _ElideLabel, DouyinProgressLine
+from utils.qt_safe import live, safe_delete_later, is_alive
 from utils.xvideos import looks_like_xvideos as _looks_like_xvideos
 from utils.missav import looks_like_missav as _looks_like_missav
 from utils.xcom import looks_like_xcom as _looks_like_xcom
@@ -1406,6 +1408,7 @@ class YtDownloadWorker(QThread):
         video_meta=None,
         cancel_flag=None,
         overwrite: bool = True,
+        force_retry: bool = False,
     ):
         """jobs: list[{"label","format","audio_only"}]，按序下载。
         extract_profile: 解析阶段锁定的策略。
@@ -1425,6 +1428,7 @@ class YtDownloadWorker(QThread):
         self._last_path = ""
         self._job_base = 0
         self._job_count = max(1, len(self.jobs))
+        self._force_retry = force_retry
         self._overwrite = bool(overwrite)
         self._wd = None          # 防卡死看门狗（run() 内创建）
         self._active_key = None  # 当前任务在看门狗中的 key
@@ -1565,7 +1569,7 @@ class YtDownloadWorker(QThread):
                         for f in picked[1:]
                     )
                     media = ("youtube", vid, title, label, audio_only, *tracks)
-                    existing = completed_file(save_dir, media)
+                    existing = None if self._force_retry else completed_file(save_dir, media)
                     if existing:
                         last_ok_path = existing
                         self.log.emit(f"已下载过：{label}", "ok")
@@ -2207,7 +2211,7 @@ class PageYoutube(QWidget):
             restyle_folder_path_edit(self.save_edit, getattr(self, "_save_edit_icon_action", None))
         if hasattr(self, "url_edit"):
             restyle_folder_path_edit(self.url_edit, getattr(self, "_url_edit_icon_action", None))
-        for c in getattr(self, "_cards", []):
+        for c in live(getattr(self, "_cards", [])):
             if hasattr(c, "refresh_theme"):
                 c.refresh_theme()
         for lbl in self._theme_titles:
@@ -2243,7 +2247,7 @@ class PageYoutube(QWidget):
         self.log_box.ensureCursorVisible()
         sb = self.log_box.verticalScrollBar()
         sb.setValue(sb.maximum())
-        QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()))
+        QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()) if is_alive(sb) else None)
 
     def _project_dir_name(self) -> str:
         """项目名：与落盘文件名前缀一致（视频标题）。"""
@@ -2436,6 +2440,7 @@ class PageYoutube(QWidget):
         self._quality_options = options or [_FALLBACK_BEST]
         self._selected_quality_idx = 0
         self._clear_card_layout()
+        self._cards.clear()
         self._quality_cards.clear()
         self.card_scroll.setFixedHeight(MediaCard.CARD_H + 16)
 
@@ -2473,7 +2478,9 @@ class PageYoutube(QWidget):
 
     def _on_quality_card_clicked(self, idx: int):
         self._selected_quality_idx = idx
-        for i, card in enumerate(self._quality_cards):
+        cards = live(self._quality_cards)
+        self._quality_cards = cards
+        for i, card in enumerate(cards):
             card.chk.blockSignals(True)
             card.chk.setChecked(i == idx)
             card.chk.blockSignals(False)
@@ -2500,13 +2507,15 @@ class PageYoutube(QWidget):
     def _clear_card_layout(self):
         while self._card_layout.count():
             it = self._card_layout.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget()
+            if w is not None:
+                safe_delete_later(w)
 
     def _show_empty_card(self):
         for c in self._cards:
-            c.deleteLater()
+            safe_delete_later(c)
         self._cards.clear()
+        self._quality_cards.clear()
         self._clear_card_layout()
         self._empty_card = self._make_empty_card()
         self._card_layout.addWidget(self._empty_card)
@@ -2520,8 +2529,9 @@ class PageYoutube(QWidget):
 
     def _fill_cards(self, specs: list):
         for c in self._cards:
-            c.deleteLater()
+            safe_delete_later(c)
         self._cards.clear()
+        self._quality_cards.clear()
         self._clear_card_layout()
         self._empty_card = None
 
@@ -2546,11 +2556,11 @@ class PageYoutube(QWidget):
         self._log(f"显示 {len(self._cards)} 个媒体项", "ok")
 
     def _select_all(self):
-        for c in self._cards:
+        for c in live(self._cards):
             c.chk.setChecked(True)
 
     def _deselect_all(self):
-        for c in self._cards:
+        for c in live(self._cards):
             c.chk.setChecked(False)
 
     def _jobs_from_checked(self) -> list:
@@ -2564,7 +2574,9 @@ class PageYoutube(QWidget):
                 audio_fmt = fmt_str
                 break
         jobs = []
-        for c in self._cards:
+        cards = live(self._cards)
+        self._cards = cards
+        for c in cards:
             if not c.is_checked():
                 continue
             kind = getattr(c.item, "kind", "video")
@@ -2638,6 +2650,9 @@ class PageYoutube(QWidget):
 
     def _start_flow(self, use_clipboard=True):
         if not HAS_YTDLP:
+            text = (self._clipboard_url() if use_clipboard else "") or self.url_edit.text()
+            remember_download(self, text)
+            report_download_failure(self)
             self._warn_no_ytdlp()
             return
         text = ""
@@ -2748,6 +2763,7 @@ class PageYoutube(QWidget):
 
         self._parse_worker = YtParseWorker(url_text, "")
         tag_batch_worker(self, self._parse_worker)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -2772,6 +2788,7 @@ class PageYoutube(QWidget):
             self._emit_nav_progress(False)
 
     def _on_parse_err(self, msg: str):
+        report_download_failure(self)
         self._last_download_ok = False
         self._auto_dl = False
         self.btn_dl_sel.setEnabled(True)
@@ -2899,6 +2916,7 @@ class PageYoutube(QWidget):
             },
             cancel_flag=self._cancel_flag,
             overwrite=overwrite,
+            force_retry=is_forced_retry(self),
         )
         tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
@@ -3000,6 +3018,8 @@ class PageYoutube(QWidget):
             self._log("下载尾巴：已确认文件存在，清空当前链接，避免重复自动下载。", "ok")
 
     def _on_dl_err(self, msg: str):
+        if not self._cancel_flag[0]:
+            report_download_failure(self)
         self._last_download_ok = False
         self._last_batch_note = "失败"
         self._set_status("失败 ✗", "#ef4444")

@@ -11,10 +11,11 @@ from PyQt5.QtGui import QPainter, QColor, QFont, QFontMetrics, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QLineEdit, QPushButton, QRadioButton, QButtonGroup, QCheckBox, QScrollArea,
-    QSizePolicy, QMessageBox, QFrame,
+    QSizePolicy, QMessageBox, QFrame, QDialog, QComboBox, QFormLayout,
 )
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     apply_medium_button, make_card, restyle_card_frame, restyle_card_title,
     theme, tk,
 )
@@ -1005,7 +1006,7 @@ class PageSubUsage(QWidget):
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)
+        root.setSpacing(PAGE_COLUMN_GAP)
 
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
@@ -1028,11 +1029,35 @@ class PageSubUsage(QWidget):
         self._host.setStyleSheet("#SubUsageHost{background:transparent;border:none;}")
         self._list = QVBoxLayout(self._host)
         self._list.setContentsMargins(0, 0, 0, 0)
-        self._list.setSpacing(6)
+        self._list.setSpacing(PAGE_ROW_GAP)
         self._list.setAlignment(Qt.AlignTop)
         self._list.addStretch(1)
         self._scroll.setWidget(self._host)
-        root.addWidget(self._scroll, 7)
+        self._usage_panel = make_card("UsageSummary")
+        self._usage_panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        summary = QVBoxLayout(self._usage_panel)
+        summary.setContentsMargins(12, 10, 12, 12)
+        self._usage_count = QLabel()
+        self._usage_count.setProperty("role", "card-title")
+        restyle_card_title(self._usage_count)
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        header.addWidget(self._usage_count, 1)
+        self.btn_add = _edit_button("新建")
+        self.btn_modify = _edit_button("修改")
+        self.btn_modify.setEnabled(False)
+        self.btn_add.clicked.connect(lambda: self._edit_subscription())
+        self.btn_modify.clicked.connect(lambda: self._edit_subscription(self._current))
+        header.addWidget(self.btn_add)
+        header.addWidget(self.btn_modify)
+        summary.addLayout(header)
+        self._empty_usage = QLabel("还没有订阅，点击上方「新建」添加平台")
+        self._empty_usage.setAlignment(Qt.AlignCenter)
+        self._empty_usage.setProperty("typo", "muted")
+        summary.addWidget(self._empty_usage, 1)
+        summary.addWidget(self._scroll, 1)
+        root.addWidget(self._usage_panel, 7)
+        self._update_usage_summary()
 
         self._editor = make_card("SubUsageEditor")
         self._editor.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
@@ -1042,21 +1067,17 @@ class PageSubUsage(QWidget):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        self._editor_title = QLabel("编辑")
+        self._editor_title = QLabel("用量")
         self._editor_title.setProperty("role", "card-title")
         restyle_card_title(self._editor_title)
         self.btn_display = _edit_button("正向")
         self.btn_display.clicked.connect(lambda _checked=False: self._toggle_display())
-        self.btn_add = apply_medium_button(QPushButton("添加"))
-        self.btn_add.setFixedHeight(_EDIT_H)
-        self.btn_add.clicked.connect(self._add_blank)
         head.addWidget(self._editor_title, 0, Qt.AlignVCenter)
         head.addStretch(1)
-        head.addWidget(self.btn_add, 0, Qt.AlignVCenter)
         head.addWidget(self.btn_display, 0, Qt.AlignVCenter)
         side.addLayout(head)
 
-        self._empty = QLabel("先在左边点一条")
+        self._empty = QLabel("请先新建或选择左侧订阅")
         self._empty.setObjectName("ResultHint")
         self._empty.setWordWrap(True)
         side.addWidget(self._empty)
@@ -1089,11 +1110,10 @@ class PageSubUsage(QWidget):
 
         self._form_labs = []
         self._seps = []
-        self.edit_name = QLineEdit()
-        self.edit_name.setObjectName("CalcInput")
-        self.edit_name.setFixedHeight(_EDIT_H)
-        self.edit_name.setPlaceholderText("平台名称")
-        self.edit_name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.platform_name = QLabel()
+        self.platform_name.setTextFormat(Qt.PlainText)
+        self.platform_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.platform_name.setMinimumHeight(_EDIT_H)
         self.chk_window = QCheckBox("日重置")
         self.chk_window.setChecked(True)
         self.chk_window.setCursor(Qt.PointingHandCursor)
@@ -1195,7 +1215,7 @@ class PageSubUsage(QWidget):
             grid.addWidget(_form_label(label), row, 0, Qt.AlignLeft | Qt.AlignVCenter)
             grid.addLayout(_value_row(widgets), row, 1)
 
-        _place(0, "名称", [(self.edit_name, 1)])
+        _place(0, "平台", [(self.platform_name, 1)])
         radio_row = QHBoxLayout()
         radio_row.setSpacing(4)
         radio_row.setContentsMargins(0, 0, 0, 0)
@@ -1324,7 +1344,7 @@ class PageSubUsage(QWidget):
         side.addStretch(1)
 
         self._editor_widgets = (
-            self.edit_name, self.chk_window,
+            self.chk_window,
             self._meter_radios["progress"], self._meter_radios["points"],
             self.edit_window_pct,
             self.edit_win_days, self.edit_win_span, self.edit_win_min, self.edit_week_pct,
@@ -1336,7 +1356,6 @@ class PageSubUsage(QWidget):
             self.edit_points, self.edit_monthly, self.edit_renew,
             self.edit_pts_days, self.edit_pts_span,
         )
-        self.edit_name.editingFinished.connect(self._editor_name)
         self.edit_window_pct.editingFinished.connect(self._editor_window_pct)
         self.edit_win_days.editingFinished.connect(self._editor_win_span)
         self.edit_win_span.editingFinished.connect(self._editor_win_span)
@@ -1369,6 +1388,8 @@ class PageSubUsage(QWidget):
 
     def _restyle_editor(self, *_args):
         restyle_card_frame(self._editor)
+        restyle_card_frame(self._usage_panel)
+        restyle_card_title(self._usage_count)
         restyle_card_title(self._editor_title)
         try:
             border = tk("border")
@@ -1677,12 +1698,80 @@ class PageSubUsage(QWidget):
         self._list.insertWidget(dest, card)
         self._dirty()
 
-    def _add_blank(self):
-        card = self._append_card(blank_item("未命名", "points"))
+    def _edit_subscription(self, card=None):
+        """只在确认后写入订阅，已有用量、重置时间和排序保持原样。"""
+        if card is not None and card not in self._cards:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("修改订阅" if card else "新建订阅")
+        dialog.setMinimumWidth(340)
+        form = QFormLayout(dialog)
+        form.setContentsMargins(18, 18, 18, 18)
+        form.setSpacing(12)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        platform = QComboBox()
+        platform.setEditable(True)
+        platform.setInsertPolicy(QComboBox.NoInsert)
+        names = [(c.item.get("name") or "").strip() for c in self._cards]
+        platform.addItems(list(dict.fromkeys(n for n in names if n)))
+        platform.setCurrentIndex(-1)
+        platform.setMinimumHeight(_EDIT_H)
+        platform.lineEdit().setPlaceholderText("选择已有平台或输入新名称")
+        platform.setEditText((card.item.get("name") or "") if card else "")
+        form.addRow("平台名称", platform)
+
+        meter = QComboBox()
+        meter.setMinimumHeight(_EDIT_H)
+        meter.addItem("进度", "progress")
+        meter.addItem("积分", "points")
+        if card:
+            meter.setCurrentIndex(meter.findData(meter_of(card.item)))
+        form.addRow("用量方式", meter)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        cancel = apply_medium_button(QPushButton("取消"))
+        save = apply_medium_button(QPushButton("保存" if card else "新建"))
+        save.setDefault(True)
+        save.setEnabled(bool(platform.currentText().strip()))
+        platform.editTextChanged.connect(lambda text: save.setEnabled(bool(text.strip())))
+        cancel.clicked.connect(dialog.reject)
+        save.clicked.connect(dialog.accept)
+        cancel.setAutoDefault(False)
+        actions.addWidget(cancel)
+        actions.addWidget(save)
+        form.addRow(actions)
+        platform.setFocus()
+        platform.lineEdit().selectAll()
+        accepted = dialog.exec_() == QDialog.Accepted
+        name, mode = platform.currentText().strip(), meter.currentData()
+        dialog.deleteLater()
+        if not accepted or not name:
+            return
+        if card is None:
+            item = blank_item(name, "points")
+            item["meter"] = mode
+            card = self._append_card(item)
+        elif card in self._cards:
+            card.item["name"] = name
+            if meter_of(card.item) != mode:
+                card.item["meter"] = mode
+            if mode == "points":
+                card.item.setdefault("points_remain", full_mark(record_dir(card.item)))
+            card.sync_from_item()
+        else:
+            return
         self._select(card)
         self._dirty()
+        QTimer.singleShot(0, lambda: self._scroll.ensureWidgetVisible(card) if card in self._cards else None)
+
+    def _update_usage_summary(self):
+        count = len(self._cards)
+        self._usage_count.setText(f"订阅   ·   {count} 项")
+        self._empty_usage.setVisible(count == 0)
+        self._scroll.setVisible(count > 0)
 
     def _select(self, card):
+        self._update_usage_summary()
         if card is not None and card not in self._cards:
             card = None
         self._current = card
@@ -1699,12 +1788,14 @@ class PageSubUsage(QWidget):
         self._filling = True
         try:
             enabled = card is not None
+            self.btn_modify.setEnabled(enabled)
+            self.btn_display.setEnabled(enabled)
             self._form.setVisible(enabled)
             self._empty.setVisible(not enabled)
             for widget in self._editor_widgets:
                 widget.setEnabled(enabled)
             if card is None:
-                self.edit_name.clear()
+                self.platform_name.clear()
                 self.edit_window_pct.clear()
                 self.edit_win_days.clear()
                 self.edit_win_span.clear()
@@ -1735,8 +1826,9 @@ class PageSubUsage(QWidget):
                 self._sync_meter_radios(None)
                 self._paint_editor_dir(self._display_default)
                 return
-            if not self.edit_name.hasFocus():
-                self.edit_name.setText(card.item.get("name") or "")
+            name = card.item.get("name") or "未命名"
+            self.platform_name.setText(name)
+            self.platform_name.setToolTip(name)
             direction = record_dir(card.item)
             shown_dir = editor_dir(card.item, self._display_default)
             self._paint_editor_dir(shown_dir)
@@ -2038,14 +2130,6 @@ class PageSubUsage(QWidget):
         if self._filling or self._current is None or self._current not in self._cards:
             return None
         return self._current
-
-    def _editor_name(self):
-        card = self._editor_card()
-        if card is None:
-            return
-        card.item["name"] = self.edit_name.text().strip()
-        card.sync_from_item()
-        self._dirty()
 
     def _editor_window_on(self, checked):
         card = self._editor_card()
@@ -2393,6 +2477,8 @@ class PageSubUsage(QWidget):
         if self._current is card:
             self._current = None
             self._select(neighbor)
+        else:
+            self._update_usage_summary()
         self._dirty()
 
     def _on_tick(self):

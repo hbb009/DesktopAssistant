@@ -25,9 +25,10 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP, add_page_divider,
     make_card, install_card_title, restyle_card_title, restyle_card_frame,
     apply_primary_button, fit_primary_button, theme, tk, sp, CARD_RADIUS,
-    TAB_QSS, VIDEO_TAB_QSS, fmt, apply_transparent_surface,
+    button_tab_qss, apply_transparent_surface,
 )
 from utils.auk_client import AukClient, model_paths
 from utils.logger import get_logger
@@ -370,7 +371,7 @@ class PageAuk(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)          # 对齐 CosVoice3 页根
+        root.setSpacing(PAGE_ROW_GAP)
 
         # 「生成」按钮不放在页内：交给「音频处理」容器摆到共享播放行右端
         self.btn_run = QPushButton("生成")
@@ -483,7 +484,7 @@ class PageAuk(QWidget):
         inner.setStyleSheet("#AukOpInner{background:transparent;}")
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(PAGE_ROW_GAP)
         lay.setAlignment(Qt.AlignTop)
         try:
             lay.setSizeConstraint(QLayout.SetMinimumSize)
@@ -1249,7 +1250,7 @@ class PageAudioProcess(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(PAGE_ROW_GAP)
 
         self.tabs = QTabWidget()
         self.tabs.setObjectName("VideoTabWidget")
@@ -1276,7 +1277,7 @@ class PageAudioProcess(QWidget):
         self.shared_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         _shl = QVBoxLayout(self.shared_host)
         _shl.setContentsMargins(0, 0, 0, 0)
-        _shl.setSpacing(6)
+        _shl.setSpacing(PAGE_ROW_GAP)
 
         self.shared_row = QWidget()
         self.shared_row.setObjectName("AudioProcessSharedRow")
@@ -1301,9 +1302,9 @@ class PageAudioProcess(QWidget):
         self.shared_sep.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         _rlay = QHBoxLayout(self.shared_row)
         _rlay.setContentsMargins(0, 0, 0, 0)
-        _rlay.setSpacing(8)              # 对齐 AUK 页根
+        _rlay.setSpacing(0)
         _rlay.addWidget(self.card_host, 7)      # 70% 声音卡
-        _rlay.addWidget(self.shared_sep, 0)
+        add_page_divider(_rlay, self.shared_sep, PAGE_COLUMN_GAP)
         _rlay.addWidget(self.log_host, 3)       # 30% 共用记录面板
         _shl.addWidget(self.shared_row, 1)
 
@@ -1312,8 +1313,6 @@ class PageAudioProcess(QWidget):
         self.result_host.setObjectName("AudioProcessResult")
         self.result_host.setAttribute(Qt.WA_StyledBackground, True)
         self.result_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        # 结果卡原来在页签里，底色由 #TabAuk / #TabCosVoice3 给；上提成共用区后
-        # 自己补上同样的 panel_2，否则卡片看起来是悬空的。
         _apply_tab_page_bg(self.result_host, "AudioProcessResult")
         _rl = QVBoxLayout(self.result_host)
         _rl.setContentsMargins(0, 0, 0, 0)
@@ -1350,7 +1349,7 @@ class PageAudioProcess(QWidget):
         # 共享头在上，下面一行：左 60% 页签内容 / 右 40% 共用结果
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(8)              # 对齐 AUK 页根
+        body.setSpacing(PAGE_COLUMN_GAP)
         body.addWidget(self.tabs, 6)   # 60%
         body.addWidget(self.result_host, 4)  # 40%
         root.addWidget(self.shared_host, 0)
@@ -1478,7 +1477,7 @@ class PageAudioProcess(QWidget):
     @staticmethod
     def _page_qss() -> str:
         return (
-            fmt(TAB_QSS + VIDEO_TAB_QSS)
+            button_tab_qss()
             + "\n#PageAudioProcess{background:transparent;border:none;}"
         )
 

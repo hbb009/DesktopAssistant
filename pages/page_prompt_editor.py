@@ -1,6 +1,6 @@
 # pages/page_prompt_editor.py
 # 文生视频提示词编辑：顶部分页（每页正文 / 预设分开存），
-# 页内左栏填写（40%）/ 右栏预设（60%）。字段标题一字宽竖排，贴在内容左侧。
+# 页内左栏填写（60%）/ 右栏预设（40%）。字段标题一字宽竖排，贴在内容左侧。
 
 from __future__ import annotations
 
@@ -28,8 +28,9 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
-    theme, tk, fmt, apply_mini_button,
-    TAB_QSS, VIDEO_TAB_QSS, apply_transparent_surface,
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
+    theme, tk, apply_mini_button,
+    CenteredTabBar, TabCorner, button_tab_qss, apply_transparent_surface,
     set_message_box_selectable, message_box_warn,
 )
 from utils.flow_layout import FlowLayout
@@ -240,8 +241,8 @@ _PRESET_TXT_H3 = "MiniMAX_H3_提示词分类.txt"  # legacy fallback
 _PRESET_LAYER_RE = re.compile(r"^##\s*(内置|H3)\s*$")  # legacy markers ignored as section breaks
 # 条目顺序以 docs/提示词分类.txt 各分类内序号为准（点 chip 写入时将该条提到本栏 1.）
 _TOP_N = 15
-# 每行标题栏右侧：左栏编辑框 / 右栏预设 按可用宽度 40% / 60% 分
-_LEFT_RATIO = 0.40
+# 每行标题栏右侧：左栏编辑框 / 右栏预设 按可用宽度 60% / 40% 分
+_LEFT_RATIO = 0.60
 _PRESET_TXT_CATS: Dict[str, str] = {
     "基础": "base",
     "基础参数": "base",
@@ -2652,7 +2653,7 @@ class _PlusButton(QPushButton):
 
 
 class _PromptSection(QWidget):
-    """一行：竖排标题 + 40% 内容 + 60% 右侧预设。"""
+    """一行：竖排标题 + 60% 内容 + 40% 右侧预设。"""
 
     def __init__(self, owner: "_PromptSheet", key: str, parent=None):
         super().__init__(parent)
@@ -2790,7 +2791,7 @@ class _PromptSheet(QWidget):
         root = QVBoxLayout(host)
         # 底边距：完整提示词末行余量（复制已迁至底栏）
         root.setContentsMargins(0, 0, 0, 12)
-        root.setSpacing(10)
+        root.setSpacing(PAGE_ROW_GAP)
 
         sec_host = QWidget()
         sec_host.setObjectName("PromptSecHost")
@@ -2798,7 +2799,7 @@ class _PromptSheet(QWidget):
         sec_host.setStyleSheet("#PromptSecHost{background:transparent;border:none;}")
         self._sec_lay = QVBoxLayout(sec_host)
         self._sec_lay.setContentsMargins(0, 0, 0, 0)
-        self._sec_lay.setSpacing(10)
+        self._sec_lay.setSpacing(PAGE_ROW_GAP)
         for key, label, placeholder in self._specs:
             self._add_section_widget(key, label, placeholder)
         root.addWidget(sec_host)
@@ -2806,7 +2807,7 @@ class _PromptSheet(QWidget):
 
         foot = QHBoxLayout()
         foot.setContentsMargins(0, 0, 0, 0)
-        foot.setSpacing(8)
+        foot.setSpacing(PAGE_COLUMN_GAP)
         left_foot = QWidget()
         left_foot.setAttribute(Qt.WA_StyledBackground, True)
         left_foot.setStyleSheet("background:transparent;border:none;")
@@ -2938,7 +2939,7 @@ class _PromptSheet(QWidget):
     def _make_pair_row(left, mid, right, align_top: bool = False) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
+        row.setSpacing(PAGE_COLUMN_GAP)
         if align_top:
             row.setAlignment(Qt.AlignTop)
         row.addWidget(left, 1)
@@ -2981,7 +2982,7 @@ class _PromptSheet(QWidget):
         wrap.setStyleSheet("background:transparent;border:none;")
         row = QHBoxLayout(wrap)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
+        row.setSpacing(PAGE_COLUMN_GAP)
         row.setAlignment(Qt.AlignTop)
         bar, lab = self._make_field_bar(key, title)
         self._title_bars.append(bar)
@@ -4319,7 +4320,7 @@ class _PromptSheet(QWidget):
             return
         # 只压编辑框+预设，绝不盖住左侧标题（冻结按钮要能点）
         if bar is not None and bar.width() > 0:
-            x1 = bar.x() + bar.width() + 6
+            x1 = bar.x() + bar.width() + PAGE_COLUMN_GAP
         else:
             left = self._left.get(key)
             x1 = left.x() if left is not None else 0
@@ -4576,7 +4577,7 @@ class _PromptSheet(QWidget):
         wrap.setStyleSheet("background:transparent;border:none;")
         root = QVBoxLayout(wrap)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(PAGE_ROW_GAP)
         root.setAlignment(Qt.AlignTop)
 
         cols = QWidget()
@@ -4586,7 +4587,7 @@ class _PromptSheet(QWidget):
         cols.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         col_lay = QHBoxLayout(cols)
         col_lay.setContentsMargins(0, 0, 0, 0)
-        col_lay.setSpacing(6)
+        col_lay.setSpacing(PAGE_COLUMN_GAP)
 
         def _one_col(tint: str, key: str, ph: str, lang: str):
             col = QWidget()
@@ -4712,7 +4713,7 @@ class _PromptSheet(QWidget):
         self._syncing_full = True
         try:
             total = max(1, int(wrap.width()))
-            gap = 6
+            gap = PAGE_COLUMN_GAP
             col_w = max(1, (total - gap) // 2)
             for ed in (edit_zh, edit_en):
                 if ed.minimumWidth() != col_w or ed.maximumWidth() != col_w:
@@ -6154,7 +6155,7 @@ class _PromptSheet(QWidget):
         h = _PromptSheet._hot_colors()
         return (
             f"QPushButton{{"
-            f"min-height:{_COPY_H}px;max-height:{_COPY_H}px;padding:0 12px;border-radius:6px;"
+            f"min-height:{_COPY_H}px;max-height:{_COPY_H}px;padding:0 12px;border-radius:8px;"
             f"border:1px solid {tk('border')};"
             f"background:{tk('input_bg')};color:{tk('text')};"
             f"font-size:13px;font-weight:700;}}"
@@ -6327,8 +6328,9 @@ class _PromptSheet(QWidget):
         edit.setStyleSheet(
             f"QPlainTextEdit#{name}{{"
             f"background:{bg};{color_css}"
-            f"border:none;border-radius:4px;"
-            f"padding:{_EDIT_PAD_V}px {_EDIT_PAD_H}px;font-size:13px;}}"
+            f"border:1px solid transparent;border-radius:8px;"
+            f"padding:{max(0, _EDIT_PAD_V-1)}px {max(0, _EDIT_PAD_H-1)}px;font-size:13px;}}"
+            f"QPlainTextEdit#{name}:focus{{border-color:#0a84ff;}}"
             f"QPlainTextEdit#{name} QScrollBar:vertical,"
             f"QPlainTextEdit#{name} QScrollBar:horizontal{{"
             f"width:0px;height:0px;margin:0;}}"
@@ -7483,7 +7485,7 @@ class _PromptSheet(QWidget):
         total = wrap.width()
         if total <= 0:
             return
-        gap = 6
+        gap = PAGE_COLUMN_GAP
         title_w = bar.width()
         avail = max(1, total - title_w - 2 * gap)
         content_w = max(1, int(round(avail * _LEFT_RATIO)))
@@ -7703,11 +7705,12 @@ class PagePromptEditor(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(PAGE_ROW_GAP)
 
         self.tabs = QTabWidget()
         self.tabs.setObjectName("VideoTabWidget")
         self.tabs.setDocumentMode(False)
+        self.tabs.setTabBar(CenteredTabBar())
         self.tabs.setMovable(False)
         bar = self.tabs.tabBar()
         bar.setExpanding(False)
@@ -7727,14 +7730,13 @@ class PagePromptEditor(QWidget):
         self._style_tab_editor()
         root.addWidget(self.tabs, 1)
 
-        corner = QWidget()
+        corner = TabCorner()
         corner.setObjectName("PromptTabCorner")
         corner.setStyleSheet("#PromptTabCorner{background:transparent;border:none;}")
         corner_lay = QHBoxLayout(corner)
-        # 底边留 2px，让两个按钮的下边线外面有空隙
-        corner_lay.setContentsMargins(0, 0, 8, 2)
+        corner_lay.setContentsMargins(0, 1, 8, 0)
         corner_lay.setSpacing(4)
-        corner_lay.setAlignment(Qt.AlignBottom)
+        corner_lay.setAlignment(Qt.AlignVCenter)
         self.btn_add_page = self._make_page_corner_btn(
             "+", "添加分页。正文按页分开，预设各页共用。当前页再点一次改名。"
         )
@@ -7755,7 +7757,7 @@ class PagePromptEditor(QWidget):
 
     @staticmethod
     def _tab_qss() -> str:
-        return fmt(TAB_QSS + VIDEO_TAB_QSS)
+        return button_tab_qss()
 
     _PAGE_CORNER_BTN = 24
 
@@ -7819,25 +7821,14 @@ class PagePromptEditor(QWidget):
         ed.setStyleSheet(
             "QLineEdit#PromptTabRename{"
             f"background:{bg};color:{tk('text_strong')};"
-            "border:none;padding:0 4px;font-size:14px;font-weight:600;}"
+            "border:none;border-radius:14px;padding:0 4px;font-size:14px;font-weight:600;}"
         )
 
     def restyle_theme(self, *_):
         self.setStyleSheet(self._tab_qss())
         self._style_page_corner_btns()
         self._style_tab_editor()
-        self._refresh_tab_chrome()
         self._place_tab_editor()
-
-    def _refresh_tab_chrome(self):
-        idx = self.tabs.currentIndex()
-        first = "true" if idx <= 0 else "false"
-        self.tabs.setProperty("firstSelected", first)
-        st = self.tabs.style()
-        if st is not None:
-            st.unpolish(self.tabs)
-            st.polish(self.tabs)
-        self.tabs.update()
 
     def _used_ids(self) -> set:
         used = set()
@@ -7925,7 +7916,6 @@ class PagePromptEditor(QWidget):
             pass
 
     def _on_tab_changed(self, _index: int):
-        self._refresh_tab_chrome()
         if self._loading:
             return
         self._schedule_persist()
@@ -7961,7 +7951,6 @@ class PagePromptEditor(QWidget):
         sheet._page_id = _fresh_page_id(self._used_ids())
         self._mount_sheet(sheet, title)
         self.tabs.setCurrentWidget(sheet)
-        self._refresh_tab_chrome()
         self._refresh_page_corner()
         self._schedule_persist()
         QTimer.singleShot(0, self._enter_current)
@@ -8122,7 +8111,6 @@ class PagePromptEditor(QWidget):
                 pass
             w.setParent(None)
             w.deleteLater()
-        self._refresh_tab_chrome()
         self._refresh_page_corner()
         self._schedule_persist()
         QTimer.singleShot(0, self._enter_current)
@@ -8264,6 +8252,5 @@ class PagePromptEditor(QWidget):
         finally:
             self.tabs.blockSignals(False)
             self._loading = False
-            self._refresh_tab_chrome()
             self._refresh_page_corner()
             QTimer.singleShot(0, self._enter_current)

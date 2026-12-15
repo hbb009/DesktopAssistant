@@ -6,9 +6,9 @@ from uuid import uuid4
 from types import SimpleNamespace
 
 from PyQt5.QtCore import QEvent, QObject, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence
+from PyQt5.QtGui import QRegion, QInputMethodEvent, QKeyEvent, QKeySequence
 from PyQt5.QtWidgets import (
-    QApplication, QGroupBox, QDialog, QFileDialog, QFormLayout, QFrame, QLineEdit, QGridLayout, QCheckBox,
+    QApplication, QGroupBox, QDialog, QFileDialog, QFormLayout, QFrame, QLineEdit, QCheckBox,
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSizePolicy,
     QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
@@ -44,6 +44,19 @@ def button(label, slot):
     return widget
 
 
+def _right_shift(event):
+    return event.nativeVirtualKey() == 0xA1 or (event.nativeScanCode() & 0xff) == 0x36
+
+
+def _shift_upper(event):
+    text = event.text()
+    return len(text) == 1 and "A" <= text <= "Z" and bool(event.modifiers() & Qt.ShiftModifier)
+
+
+_ENGLISH_END = (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape,
+                Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End)
+
+
 class WordEntry(QLineEdit):
     candidates_changed = pyqtSignal(object)
     list_pasted = pyqtSignal(str)
@@ -51,6 +64,7 @@ class WordEntry(QLineEdit):
     def __init__(self, page):
         super().__init__()
         self.page = page
+        self.english = self.right_tap = False
         self.code = ""
         self.words = []
         self.offset = 0
@@ -77,8 +91,20 @@ class WordEntry(QLineEdit):
         key, char = event.key(), event.text()
         if self.page.system_switch.isChecked() and not event.modifiers() & (
                 Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
-            if len(char) == 1 and "a" <= char <= "z":
-                self.compose(self.code + char)
+            if key == Qt.Key_Shift:
+                if not event.isAutoRepeat():
+                    self.right_tap = _right_shift(event)
+                return super().keyPressEvent(event)
+            self.right_tap = False
+            if self.english or _shift_upper(event):
+                if self.code:
+                    pending = self.code
+                    self.compose("")
+                    self.insert(pending)
+                self.english = key not in _ENGLISH_END
+                return super().keyPressEvent(event)
+            if char.isascii() and char.isalpha():
+                self.compose(self.code + char.lower())
                 return
             if self.code:
                 if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
@@ -99,14 +125,27 @@ class WordEntry(QLineEdit):
             self.compose("")
         super().keyPressEvent(event)
 
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key_Shift and not event.isAutoRepeat():
+            if self.right_tap and _right_shift(event):
+                self.compose("")
+                self.english = not self.english
+            self.right_tap = False
+        super().keyReleaseEvent(event)
+
+    def mousePressEvent(self, event):
+        self.english = self.right_tap = False
+        super().mousePressEvent(event)
+
     def paste(self):
         text = QApplication.clipboard().text() or ""
-        if is_word_list_text(text):
+        if not txt_path_text(text) and is_word_list_text(text):
             self.list_pasted.emit(text)
             return
         super().paste()
 
     def focusOutEvent(self, event):
+        self.english = self.right_tap = False
         if self.code:
             self.compose("")
         super().focusOutEvent(event)
@@ -135,7 +174,7 @@ def local_file_paths(mime):
 def txt_path_text(text):
     """新词框里如果落进了一个 txt 路径，按文件加入，不要当成一个超长词。"""
     raw = str(text or "").strip().strip('"').strip("'")
-    if not raw or any(char.isspace() for char in raw) or not raw.lower().endswith(".txt"):
+    if not raw.lower().endswith(".txt") or any(c in raw for c in "\r\n\t\x00"):
         return ""
     path = Path(raw)
     return str(path) if path.is_file() else ""
@@ -304,6 +343,110 @@ class WordDialog(QDialog):
         p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 16, 16)
 
 
+class _SoftKeyboard(QWidget):
+    """按主键区 15 个标准键宽排布，位置以四分之一键宽计。"""
+
+    def __init__(self, page):
+        super().__init__(page)
+        self.page = page
+        self.setObjectName("QuickKeyboard")
+        self.setAccessibleName("软键盘")
+        self.setFixedHeight(176)
+        self.keys = {}
+        self.cells = []
+        self.mods = {}
+        self.shifted = dict(zip("`1234567890-=[]\\;',./", '~!@#$%^&*()_+{}|:"<>?'))
+
+        def add(row, col, units, label, callback, tip="", toggle=False):
+            key = button(label, callback)
+            key.setParent(self)
+            key.setCursor(Qt.PointingHandCursor)
+            key.setCheckable(toggle)
+            key.setAccessibleName(tip or label)
+            if tip:
+                key.setToolTip(tip)
+            self.cells.append((key, row, col, units))
+            return key
+
+        def modifier(row, col, units, label, name, tip=""):
+            self.mods[name] = add(row, col, units, label, self._labels, tip, True)
+
+        for row, start, chars in ((0, 0, "`1234567890-="), (1, 6, "qwertyuiop[]"),
+                                  (2, 7, "asdfghjkl;'\\"), (3, 9, "zxcvbnm,./")):
+            for i, ch in enumerate(chars):
+                self.keys[ch] = add(row, start + i*4, 4, ch.upper(),
+                                    lambda _, c=ch: self._type(c))
+        add(0, 52, 8, "Back ⌫", lambda: self._send(Qt.Key_Backspace, ""), "退格")
+        add(1, 0, 6, "Tab", lambda: self._send(Qt.Key_Tab, "\t"), "切换符号全半角")
+        self.enter = add(1, 54, 6, "Enter", lambda: self._send(Qt.Key_Return, "\n"), "回车")
+        modifier(2, 0, 7, "Caps", "caps", "英文大小写锁定")
+        modifier(3, 0, 9, "Shift ⇧", "shift", "下一键输入上档符号或大写字母")
+        self.right = add(3, 49, 11, "Shift ⇧", page.temp_english.toggle, "右 Shift · 临时英文", True)
+        page.temp_english.toggled.connect(self.right.setChecked)
+        modifier(4, 0, 5, "Ctrl", "ctrl_l")
+        add(4, 5, 5, "⊞", page.add_word_dialog, "词库")
+        modifier(4, 10, 5, "Alt", "alt_l")
+        add(4, 15, 25, "空格", lambda: self._send(Qt.Key_Space, " "))
+        modifier(4, 40, 5, "Alt", "alt_r")
+        page.roots = add(4, 45, 5, "Fn", page.show_roots, "显示或隐藏字根", True)
+        add(4, 50, 5, "☰", lambda: self._send(Qt.Key_Escape, ""), "取消当前拼写")
+        modifier(4, 55, 5, "Ctrl", "ctrl_r")
+        page.keys = {c: key for c, key in self.keys.items() if c.isalpha()}
+        page.symbol_keys = {c: key for c, key in self.keys.items() if c in punctuation}
+        page.temp_english.toggled.connect(self._labels)
+        page.digit_width.toggled.connect(self._labels)
+        self.setStyleSheet("""
+            #QuickKeyboard QPushButton { min-width:0; min-height:0; padding:0; margin:0;
+                border-radius:6px; font-size:13px; }
+            #QuickKeyboard QPushButton:checked, #QuickKeyboard QPushButton:pressed {
+                background:#0879e7; color:white; }
+        """)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        def x(n):
+            return round(n * (self.width() + 4) / 60)
+        for key, row, col, units in self.cells:
+            width = x(col + units) - x(col) - 4
+            key.setGeometry(x(col), row * 36, width, 68 if key is self.enter else 32)
+        # 回车跨两行，左下角让出反斜杠键。
+        self.enter.setMask(QRegion(self.enter.rect()) - QRegion(0, 32, x(55)-x(54), 36))
+
+    def _labels(self, *_):
+        shifted = self.mods["shift"].isChecked()
+        for ch, key in self.keys.items():
+            if ch.isalpha():
+                continue
+            symbol = self.shifted[ch] if shifted else ch
+            if not self.page.temp_english.isChecked():
+                symbol = self.page.symbol_output(symbol) if symbol in punctuation else self.page.typed_text(symbol)
+            key.setText(symbol.replace("&", "&&"))
+
+    def _type(self, ch):
+        shift = self.mods["shift"].isChecked()
+        if ch.isalpha():
+            upper = shift
+            if self.page.temp_english.isChecked():
+                upper ^= self.mods["caps"].isChecked()
+            text = ch.upper() if upper else ch
+        else:
+            text = self.shifted[ch] if shift else ch
+        self._send(ord(ch.upper()), text)
+
+    def _send(self, key, text):
+        flags = Qt.NoModifier
+        for name, btn in self.mods.items():
+            if btn.isChecked() and name != "caps":
+                flags |= (Qt.ShiftModifier if name == "shift" else
+                          Qt.ControlModifier if name.startswith("ctrl") else Qt.AltModifier)
+                btn.setChecked(False)
+        self.page.soft_key(key, text, flags)
+        if flags & Qt.ShiftModifier:
+            self._labels()
+
+
+
+
 class PageQuickInput(QWidget):
     append_requested = pyqtSignal(str)
     external_choice = pyqtSignal(str)
@@ -379,20 +522,17 @@ class PageQuickInput(QWidget):
             label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             stats.addWidget(label)
         self.add_word_button = add_word = QToolButton()
-        add_word.setText("+")
+        add_word.setText("＋ 词库")
+        add_word.setCursor(Qt.PointingHandCursor)
         add_word.setFocusPolicy(Qt.NoFocus)
         add_word.clicked.connect(self.add_word_dialog)
         action.ensurePolished()
         side = action.sizeHint().height()
-        add_word.setFixedSize(side, side)
+        add_word.setFixedHeight(side)
         add_word.setToolTip("词库 · 添加、导入或修改词条")
         add_word.setAccessibleName("词库")
-        add_word.setStyleSheet("""
-            QToolButton { background: #1d4ed8; color: white; border: 1px solid #739bfa;
-                          border-radius: 5px; padding: 0; font-size: 16px; }
-            QToolButton:hover { background: #285ee1; }
-            QToolButton:pressed { background: #193fa9; }
-        """)
+        self._style_word_button()
+        theme.changed.connect(self._style_word_button)
         stats.addWidget(add_word)
         toolbar.addWidget(self.stats_group, 0, Qt.AlignRight | Qt.AlignVCenter)
         self.idle_timer = QTimer(self)
@@ -464,39 +604,8 @@ class PageQuickInput(QWidget):
         self.candidate_panel = middle
         layout.addWidget(middle, 30)
 
-        self.keys = {}
-        keyboard = QWidget()
-        keyboard.setAccessibleName("软键盘")
-        keyboard.setObjectName("QuickKeyboard")
-        rows = QVBoxLayout(keyboard)
-        rows.setContentsMargins(0, 0, 0, 0)
-        rows.setSpacing(3)
-        for letters, tone in (("qwertyuiop", "mint"), ("asdfghjkl", "sky"), ("zxcvbnm", "peach")):
-            line = QHBoxLayout()
-            for letter in letters:
-                key = button(letter.upper(), lambda _, ch=letter: self.soft_key(ord(ch.upper()), ch))
-                key.setProperty("keyTone", tone)
-                key.setMinimumWidth(0)
-                key.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-                line.addWidget(key)
-                self.keys[letter] = key
-            rows.addLayout(line)
-        line = QHBoxLayout()
-        self.symbol_keys = {}
-        for key, char in ((Qt.Key_Backslash, "\\"), (Qt.Key_Comma, ","), (Qt.Key_Period, ".")):
-            symbol = button(char, lambda _, k=key, c=char: self.soft_key(k, c))
-            self.symbol_keys[char] = symbol
-            line.addWidget(symbol)
-        for label, key, char in (("退格", Qt.Key_Backspace, ""), ("空格", Qt.Key_Space, " "),
-                                 ("回车", Qt.Key_Return, "\n"), ("取消", Qt.Key_Escape, "")):
-            line.addWidget(button(label, lambda _, k=key, c=char: self.soft_key(k, c)))
-        self.roots = QPushButton("字根")
-        self.roots.setCheckable(True)
-        self.roots.setFocusPolicy(Qt.NoFocus)
-        self.roots.toggled.connect(self.show_roots)
-        line.addWidget(self.roots)
-        rows.addLayout(line)
-        layout.addWidget(keyboard)
+        self.keyboard = _SoftKeyboard(self)
+        layout.addWidget(self.keyboard)
         self.update_width(self.width_toggle.isChecked())
         self.width_toggle.toggled.connect(self.update_width)
         self.word_entry_preview = None
@@ -504,6 +613,18 @@ class PageQuickInput(QWidget):
         self.strip.installEventFilter(self)
         self.setFocusProxy(self.editor)
         self.refresh("")
+
+    def _style_word_button(self, *_):
+        color = "#82c3ff" if theme.is_dark else "#005bbf"
+        self.add_word_button.setStyleSheet("""
+            QToolButton {
+                background:rgba(10,132,255,32); color:@accent;
+                border:none; border-radius:9px; padding:0 10px;
+                font-size:14px; font-weight:600;
+            }
+            QToolButton:hover { background:rgba(10,132,255,54); }
+            QToolButton:pressed { background:#007aff; color:white; }
+        """.replace("@accent", color))
 
     def set_system_mode(self, active):
         self.system_switch.setChecked(active)
@@ -535,8 +656,6 @@ class PageQuickInput(QWidget):
         self._compact = compact
         self.toolbar_group.setStyleSheet(
             "QWidget {font-size:13px;}" if compact else "")
-        self.transfer_button.setText("转文本" if compact else "转文本编辑")
-        self.transfer_button.setToolTip("转文本编辑")
         self.stats_group.setStyleSheet("QLabel {font-size:13px;}" if compact else "")
         for label, sample in ((self.count, "999999 字"), (self.speed, "9999 字/分")):
             label.setMinimumWidth(label.fontMetrics().horizontalAdvance(sample) + 2)
@@ -701,6 +820,8 @@ class PageQuickInput(QWidget):
 
     def correct(self, item):
         word = item.data(Qt.UserRole) or item.text()
+        if self.direct_preview is not None:
+            return
         if self.external_target:
             self.external_choice.emit(word)
             return
@@ -725,6 +846,9 @@ class PageQuickInput(QWidget):
         self.editor.setFocus()
 
     def on_document_edit(self, pos, removed, added):
+        # Qt 更新拼音预编辑串也会发出 contentsChange，不应清空连续学习或触发撤销。
+        if self.setting_preedit:
+            return
         self.phrase_tail = []
         if not self.last_learning:
             return
@@ -781,7 +905,7 @@ class PageQuickInput(QWidget):
         self.editor.setFocus()
 
     def candidate_menu(self, slot, pos):
-        if not self.code or self.offset + slot >= len(self.words):
+        if self.direct_preview is not None or not self.code or self.offset + slot >= len(self.words):
             return
         code, word = self.code, self.words[self.offset + slot]
         menu = QMenu(self)
@@ -869,11 +993,13 @@ class PageQuickInput(QWidget):
         feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         feedback.setMaximumHeight(72)
         layout.insertWidget(layout.indexOf(edit_box), feedback)
+        feedback.hide()
         changed = False
         file_note = {"text": "", "kind": ""}
 
         def paint_feedback(text, kind):
             color = {"ok": tk("ok"), "warn": tk("warn"), "err": tk("err")}.get(kind, tk("text"))
+            feedback.setVisible(bool(text))
             feedback.setText(text)
             feedback.setToolTip(text)
             feedback.setStyleSheet(
@@ -1049,9 +1175,9 @@ class PageQuickInput(QWidget):
         if enabled and not self.external_target:
             self.refresh("")
 
-    def soft_key(self, key, char):
+    def soft_key(self, key, char, modifiers=Qt.NoModifier):
         self.editor.setFocus()
-        QApplication.sendEvent(self.editor, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, char))
+        QApplication.sendEvent(self.editor, QKeyEvent(QEvent.KeyPress, key, modifiers, char))
 
     def show_roots(self, enabled):
         roots = dict(zip("qwertyuiopasdfghjklzxcvbnm",
@@ -1060,13 +1186,12 @@ class PageQuickInput(QWidget):
             key.setText(char.upper() + (" " + roots[char] if enabled else ""))
 
     def update_width(self, full):
-        for char, key in self.symbol_keys.items():
-            key.setText(self.symbol_output(char))
+        self.keyboard._labels()
 
     def eventFilter(self, watched, event):
         if watched is getattr(self, "transfer_button", None) and event.type() in (QEvent.Resize, QEvent.Show):
             side = watched.height()
-            self.add_word_button.setFixedSize(side, side)
+            self.add_word_button.setFixedHeight(side)
             return False
         if watched is getattr(self, "strip", None):
             if (event.type() == QEvent.Resize and event.size().width() != event.oldSize().width()
@@ -1083,12 +1208,15 @@ class PageQuickInput(QWidget):
             self.refresh("")
         if event.type() in (QEvent.FocusOut, QEvent.MouseButtonPress):
             self.phrase_tail = []
-            if event.type() == QEvent.MouseButtonPress and self.code:
-                self.refresh("")
+            if event.type() == QEvent.MouseButtonPress:
+                self.temp_english.setChecked(False)
+                self.right_shift_tap = False
+                if self.code:
+                    self.refresh("")
         if watched is not self.editor:
             return False
         if event.type() == QEvent.KeyRelease and event.key() == Qt.Key_Shift:
-            if self.right_shift_tap and (event.nativeVirtualKey() == 0xA1 or (event.nativeScanCode() & 0xff) == 0x36) and not event.isAutoRepeat():
+            if self.right_shift_tap and _right_shift(event) and not event.isAutoRepeat():
                 self.temp_english.toggle()
             self.right_shift_tap = False
         if event.type() != QEvent.KeyPress:
@@ -1096,12 +1224,12 @@ class PageQuickInput(QWidget):
         key, char = event.key(), event.text()
         if key == Qt.Key_Shift:
             if not event.isAutoRepeat():
-                self.right_shift_tap = (event.nativeVirtualKey() == 0xA1 or (event.nativeScanCode() & 0xff) == 0x36) and not (
+                self.right_shift_tap = _right_shift(event) and not (
                     ctypes.windll.user32.GetKeyState(0xA0) & 0x8000)
             return False
         self.right_shift_tap = False
         if self.temp_english.isChecked():
-            if key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            if key in _ENGLISH_END:
                 self.temp_english.setChecked(False)
             return False
         if key == Qt.Key_Tab and event.modifiers() == Qt.NoModifier:
@@ -1112,7 +1240,8 @@ class PageQuickInput(QWidget):
             if self.code and not event.matches(QKeySequence.Copy):
                 self.refresh("")
             return False
-        if char.isascii() and char.isalpha() and event.modifiers() & Qt.ShiftModifier:
+        # 不依据光标前的内容猜测语言。Shift 必须实际输入大写字母。
+        if _shift_upper(event):
             if self.code:
                 self.commit(self.code, learn=False)
             self.temp_english.setChecked(True)
@@ -1146,7 +1275,7 @@ class PageQuickInput(QWidget):
             if key_button:
                 key_button.setDown(True)
                 QTimer.singleShot(100, lambda: key_button.setDown(False))
-            self.refresh(self.code + char)
+            self.refresh(self.code + char.lower())
             return True
         if key == Qt.Key_Space and self.code:
             self.commit(self.typed_text(self.code), learn=False)

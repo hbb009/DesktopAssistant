@@ -22,6 +22,7 @@ import ssl, datetime
 from urllib.parse import urlsplit, urlencode, unquote
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from utils.pre_download import is_forced_retry, remember_download, report_download_failure
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui  import QColor, QPixmap, QTextCursor, QPainter
 from PyQt5.QtWidgets import (
@@ -59,6 +60,7 @@ from utils.logger import get_logger
 from utils.xvideos import looks_like_xvideos as _looks_like_xvideos
 from utils.missav import looks_like_missav as _looks_like_missav
 from utils.xcom import looks_like_xcom as _looks_like_xcom
+from utils.qt_safe import live, safe_delete_later, is_alive
 from utils.cursor_toast import (
     show_cursor_toast, in_batch_download, batch_progress_prefix,
     batch_signal_gen, tag_batch_worker,
@@ -2306,6 +2308,7 @@ class DownloadWorker(QThread):
     def __init__(
         self, items, author, desc, create_time, save_dir, cancel_flag,
         video_info=None, overwrite: bool = False,
+        force_retry: bool = False,
     ):
         super().__init__()
         self._items           = items          # list of MediaItem (已勾选)
@@ -2315,6 +2318,7 @@ class DownloadWorker(QThread):
         self._save_dir        = save_dir
         self._cancel          = cancel_flag
         self._video_info_ref  = video_info or {}
+        self._force_retry = force_retry
         self._overwrite       = bool(overwrite)  # True=覆盖同名；False=自动改名 _1/_2
         # 汽水页会在条目上写下计划文件名；成功后收进这里，抖音页留空。
         self._saved_records   = []
@@ -2385,7 +2389,7 @@ class DownloadWorker(QThread):
             同名策略（抖音专属）：不弹窗；规范名已占用则写 base_1 / base_2…
             下完后与已有同名文件逐字节比对，内容完全相同才删新文件。
             """
-            existing = completed_file(self._save_dir, media)
+            existing = None if self._force_retry else completed_file(self._save_dir, media)
             if existing:
                 self.log.emit(f"已下载过：{label}", "ok")
                 return True, existing
@@ -2481,7 +2485,7 @@ class DownloadWorker(QThread):
                          item.ext, bool(item.extract_audio))
             try:
                 if getattr(item, "extract_audio", False):
-                    info = completed_file(self._save_dir, media)
+                    info = None if self._force_retry else completed_file(self._save_dir, media)
                     if info:
                         ok = True
                         self.log.emit(f"已下载过：{item.label}", "ok")
@@ -2922,7 +2926,7 @@ class PageDouyin(QWidget):
         self.log_box.ensureCursorVisible()
         sb = self.log_box.verticalScrollBar()
         sb.setValue(sb.maximum())
-        QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()))
+        QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()) if is_alive(sb) else None)
 
     def refresh_theme(self, *_):
         """重刷本页控件级样式（媒体卡片、状态文字、日志已写入的 HTML 不重绘）。"""
@@ -2934,7 +2938,7 @@ class PageDouyin(QWidget):
             restyle_folder_path_edit(self.save_edit, getattr(self, "_save_edit_icon_action", None))
         if hasattr(self, "url_edit"):
             restyle_folder_path_edit(self.url_edit, getattr(self, "_url_edit_icon_action", None))
-        for c in self._cards:
+        for c in live(self._cards):
             if hasattr(c, "refresh_theme"):
                 c.refresh_theme()
         for lbl in self._theme_titles:
@@ -3228,6 +3232,7 @@ class PageDouyin(QWidget):
 
         self._parse_worker = ParseWorker(url_text, "")
         tag_batch_worker(self, self._parse_worker)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -3241,9 +3246,13 @@ class PageDouyin(QWidget):
 
         if self._auto_dl:
             self._auto_dl = False
-            items = [c.item for c in self._cards if c.is_checked()]
-            if not items and self._cards:      # 默认没勾中时，兜底下载第一项
-                items = [self._cards[0].item]
+            cards = live(self._cards)
+            self._cards = cards
+            items = [c.item for c in cards if c.is_checked()]
+            if not items and cards:      # 默认没勾中时，兜底下载第一项
+                items = [cards[0].item]
+            if not items:
+                report_download_failure(self)
             self._log("自动开始下载…", "ok")
             # 灰线保持到下载开始，由 _start_download 切彩色
             self._start_download(items)
@@ -3251,6 +3260,7 @@ class PageDouyin(QWidget):
             self._emit_nav_progress(False)
 
     def _on_parse_err(self, msg):
+        report_download_failure(self)
         self._last_download_ok = False
         self._auto_dl = False
         self.btn_dl_sel.setEnabled(True)
@@ -3287,13 +3297,14 @@ class PageDouyin(QWidget):
         """移除卡片布局内所有子项（含 stretch）"""
         while self._card_layout.count():
             it = self._card_layout.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget()
+            if w is not None:
+                safe_delete_later(w)
 
     def _show_empty_card(self):
         """媒体区放一张占位空卡（布局结构与 _fill_cards 完全相同：卡片 + 弹簧）"""
         for c in self._cards:
-            c.deleteLater()
+            safe_delete_later(c)
         self._cards.clear()
         self._clear_card_layout()
         self._empty_card = self._make_empty_card()
@@ -3303,7 +3314,7 @@ class PageDouyin(QWidget):
     def _fill_cards(self, items):
         # 清掉占位空卡与旧卡片
         for c in self._cards:
-            c.deleteLater()
+            safe_delete_later(c)
         self._cards.clear()
         self._clear_card_layout()
         self._empty_card = None
@@ -3325,10 +3336,10 @@ class PageDouyin(QWidget):
         self._show_empty_card()
 
     def _select_all(self):
-        for c in self._cards: c.chk.setChecked(True)
+        for c in live(self._cards): c.chk.setChecked(True)
 
     def _deselect_all(self):
-        for c in self._cards: c.chk.setChecked(False)
+        for c in live(self._cards): c.chk.setChecked(False)
 
     # ── 保存目录 ──────────────────────────────────────────────────────────────
 
@@ -3341,7 +3352,7 @@ class PageDouyin(QWidget):
 
     def _download_selected(self):
         """「选中下载」：只下载当前勾选的媒体卡"""
-        self._start_download([c.item for c in self._cards if c.is_checked()])
+        self._start_download([c.item for c in live(self._cards) if c.is_checked()])
 
     def _open_save_dir(self):
         """打开当前保存目录，方便核对是否下到了文件。"""
@@ -3404,12 +3415,14 @@ class PageDouyin(QWidget):
             return
         save_dir = self.save_edit.text().strip()
         if not save_dir:
+            report_download_failure(self)
             self._log("请先设置保存位置", "warn")
             self._emit_nav_progress(False)
             return
         try:
             os.makedirs(save_dir, exist_ok=True)
         except Exception as e:
+            report_download_failure(self)
             self._log(f"保存目录不可用: {e}", "err")
             self._set_status("目录不可用 ✗", "#ef4444")
             self._emit_nav_progress(False)
@@ -3463,6 +3476,7 @@ class PageDouyin(QWidget):
             selected, author, desc, create_time, save_dir, self._cancel_flag,
             video_info=self._video_info,
             overwrite=overwrite,
+            force_retry=is_forced_retry(self),
         )
         tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
@@ -3490,9 +3504,11 @@ class PageDouyin(QWidget):
         total = int(getattr(self, "_dl_total", 0) or 0) or int(success_count or 0)
         ok_n = int(success_count or 0)
         fail_n = max(0, total - ok_n)
-        # 至少有一项成功才算批量引擎的「本条成功」；全失败不能删记录行
-        self._last_download_ok = ok_n > 0
-        self._last_batch_note = "成功" if ok_n > 0 else "失败"
+        # 同一链接有多项时，没下全也要保留原记录。
+        self._last_download_ok = ok_n > 0 and fail_n == 0
+        self._last_batch_note = "成功" if self._last_download_ok else "失败"
+        if not self._last_download_ok:
+            report_download_failure(self)
         self.progress.setValue(100)
         if ok_n <= 0:
             summary = f"完成：全部失败 0/{total} 项"
@@ -3508,7 +3524,7 @@ class PageDouyin(QWidget):
             f"{summary} · 目录：{save_dir}",
             "ok" if fail_n == 0 and ok_n > 0 else ("warn" if ok_n > 0 else "err"),
         )
-        if ok_n > 0:
+        if self._last_download_ok:
             self._emit_nav_progress(True, 100, mode="progress")
             if not in_batch_download(self):
                 show_cursor_toast("下载", "完成", accent="ok")

@@ -1,8 +1,9 @@
 """Qt window chrome. Keep system move, resize and snap through QWindow."""
 import ctypes
+from ctypes import wintypes
 import sys
 
-from PyQt5.QtCore import Qt, QPointF
+from PyQt5.QtCore import Qt, QPointF, QMargins, QTimer
 from PyQt5.QtGui import QRegion, QColor, QPainter, QLinearGradient, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import QWidget, QHBoxLayout, QPushButton
 
@@ -186,10 +187,89 @@ class GlassWindow(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._blur_active = False
         self._resize_border = ResizeBorder(self)
+        self._screen_sync = QTimer(self, singleShot=True, interval=0)
+        self._screen_sync.timeout.connect(self._sync_screen_frame)
 
     def showEvent(self, event):
         super().showEvent(event)
+        if sys.platform == "win32":
+            handle = self.windowHandle()
+            if handle is not getattr(self, "_screen_handle", None):
+                self._screen_handle = handle
+                handle.screenChanged.connect(self._schedule_screen_sync)
+            self._enable_windows_snap()
+            self._schedule_screen_sync()
+            self._sync_frame_margins()
         self.refresh_backdrop()
+
+    def _schedule_screen_sync(self, *_):
+        # Wait for Qt to finish applying the destination screen's DPI.
+        self._screen_sync.start()
+
+    def _sync_screen_frame(self):
+        handle = self.windowHandle()
+        if not handle or not self.isVisible() or self.isMinimized():
+            return
+        # Qt 5 can reapply the standard caption margins on screen changes
+        # despite WM_NCCALCSIZE giving the whole window to the client.
+        margins = handle.frameMargins()
+        if margins.isNull():
+            return
+        hwnd = ctypes.c_void_p(int(self.winId()))
+        user = ctypes.windll.user32
+        rect = wintypes.RECT()
+        if not user.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return
+        scale = handle.devicePixelRatio()
+        # Restore the intended client bounds in native screen coordinates.
+        x = rect.left + round(margins.left() * scale)
+        y = rect.top + round(margins.top() * scale)
+        width = round(self.width() * scale)
+        height = round(self.height() * scale)
+        if self.isMaximized() or self.isFullScreen():
+            x, y = rect.left, rect.top
+            width, height = rect.right - rect.left, rect.bottom - rect.top
+        # FRAMECHANGED | NOACTIVATE | NOZORDER
+        user.SetWindowPos(hwnd, None, x, y, width, height, 0x0034)
+        self.update()
+
+    def _enable_windows_snap(self):
+        # Qt's frameless HWND is a popup without a sizing frame. Keep the
+        # standard resizable window styles for shell snapping, but draw the
+        # entire frame ourselves in WM_NCCALCSIZE.
+        user = ctypes.windll.user32
+        hwnd = ctypes.c_void_p(int(self.winId()))
+        GWL_STYLE, WS_POPUP, WS_OVERLAPPEDWINDOW = -16, 0x80000000, 0x00CF0000
+        style = user.GetWindowLongW(hwnd, GWL_STYLE) & 0xffffffff
+        wanted = (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW
+        if style and style != wanted:
+            user.SetWindowLongW(hwnd, GWL_STYLE, wanted)
+            # FRAMECHANGED | NOACTIVATE | NOZORDER | NOMOVE | NOSIZE
+            user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0037)
+
+    def nativeEvent(self, event_type, message):
+        if sys.platform == "win32" and event_type == b"windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            # A layered HWND must match the Qt backing bitmap. Cropping the
+            # client rect leaves Windows displaying a stale frame.
+            if msg.message == 0x0083:  # WM_NCCALCSIZE, both forms
+                return True, 0
+        return super().nativeEvent(event_type, message)
+
+    def _sync_frame_margins(self):
+        # Keep controls inside the work area without shrinking the native
+        # client rect. Qt's geometry and screen already use logical pixels.
+        margins = QMargins()
+        if self.isMaximized() and not self.isFullScreen():
+            screen = self.windowHandle().screen()
+            if screen is not None:
+                work = screen.availableGeometry()
+                # During resize the position may still be the restored one.
+                dx = max(0, self.width() - work.width())
+                dy = max(0, self.height() - work.height())
+                margins = QMargins(dx // 2, dy // 2, dx - dx // 2, dy - dy // 2)
+        if self.contentsMargins() != margins:
+            self.setContentsMargins(margins)
 
     def refresh_backdrop(self):
         self._blur_active = _apply_backdrop(int(self.winId()))
@@ -197,6 +277,8 @@ class GlassWindow(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if sys.platform == "win32" and self.windowHandle() is not None:
+            self._sync_frame_margins()
         self._resize_border.sync()
 
     def paintEvent(self, event):

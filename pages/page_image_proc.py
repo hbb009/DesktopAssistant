@@ -41,6 +41,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     install_card_title,
     restyle_card_title,
     restyle_card_frame,
@@ -111,7 +112,6 @@ _OP_STATUS_MAX = 10
 # 版面锁定比例（窗口缩放时保持，分区不可拖拽改）
 _LAYOUT_LEFT_FRAC = 0.70  # 左上 : 右上 = 7 : 3
 _LAYOUT_TOP_FRAC = 0.60   # 上 : 下 = 3 : 2
-_LAYOUT_GAP = 8
 
 
 def _has_pillow() -> bool:
@@ -2196,12 +2196,12 @@ class PageImageProc(QWidget):
 
         left = self._build_left()
         right = self._build_right()
-        top = _RatioRow(_LAYOUT_LEFT_FRAC, _LAYOUT_GAP)
+        top = _RatioRow(_LAYOUT_LEFT_FRAC, PAGE_COLUMN_GAP)
         top.setObjectName("ImgProcTop")
         top.set_columns(left, right)
 
         bottom = self._build_output_preview()
-        split = _RatioCol(_LAYOUT_TOP_FRAC, _LAYOUT_GAP)
+        split = _RatioCol(_LAYOUT_TOP_FRAC, PAGE_ROW_GAP)
         split.setObjectName("ImgProcSplit")
         split.set_rows(top, bottom)
         root.addWidget(split, 1)
@@ -2318,7 +2318,7 @@ class PageImageProc(QWidget):
 
         outer = QVBoxLayout(wrap)
         outer.setContentsMargins(0, 1, 0, 0)
-        outer.setSpacing(6)
+        outer.setSpacing(PAGE_ROW_GAP)
         try:
             outer.setSizeConstraint(QLayout.SetNoConstraint)
         except Exception:
@@ -2332,7 +2332,7 @@ class PageImageProc(QWidget):
         inner.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(PAGE_ROW_GAP)
         lay.setAlignment(Qt.AlignTop)
         try:
             lay.setSizeConstraint(QLayout.SetMinimumSize)
@@ -2616,7 +2616,12 @@ class PageImageProc(QWidget):
         self._out_lay = FlowLayout(self._out_host, margin=0, h_spacing=10, v_spacing=10)
 
         self.out_scroll.setWidget(self._out_host)
+        self._empty_output = QLabel("处理完成后，输出图片会显示在这里")
+        self._empty_output.setAlignment(Qt.AlignCenter)
+        self._empty_output.setProperty("typo", "muted")
+        box.addWidget(self._empty_output, 1)
         box.addWidget(self.out_scroll, 1)
+        self.out_scroll.hide()
         return card
 
     # ── 窗口高度保护 ────────────────────────────────────────
@@ -3651,11 +3656,11 @@ class PageImageProc(QWidget):
             card.setParent(None)
             card.deleteLater()
         self._out_cards = []
+        self._relayout_out_cards()
 
     def _reload_output_cards(self):
         self._cancel_output_preview()
         self._clear_output_cards()
-        self._relayout_out_cards()
         worker = _OutputPreviewWorker(self._save_path, self)
         self._output_worker = worker
         self._output_workers.add(worker)
@@ -3764,6 +3769,8 @@ class PageImageProc(QWidget):
 
     def _relayout_out_cards(self):
         """卡片增删后通知滚动区，内容高度由当前宽度的 heightForWidth 决定。"""
+        self._empty_output.setVisible(not self._out_cards)
+        self.out_scroll.setVisible(bool(self._out_cards))
         self._out_lay.invalidate()
         self._out_host.updateGeometry()
 

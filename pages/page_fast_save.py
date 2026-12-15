@@ -12,21 +12,21 @@ from PyQt5.QtCore import (
     QAbstractNativeEventFilter, QCoreApplication, QSize,
     QSignalBlocker, QUrl,
 )
+from styles.tool_widgets import ToolSwitch, tool_icon, paint_tool_empty
 from PyQt5.QtGui import (
     QKeySequence, QIcon, QPixmap, QPainter, QColor, QPen, QBrush, QPainterPath, QFont, QDesktopServices,
 )
 from PyQt5.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QLineEdit, QPushButton, QListWidget,
-    QCheckBox, QFileDialog, QShortcut,
+    QCheckBox, QFileDialog, QShortcut, QGraphicsOpacityEffect,
     QComboBox, QTabWidget, QStackedWidget,
-    QRadioButton, QButtonGroup, QScrollArea,
+    QScrollArea,
     QFrame, QSizePolicy, QListWidgetItem, QAbstractItemView,
 )
 
 # ==================== 本地模块 ====================
 from styles.style_all import (
-    install_card_title,
     make_card,
     apply_folder_path_edit,
     restyle_folder_path_edit,
@@ -35,17 +35,11 @@ from styles.style_all import (
     apply_simple_record,
     make_glyph_icon,
     restyle_card_frame,
-    restyle_card_title,
     content_secondary_color,
     message_box_info, message_box_warn,
-    CARD_TOP_GAP,
-    CARD_LEFT_GAP,
-    CARD_RIGHT_GAP,
-    CARD_BOTTOM_GAP,
     theme,
     tk,
 )
-from utils.flow_layout import FlowLayout
 from utils.logger import get_logger
 from pages.record_list_dialog import RecordListDialog, classify_fast_card
 from utils.cursor_toast import (
@@ -85,7 +79,7 @@ if ctypes.sizeof(LPARAM) != ctypes.sizeof(ctypes.c_void_p):
     LPARAM = ctypes.c_ssize_t
 
 WM_HOTKEY = 0x0312
-VK_CODE   = {"F3": 0x72, "F4": 0x73, "F5": 0x74, "F6": 0x75, "F8": 0x77, "F9": 0x78, "F10": 0x79, "F12": 0x7B}
+VK_CODE   = {"F4": 0x73, "F5": 0x74, "F6": 0x75, "F8": 0x77, "F9": 0x78, "F12": 0x7B}
 # 缩放重启会先拉起新进程再退出旧进程；旧进程还占着热键时 RegisterHotKey 会失败。
 # 失败后按这个间隔再试几次，等旧进程放掉。
 _HK_RETRY_MS = (300, 700, 1500, 3000)
@@ -160,68 +154,44 @@ class _GlobalHotkeyFilter(QAbstractNativeEventFilter):
 
 
 # ═══════════════════════════════════════════════════════════════
-# 记录芯片：按「文字 + 左右各 1 汉字」紧算宽，避免全局 QPushButton
-# padding(14px) / sizeHint 把卡撑得过宽；FlowLayout 也吃 sizeHint。
-# ═══════════════════════════════════════════════════════════════
 class _RecordCardChip(QPushButton):
-    """速存文本 · 记录文件芯片（cards/*.txt）。"""
-
-    _H = 28
-    _FONT_PX = 13
-
-    def __init__(self, text: str, parent=None):
-        super().__init__(text, parent)
-        f = QFont(self.font())
-        f.setPixelSize(self._FONT_PX)
-        f.setWeight(QFont.Normal)
-        self.setFont(f)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+    """三列等宽记录卡，长文件名省略，条数始终可见。"""
+    def __init__(self, name, count):
+        super().__init__()
+        self.name = name
+        self.count = str(count)
+        self.setAccessibleName(f"{name} {count} 条")
         self.setCursor(Qt.PointingHandCursor)
-        self._recalc_width()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setFixedHeight(32)
 
-    def _side_pad(self) -> int:
-        """左右各留 1 个汉字宽。"""
-        try:
-            return max(1, self.fontMetrics().horizontalAdvance("字"))
-        except Exception:
-            return self._FONT_PX
-
-    def _recalc_width(self) -> int:
-        fm = self.fontMetrics()
-        side = self._side_pad()
-        # boundingRect 对中文比 horizontalAdvance 更稳；+2 = 左右 1px 边框
-        try:
-            text_w = fm.boundingRect(self.text() or "").width()
-        except Exception:
-            text_w = fm.horizontalAdvance(self.text() or "")
-        w = max(1, int(text_w) + side * 2 + 2)
-        self.setFixedSize(w, self._H)
-        return w
-
-    def sizeHint(self):
-        return QSize(self.width() or self._recalc_width(), self._H)
-
-    def minimumSizeHint(self):
-        return self.sizeHint()
-
-    def apply_chrome(self, bg: str, fg: str, bd: str, hover: str) -> None:
-        """背景/字色/边框；水平 padding=0，空隙靠 fixed 宽度 + 文字居中。"""
-        # 不用 CSS 水平 padding：全局 QPushButton 的 14px 与 QSS sizeHint 会叠宽。
-        # 宽 = 字宽 + 左右各 1 汉字，文字由按钮默认水平居中。
+    def apply_chrome(self, bg, fg, bd, hover):
         self.setStyleSheet(
-            f"QPushButton{{background:{bg};color:{fg};"
-            f"border:1px solid {bd};border-radius:6px;"
-            f"font-size:{self._FONT_PX}px;font-weight:400;"
-            f"padding:0px;margin:0px;min-width:0px;}}"
+            f"QPushButton{{background:{bg};color:{fg};border:1px solid {bd};"
+            "border-radius:7px;padding:0;margin:0;min-width:0;}"
             f"QPushButton:hover{{background:{hover};}}"
-            f"QPushButton:disabled{{background:{bg};color:{fg};"
-            f"border:1px solid {bd};}}"
         )
-        self._recalc_width()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        font = self.font()
+        font.setPixelSize(12)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(self.count)
+        accent = "#a9c9ff" if theme.is_dark else "#275da9"
+        painter.setPen(QColor(accent if self.isEnabled() else "#a0abba"))
+        painter.drawText(self.rect().adjusted(0, 0, -9, 0), Qt.AlignRight | Qt.AlignVCenter, self.count)
+        painter.drawRoundedRect(9, 10, 9, 12, 1, 1)
+        painter.drawLine(11, 14, 16, 14)
+        painter.drawLine(11, 17, 15, 17)
+        area = self.rect().adjusted(25, 0, -width - 12, 0)
+        painter.setPen(QColor(tk("text") if self.isEnabled() else "#a0abba"))
+        painter.drawText(area, Qt.AlignCenter, metrics.elidedText(self.name, Qt.ElideRight, area.width()))
 
 
-# ═══════════════════════════════════════════════════════════════
-# 操作记录详情：单行显示，超宽时省略
+# 操作记录详情# 操作记录详情：单行显示，超宽时省略
 # （卡片宽度只跟 row_top stretch 百分比走）
 # ═══════════════════════════════════════════════════════════════
 class _ElidedLabel(QLabel):
@@ -262,6 +232,11 @@ class FastRunLogList(QListWidget):
     · 新增条目：始终选中最新一条，并强制滚屏到该条（即使此前已有选中）
     · 点空白：取消选中
     """
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.count():
+            paint_tool_empty(self.viewport(), "history", "速存后，运行记录会显示在这里")
 
     def addItem(self, *args, **kwargs):
         super().addItem(*args, **kwargs)
@@ -341,7 +316,7 @@ def _reveal_in_explorer(path: str) -> bool:
 # · 有本地路径时点击预览 → 资源管理器定位该文件
 # ═══════════════════════════════════════════════════════════════
 class FastPreviewLabel(QLabel):
-    _PLACEHOLDER = "（选中左侧记录可预览）"
+    _PLACEHOLDER = "选择左侧记录，查看保存内容"
     _TIP_REVEAL = "点击在文件夹中显示"
 
     def __init__(self, parent=None):
@@ -370,6 +345,12 @@ class FastPreviewLabel(QLabel):
 
     def _apply_style(self):
         self.setStyleSheet(f"background:transparent; color:{tk('text_dim')};")
+
+    def paintEvent(self, event):
+        if self._mode == "empty" and self.text() == self._PLACEHOLDER:
+            paint_tool_empty(self, "preview", self._PLACEHOLDER)
+        else:
+            super().paintEvent(event)
 
     def _set_clickable(self, on: bool):
         self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
@@ -627,7 +608,7 @@ class PageFastSave(QWidget):
     browser_image_hover = pyqtSignal(bool)
     # 速存操作（存图/存文本/建文件夹）成功时发射，请求主窗口切到「速存图文」页
     request_show = pyqtSignal()
-    # F6 记录模式切换 → 通知主窗口关闭/恢复自动下载
+    # F6 记录模式切换 → 通知主窗口锁定/解锁下载首页
     record_mode_toggled_sig = pyqtSignal(str)
 
     @staticmethod
@@ -635,16 +616,6 @@ class PageFastSave(QWidget):
         w.setProperty("typo", name)
         w.style().unpolish(w)
         w.style().polish(w)
-
-    def _restyle_hseps(self):
-        color = tk("border")
-        qss = (
-            "QFrame#FastSaveHSep{"
-            f"background:{color};border:none;"
-            f"max-height:3px;min-height:3px;}}"
-        )
-        for sep in getattr(self, "_h_seps", []) or []:
-            sep.setStyleSheet(qss)
 
     @staticmethod
     def _set_qprop(w, name, value):
@@ -676,18 +647,6 @@ class PageFastSave(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._resize_top_cards()
-        # 底部：运行记录 与 预览区 各占 50% 宽，写死为固定值，
-        # 不受两侧内容 sizeHint / 长文字撑宽影响
-        w = self.width()
-        if w > 0:
-            run = getattr(self, "_card_runlog", None)
-            prev = getattr(self, "_card_preview", None)
-            if run is not None and prev is not None:
-                gap = max(1, int(getattr(self, "_bottom_gap", 6)))
-                half = max(1, (w - gap) // 2)
-                run.setFixedWidth(half)
-                prev.setFixedWidth(max(1, w - gap - half))
         # 预览区变宽/变窄时重算文件名省略，分辨率行始终保留
         try:
             cur = self.list_widget.currentItem() if hasattr(self, "list_widget") else None
@@ -698,49 +657,63 @@ class PageFastSave(QWidget):
         except Exception:
             pass
 
-    def _resize_top_cards(self):
-        if not hasattr(self, "_card_img") or self.height() <= 0:
-            return
-        height = max(248, int(self.height() * 0.46))
-        if self.chk_background_image.isChecked():
-            layout = self._card_img.layout()
-            # The top cards use fixed heights, so reserve enough room for all operation rows.
-            height = max(height, layout.sizeHint().height())
-            if self._card_img.isVisible():
-                height = max(height, layout.heightForWidth(self._card_img.width()))
-        for card in (self._card_img, self._card_txt, self._card_mkdir):
-            card.setFixedHeight(height)
+    def _section(self, parent, name, title, kind, switch=None):
+        card = make_card(name)
+        self._theme_frames.append(card)
+        parent.addWidget(card, 1)
+        card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(15, 13, 15, 13)
+        box.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        icon = QLabel()
+        icon.setPixmap(tool_icon(kind, 23 if kind in ("history", "preview") else 28))
+        head.addWidget(icon)
+        caption = QLabel(title)
+        caption.setObjectName("FastCaption")
+        head.addWidget(caption)
+        head.addStretch()
+        if switch:
+            head.addWidget(switch)
+        box.addLayout(head)
+        rule = QFrame()
+        rule.setObjectName("FastRule")
+        rule.setFixedHeight(1)
+        box.addWidget(rule)
+        return card, box
+
+    @staticmethod
+    def _hint(text):
+        hint = QLabel(text)
+        hint.setObjectName("FastHint")
+        hint.setWordWrap(True)
+        hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        return hint
 
     def __init__(self):
         super().__init__()
+        self.setObjectName("FastSavePage")
         lay = QVBoxLayout(self)
-        lay.setSpacing(6)
-        # 与系统总览一致：ContentRoot 已有左右内边距，页面不再叠第二层
+        lay.setSpacing(10)
         lay.setContentsMargins(0, 0, 0, 0)
-
-        # ══════════ 顶部三卡片：速存图片 / 速存文本 / 速建文件夹 ══════════
         row_top = QHBoxLayout()
-        row_top.setSpacing(6)
+        row_top.setSpacing(10)
         lay.addLayout(row_top)
-
         self._theme_frames = []
-        self._theme_titles = []
-        self._theme_secondary_bold = []
-        self._theme_secondary_plain = []
-        self._h_seps = []
 
-        # ── 速存图片 ──
-        gb_img  = make_card("CardFastAuto")
-        self._theme_frames.append(gb_img)
-        img_box = QVBoxLayout(gb_img)
-        img_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        img_box.setSpacing(0)
-        title_img = install_card_title(gb_img, img_box, "速存图片")
-        self._theme_titles.append(title_img)
-
-        self.chk_background_image = QCheckBox("后台下载")
-        self.chk_background_image.setStyleSheet("background: transparent;")
-        img_box.addWidget(self.chk_background_image, 0, Qt.AlignLeft)
+        self.chk_background_image = ToolSwitch("后台下载", on_color="#22C55E")
+        self._card_img, img_box = self._section(
+            row_top, "CardFastAuto", "速存图片", "image", self.chk_background_image)
+        self.lbl_img_hint = self._hint("在 Chrome 或 Edge 中，将鼠标停在图片上，按快捷键后台下载。")
+        img_box.addWidget(self.lbl_img_hint)
+        img_box.addStretch()
+        image_row = QHBoxLayout()
+        alt = QLabel("Alt + 1")
+        alt.setObjectName("FastKey")
+        alt.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        image_row.addWidget(alt)
+        image_row.setSpacing(9)
 
         self.btn_status = QPushButton("已关闭")
         self.btn_status.setObjectName("FastStatusLamp")
@@ -750,24 +723,11 @@ class PageFastSave(QWidget):
         self.btn_status.setFocusPolicy(Qt.NoFocus)
         self.btn_status.setCursor(Qt.PointingHandCursor)
         self.btn_status.setToolTip("查看后台下载状态")
-        # 状态文字和操作记录随开关变化，卡片宽度仍由顶部三卡的布局分配。
+        # 忽略状态文本的首选宽度，避免切换时影响三列布局。
         self.btn_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self._apply_status_btn_style("#f0a500", "已关闭")
         self.btn_status.clicked.connect(self._diagnose)
-        img_box.addWidget(self.btn_status)
-
-
-        self.lbl_img_hint = QLabel("在 Chrome 或 Edge 将鼠标停在图片上，按 Alt+1 下载。")
-        self.lbl_img_hint.setWordWrap(True)
-        self.lbl_img_hint.setStyleSheet("background: transparent;")
-        self.lbl_img_hint.setAlignment(Qt.AlignLeft)
-        self._typo(self.lbl_img_hint, "muted")
-        img_box.addWidget(self.lbl_img_hint)
-
-        self.background_operations = self._build_background_operations()
-        self.background_operations.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.background_operations.hide()
-        img_box.addWidget(self.background_operations)
+        image_row.addWidget(self.btn_status, 1)
+        img_box.addLayout(image_row)
 
         # 保存路径 —— 全局「文件夹路径」样式（圆角框 + 📁）
         row_path = QHBoxLayout()
@@ -776,73 +736,62 @@ class PageFastSave(QWidget):
         self._path_icon_action = apply_folder_path_edit(self.save_path)
         row_path.addWidget(self.save_path, 1)
         img_box.addLayout(row_path)
-        img_box.addSpacing(6)
-
-        # 全局「中按钮」：高 29px，与上方文件夹路径框齐高
         self.btn_choose_dir = apply_medium_button(QPushButton("另选目录"))
         img_box.addWidget(self.btn_choose_dir)
-        img_box.addStretch(1)
 
-        # ── 速存文本 ──
-        gb_txt  = make_card("CardFastManual")
-        self._theme_frames.append(gb_txt)
-        txt_box = QVBoxLayout(gb_txt)
-        txt_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        txt_box.setSpacing(0)
-        title_txt = install_card_title(gb_txt, txt_box, "速存文本")
-        self._theme_titles.append(title_txt)
+        self._card_txt, txt_box = self._section(
+            row_top, "CardFastManual", "速存文本", "text")
+        txt_box.addWidget(self._hint("保存剪贴板文本。选中文件时使用同名 TXT，否则用「桌面助手 v9.21」和前 10 个汉字命名。"))
+        txt_box.addStretch()
+        shortcut_row = QHBoxLayout()
+        shortcut_row.addWidget(QLabel("快捷键"))
+        shortcut_row.addStretch()
+        shortcut = QLabel(self._current_txt_key())
+        shortcut.setObjectName("FastKey")
+        shortcut_row.addWidget(shortcut)
+        txt_box.addLayout(shortcut_row)
 
-        self.chk_manual = QCheckBox("启用速存文本")
-        self.chk_manual.setStyleSheet("background: transparent;")
-        txt_box.addWidget(self.chk_manual, 0, Qt.AlignLeft)
-
-        # ── 原速存文本 ──
-        lbl_hint = QLabel("选中文件则创建同名文本；未选中时文件名为「桌面助手 v9.21 内容前10个汉字」")
-        lbl_hint.setWordWrap(True)
-        lbl_hint.setStyleSheet("background: transparent;")
-        self._typo(lbl_hint, "muted")
-        txt_box.addWidget(lbl_hint)
-        txt_box.addSpacing(6)
-        self._txt_hotkey_group = QButtonGroup(self)
-        row_radios = QHBoxLayout()
-        row_radios.setSpacing(4)
-        self._txt_radio = {}
-        for key in ["F3", "F4"]:
-            rb = QRadioButton(key)
-            rb.setStyleSheet("background: transparent;")
-            self._txt_radio[key] = rb
-            self._txt_hotkey_group.addButton(rb)
-            row_radios.addWidget(rb)
-        self._txt_radio["F4"].setChecked(True)
-        row_radios.addStretch(1)
-        txt_box.addLayout(row_radios)
-        txt_box.addSpacing(6)
-
-        # ── 记录模式 ──
+        # F6 随全局热键初始化。下载助手首次打开时接管整个面板。
+        self.record_panel = QFrame(self)
+        self.record_panel.setObjectName("HomeRecords")
+        self.record_panel.hide()
+        panel_layout = QVBoxLayout(self.record_panel)
+        panel_layout.setContentsMargins(16, 12, 16, 12)
+        panel_layout.setSpacing(4)
         record_row = QHBoxLayout()
         record_row.setSpacing(8)
-        self.btn_record = QPushButton("开始记录F6")
+        self.btn_record = QPushButton("开始记录 F6")
         self.btn_record.setCursor(Qt.PointingHandCursor)
         self.btn_record.clicked.connect(self._btn_record_clicked)
         # 批处理中冻结：开始记录按钮 + 记录卡（与侧栏自动下载开关一致）
         self._record_btn_frozen = False
         self._record_cards_frozen = False
         self._restyle_record_btn()
-        record_row.addWidget(self.btn_record)
+        self.record_icon = QLabel()
+        record_row.addWidget(self.record_icon)
+        title = QLabel("链接记录")
+        title.setObjectName("HomeTitle")
+        record_row.addWidget(title)
+        record_row.addStretch(1)
         self.chk_new_record = QCheckBox("随机记录名")
         self.chk_new_record.setStyleSheet("background: transparent;")
         record_row.addWidget(self.chk_new_record)
-        record_row.addStretch(1)
-        txt_box.addLayout(record_row)
-        txt_box.addSpacing(2)
-
-        self.lbl_record_hint = QLabel("点击「开始记录」后复制即存入文件")
-        self.lbl_record_hint.setWordWrap(True)
-        self.lbl_record_hint.setStyleSheet("background:transparent;padding:2px 0;")
-        self.lbl_record_hint.setAlignment(Qt.AlignLeft)
+        self.btn_record.setFixedHeight(32)
+        record_row.addWidget(self.btn_record)
+        panel_layout.addLayout(record_row)
+        line = QFrame()
+        line.setObjectName("HomeRule")
+        line.setFixedHeight(1)
+        panel_layout.addWidget(line)
+        cards_row = QHBoxLayout()
+        panel_layout.addLayout(cards_row)
+        cards_row.setAlignment(Qt.AlignVCenter)
+        self.record_total = QLabel("记录卡片")
+        cards_row.addWidget(self.record_total)
+        cards_row.addStretch()
+        self.lbl_record_hint = QLabel("待机")
         self._typo(self.lbl_record_hint, "muted")
-        txt_box.addWidget(self.lbl_record_hint)
-        txt_box.addSpacing(2)
+        cards_row.addWidget(self.lbl_record_hint, 0, Qt.AlignVCenter)
 
         # 记录卡片网格（可滚动）
         self._record_scroll = QScrollArea()
@@ -855,118 +804,59 @@ class PageFastSave(QWidget):
         )
         self._record_grid_widget = QWidget()
         self._record_grid_widget.setStyleSheet("background:transparent;")
-        self._record_grid_layout = FlowLayout(self._record_grid_widget, margin=0, h_spacing=4, v_spacing=4)
+        self._record_scroll.viewport().setStyleSheet("background:transparent;")
+        self._record_grid_layout = QGridLayout(self._record_grid_widget)
+        self._record_grid_layout.setContentsMargins(0, 0, 0, 0)
+        self._record_grid_layout.setAlignment(Qt.AlignTop)
+        self._record_grid_layout.setSpacing(7)
+        for col in range(3):
+            self._record_grid_layout.setColumnStretch(col, 1)
         self._record_scroll.setWidget(self._record_grid_widget)
-        txt_box.addWidget(self._record_scroll, 1)
+        self._record_scroll.viewport().setAutoFillBackground(False)
+        self._record_grid_widget.setAutoFillBackground(False)
+        self._record_scroll.setFixedHeight(72)
+        panel_layout.addWidget(self._record_scroll)
+        self.record_empty = QLabel("按 F6 开始记录，停止后在这里查看")
+        self.record_empty.setAlignment(Qt.AlignCenter)
+        self.record_empty.setFixedHeight(72)
+        self._typo(self.record_empty, "muted")
+        panel_layout.addWidget(self.record_empty)
+        self.record_empty.hide()
 
-        # ── 速建文件夹（回到顶部，与 A/B/C 同排） ──
-        gb_mkdir = make_card("CardFastMkdir")
-        gb_mkdir.setMinimumWidth(160)
-        self._theme_frames.append(gb_mkdir)
-        mkdir_box = QVBoxLayout(gb_mkdir)
-        mkdir_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        mkdir_box.setSpacing(0)
-        title_mkdir = install_card_title(gb_mkdir, mkdir_box, "速建文件夹")
-        self._theme_titles.append(title_mkdir)
-
-        self.chk_mkdir = QCheckBox("启用速建文件夹")
-        self.chk_mkdir.setStyleSheet("background: transparent;")
-        mkdir_box.addWidget(self.chk_mkdir, 0, Qt.AlignLeft)
-
-        row_mkdir_key = QHBoxLayout()
-        row_mkdir_key.setSpacing(4)
-        lbl_seq = QLabel("顺序新建")
-        lbl_seq.setStyleSheet(f"background:transparent; color:{content_secondary_color()}; font-weight:600; padding:0;")
-        self._theme_secondary_bold.append(lbl_seq)
-        row_mkdir_key.addWidget(lbl_seq)
-        self._mkdir_hotkey_group = QButtonGroup(self)
-        self._mkdir_radio = {}
-        for key in ["F8"]:  # 顺序新建仅 F8
-            rb = QRadioButton(key)
-            rb.setStyleSheet("background: transparent;")
-            self._mkdir_radio[key] = rb
-            self._mkdir_hotkey_group.addButton(rb)
-            row_mkdir_key.addWidget(rb)
-        self._mkdir_radio["F8"].setChecked(True)
-        row_mkdir_key.addStretch(1)
-        mkdir_box.addLayout(row_mkdir_key)
-        mkdir_box.addSpacing(4)
-
-        row_mkdir_f9 = QHBoxLayout()
-        row_mkdir_f9.setSpacing(4)
-        lbl_f9 = QLabel("F9 直接新建")
-        lbl_f9.setStyleSheet(f"background:transparent; color:{content_secondary_color()}; padding:0;")
-        self._theme_secondary_plain.append(lbl_f9)
-        row_mkdir_f9.addWidget(lbl_f9)
+        self._card_mkdir, mkdir_box = self._section(
+            row_top, "CardFastMkdir", "速建文件夹", "folder")
         self.mkdir_name = QLineEdit("Grok")
+        self.mkdir_name.setObjectName("FastFolder")
+        self.mkdir_name.setAccessibleName("F9 新建文件夹名称")
         self.mkdir_name.setPlaceholderText("默认 Grok")
-        self.mkdir_name.setFixedWidth(80)
-        self.mkdir_name.setProperty("inputStyle", "underline")
-        self.mkdir_name.style().unpolish(self.mkdir_name)
-        self.mkdir_name.style().polish(self.mkdir_name)
-        row_mkdir_f9.addWidget(self.mkdir_name)
-        row_mkdir_f9.addStretch(1)
-        mkdir_box.addLayout(row_mkdir_f9)
-        mkdir_box.addSpacing(2)
+        self.mkdir_name.setToolTip("未选中项目时，按 F9 使用此名称新建文件夹")
+        mkdir_box.addStretch()
+        for hotkey, field in (("F8", self._hint("选中文件夹，顺序新建")), ("F9", self.mkdir_name)):
+            folder_row = QHBoxLayout()
+            key = QLabel(hotkey)
+            key.setObjectName("FastKey")
+            key.setAlignment(Qt.AlignCenter)
+            key.setFixedWidth(44)
+            folder_row.addWidget(key)
+            folder_row.addWidget(field, 1)
+            mkdir_box.addLayout(folder_row)
 
-        row_mkdir_f10 = QHBoxLayout()
-        row_mkdir_f10.setSpacing(4)
-        lbl_f10 = QLabel("F10 直接新建")
-        lbl_f10.setStyleSheet(f"background:transparent; color:{content_secondary_color()}; padding:0;")
-        self._theme_secondary_plain.append(lbl_f10)
-        row_mkdir_f10.addWidget(lbl_f10)
-        self.mkdir_name_b = QLineEdit("Qwen")
-        self.mkdir_name_b.setPlaceholderText("默认 Qwen")
-        self.mkdir_name_b.setFixedWidth(80)
-        self.mkdir_name_b.setProperty("inputStyle", "underline")
-        self.mkdir_name_b.style().unpolish(self.mkdir_name_b)
-        self.mkdir_name_b.style().polish(self.mkdir_name_b)
-        row_mkdir_f10.addWidget(self.mkdir_name_b)
-        row_mkdir_f10.addStretch(1)
-        mkdir_box.addLayout(row_mkdir_f10)
-        mkdir_box.addSpacing(6)
+        self.background_operations = self._build_background_operations()
+        self._download_opacity = QGraphicsOpacityEffect(self.background_operations)
+        self._download_opacity.setOpacity(0.55)
+        self.background_operations.setGraphicsEffect(self._download_opacity)
+        self._set_download_panel_enabled(False)
+        lay.addWidget(self.background_operations)
 
-        lbl_mkdir_hint = QLabel("选中文件夹按所选键顺序新建；未选中时 F9/F10 直接新建对应文件夹")
-        lbl_mkdir_hint.setWordWrap(True)
-        lbl_mkdir_hint.setStyleSheet("background: transparent;")
-        self._typo(lbl_mkdir_hint, "muted")
-        mkdir_box.addWidget(lbl_mkdir_hint)
-        mkdir_box.addStretch(1)
-
-        # 三卡宽度 stretch：图片 / 文本 / 速建 = 18 / 27 / 27（合计 72）
-        # 序列文件检查+查重已迁到「文本编辑」页右栏
-        # 三卡等高由 resizeEvent 控制：最小 248px，高度占比 46%
-        self._card_img = gb_img
-        self._card_txt = gb_txt
-        self._card_mkdir = gb_mkdir
-        for _card in (gb_img, gb_txt, gb_mkdir):
-            _card.setMinimumWidth(0)
-            _card.setMinimumHeight(248)
-            _card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        row_top.addWidget(gb_img, 18)
-        row_top.addWidget(gb_txt, 27)
-        row_top.addWidget(gb_mkdir, 27)
-
-        # ══════════ 底部：运行记录（大，占主要空间） + 预览区（右侧，选中左侧记录可预览） ══════════
         row_bottom = QHBoxLayout()
-        row_bottom.setSpacing(6)
-        self._bottom_gap = 6
-        lay.addLayout(row_bottom, 1)   # 底部区域吸收窗口剩余高度
-
-        card_runlog = make_card("CardFastRunLog")
-        self._theme_frames.append(card_runlog)
-        self._card_runlog = card_runlog
-        runlog_box = QVBoxLayout(card_runlog)
-        runlog_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        runlog_box.setSpacing(0)
-        title_runlog = install_card_title(card_runlog, runlog_box, "运行记录")
-        self._theme_titles.append(title_runlog)
-
+        row_bottom.setSpacing(10)
+        lay.addLayout(row_bottom, 1)
+        self._card_runlog, runlog_box = self._section(
+            row_bottom, "CardFastRunLog", "运行记录", "history")
         self.list_widget = FastRunLogList()
         self.list_widget.setObjectName("FastSaveList")
         self.list_widget.setUniformItemSizes(True)
         self.list_widget.setSpacing(1)
-        # 全局「简易记录」+ FastSaveList 选中：高亮底 + 左侧 4px 橙色竖条
         apply_simple_record(self.list_widget)
         try:
             self.list_widget.setFocusPolicy(Qt.StrongFocus)
@@ -976,20 +866,8 @@ class PageFastSave(QWidget):
             pass
         runlog_box.addWidget(self.list_widget, 1)
 
-        # 宽度：运行记录 与 预览区 各占 50%
-        row_bottom.addWidget(card_runlog, 1)
-
-        # ── 预览区：格式对齐「截图工具 → 截图预览」──────────────────────────
-        #   主区 stretch 吃满高度（占位/图/文字）+ 底部固定 meta 行
-        card_preview = make_card("CardFastPreview")
-        self._theme_frames.append(card_preview)
-        self._card_preview = card_preview
-        preview_box = QVBoxLayout(card_preview)
-        preview_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        preview_box.setSpacing(0)
-        title_preview = install_card_title(card_preview, preview_box, "预览区")
-        self._theme_titles.append(title_preview)
-
+        self._card_preview, preview_box = self._section(
+            row_bottom, "CardFastPreview", "内容预览", "preview")
         self.preview = FastPreviewLabel()
         preview_box.addWidget(self.preview, 1)
 
@@ -1004,7 +882,6 @@ class PageFastSave(QWidget):
         self.lbl_preview_meta.setTextInteractionFlags(Qt.TextSelectableByMouse)
         preview_box.addWidget(self.lbl_preview_meta)
 
-        row_bottom.addWidget(card_preview, 1)
 
         self.list_widget.currentItemChanged.connect(self._on_runlog_item_selected)
 
@@ -1032,9 +909,6 @@ class PageFastSave(QWidget):
         self._background_download.step_changed.connect(self._record_background_step)
         self.btn_choose_dir.clicked.connect(self._choose_dir)
         self.chk_background_image.toggled.connect(self._on_background_image_toggled)
-        self.chk_manual.toggled.connect(self._on_manual_toggled)
-        self._txt_hotkey_group.buttonClicked.connect(self._on_txt_hotkey_changed)
-        self._mkdir_hotkey_group.buttonClicked.connect(self._on_mkdir_hotkey_changed)
         self.save_path.textChanged.connect(self._on_path_edited)
         self._closing = False
         self._browser_status_timer = QTimer(self)
@@ -1054,15 +928,10 @@ class PageFastSave(QWidget):
         self._mkdir_hotkey_id     = 0x1003
         self._mkdir_hotkey_filter = None
         self._mkdir_hotkey_registered = False
-        # 直接新建 A（F9）
+        # 直接新建文件夹（F9）
         self._mkdir_direct_id     = 0x1004
         self._mkdir_direct_filter = None
-        # 直接新建 B（F10）
-        self._mkdir_direct_b_id     = 0x1005
-        self._mkdir_direct_b_filter = None
         self._mkdir_direct_registered = False
-        self._mkdir_direct_b_registered = False
-        self.chk_mkdir.toggled.connect(self._on_mkdir_toggled)
 
         # ── F6 记录模式热键（独立于按钮，全局生效）──
         self._recording_hotkey_id = 0x1006
@@ -1074,7 +943,6 @@ class PageFastSave(QWidget):
 
         # ── F6 记录模式 ──
         self._recording = False
-        self._record_feature_states = None
         self._record_file = ""
         self._record_count = 0
         self._record_base_count = 0  # 已有记录行数（继续记录时从文件读入）
@@ -1094,6 +962,10 @@ class PageFastSave(QWidget):
         # 启动时加载今天的记录文件按钮
         self._init_record_file()
 
+        # F4、F8、F9 独立于图片下载和 F6 记录模式。
+        self._register_txt_hotkey(announce=False, quiet=True)
+        self._register_folder_hotkeys()
+        self._style_fast_page()
         theme.changed.connect(self._apply_theme)
 
         # 保存目录由「关于」弹窗统一管理，页面 UI 隐藏
@@ -1105,16 +977,15 @@ class PageFastSave(QWidget):
     # ────────────────────────────────────────
     def export_settings(self) -> dict:
         """导出当前速存相关设置，供 user_prefs 落盘。"""
-        images, text, mkdir = self._record_feature_states or self._fast_feature_states()
+        images = self.is_img_active()
         return {
             "images_enabled": images,
-            "text_enabled": text,
-            "mkdir_enabled": mkdir,
+            "text_enabled": True,
+            "mkdir_enabled": True,
             "save_path": (self.save_path.text() or "").strip(),
             "txt_hotkey": self._current_txt_key(),
             "mkdir_hotkey": self._current_mkdir_key(),
             "mkdir_name_f9": (self.mkdir_name.text() or "").strip() or "Grok",
-            "mkdir_name_f10": (self.mkdir_name_b.text() or "").strip() or "Qwen",
             "record_random_name": bool(self.chk_new_record.isChecked()),
         }
 
@@ -1131,38 +1002,15 @@ class PageFastSave(QWidget):
                 self.save_path.blockSignals(False)
             self._require_writable_path(interactive=False)
 
-        txt_key = str(d.get("txt_hotkey") or "").upper()
-        if txt_key in getattr(self, "_txt_radio", {}):
-            self._txt_radio[txt_key].setChecked(True)
-            if hasattr(self, "_sc_manual"):
-                self._sc_manual.setKey(QKeySequence(txt_key))
-
-        mkdir_key = str(d.get("mkdir_hotkey") or "").upper()
-        if mkdir_key == "F7":
-            mkdir_key = "F8"  # 旧配置 F7 迁移为 F8
-        if mkdir_key in getattr(self, "_mkdir_radio", {}):
-            self._mkdir_radio[mkdir_key].setChecked(True)
-
         name_f9 = (d.get("mkdir_name_f9") or "").strip()
         if name_f9:
             self.mkdir_name.setText(name_f9)
-        name_f10 = (d.get("mkdir_name_f10") or "").strip()
-        if name_f10:
-            self.mkdir_name_b.setText(name_f10)
 
         record_random = d.get("record_random_name")
         if record_random is not None and hasattr(self, "chk_new_record"):
             self.chk_new_record.setChecked(bool(record_random))
 
-        states = (
-            bool(d.get("images_enabled")),
-            bool(d.get("text_enabled")),
-            bool(d.get("mkdir_enabled")),
-        )
-        if self._recording:
-            self._record_feature_states = states
-        else:
-            self._set_fast_feature_states(states)
+        self._set_image_enabled(bool(d.get("images_enabled")))
         # 仅首次从偏好恢复时写一行摘要；之后再 apply 不再追加
         if not getattr(self, "_prefs_restored_once", False):
             self._prefs_restored_once = True
@@ -1176,20 +1024,34 @@ class PageFastSave(QWidget):
                 except Exception:
                     pass
 
+    def _style_fast_page(self):
+        dark = theme.is_dark
+        fg = "#f5f6fb" if dark else "#202431"
+        muted = "#b5bac9" if dark else "#535d70"
+        line = "rgba(255,255,255,28)" if dark else "rgba(30,42,65,32)"
+        fill = "rgba(255,255,255,17)" if dark else "rgba(38,69,115,12)"
+        self.setStyleSheet(f"""
+            QLabel#FastCaption {{ color:{fg}; font-size:16px; font-weight:600; background:transparent; }}
+            QLabel#FastHint {{ color:{muted}; font-size:13px; background:transparent; }}
+            QFrame#FastRule {{ background:{line}; border:none; }}
+            QLabel#FastKey, QLineEdit#FastFolder {{
+                background:{fill}; color:{fg}; border:1px solid {line}; border-radius:7px;
+                padding:0 9px; min-height:28px; max-height:28px; font-size:13px;
+            }}
+            QLabel#FastKey {{ font-weight:600; }}
+            QLineEdit#FastFolder:focus {{ border-color:#409cff; }}
+            QListWidget#FastSaveList {{ background:transparent; border:none; padding:0; }}
+            QListWidget#FastSaveList::item {{ border:none; border-radius:6px; padding:5px 7px; }}
+            QListWidget#FastSaveList::item:hover {{ background:{fill}; }}
+            QListWidget#FastSaveList::item:selected {{ background:rgba(10,132,255,48); color:{fg}; }}
+        """)
+        self._update_browser_image_status()
+
     def _apply_theme(self, *_args):
-        """主题切换时重刷卡片外观（内联样式方案，不吃全局 QSS 级联，需手动重刷）。
-        注：记录列表虚线框 / 下划线输入框 / 迷你按钮已迁移到 app.qss、app_light.qss 的
-        属性选择器（recordStyle / inputStyle / kind），会随应用级样式表切换自动生效，
-        这里只需要处理内联画色的部分：卡片外观、标题、次要文字、以及程序绘制的符号图标。"""
+        self._style_fast_page()
         for frame in self._theme_frames:
             restyle_card_frame(frame)
-        for lbl in self._theme_titles:
-            restyle_card_title(lbl)
         secondary = content_secondary_color()
-        for lbl in self._theme_secondary_bold:
-            lbl.setStyleSheet(f"background:transparent; color:{secondary}; font-weight:600;")
-        for lbl in self._theme_secondary_plain:
-            lbl.setStyleSheet(f"background:transparent; color:{secondary};")
         if hasattr(self, "save_path"):
             restyle_folder_path_edit(self.save_path, getattr(self, "_path_icon_action", None))
         for action, glyph in getattr(self, "_theme_glyph_actions", []):
@@ -1205,7 +1067,6 @@ class PageFastSave(QWidget):
                 self._restyle_record_btn("recording" if self._recording else "idle")
         if hasattr(self, "_record_grid_layout"):
             self._refresh_record_cards()
-        self._restyle_hseps()
 
     _IMG_LOG_RE = re.compile(
         r"已保存图片[：:]\s*(.+?\.(?:jpg|jpeg|png|gif|bmp|webp|avif|tiff?|ico))",
@@ -1453,22 +1314,15 @@ class PageFastSave(QWidget):
     def is_img_active(self):
         return self.chk_background_image.isChecked()
 
-    def _fast_feature_states(self):
-        return self.is_img_active(), self.chk_manual.isChecked(), self.chk_mkdir.isChecked()
-
-    def _set_fast_feature_states(self, states):
-        images, text, mkdir = states
-        with QSignalBlocker(self.chk_background_image), QSignalBlocker(self.chk_manual), QSignalBlocker(self.chk_mkdir):
-            self.chk_background_image.setChecked(images)
-            self.chk_manual.setChecked(text)
-            self.chk_mkdir.setChecked(mkdir)
-        self._on_background_image_toggled(images, quiet=True)
-        self._on_manual_toggled(text, quiet=True)
-        self._on_mkdir_toggled(mkdir, quiet=True)
+    def _set_image_enabled(self, enabled):
+        with QSignalBlocker(self.chk_background_image):
+            self.chk_background_image.setChecked(enabled)
+        self._on_background_image_toggled(enabled, quiet=True)
 
     def _apply_status_btn_style(self, color: str, text: str, bold: bool = False):
         """用色点和文字显示后台下载状态。"""
         weight = "600" if bold else "400"
+        self.btn_status.setToolTip(text + " · 点击查看后台下载状态")
         self.btn_status.setText("●  " + text)
         self.btn_status.setStyleSheet(
             f"QPushButton#FastStatusLamp{{background:transparent; color:{color};"
@@ -1482,14 +1336,14 @@ class PageFastSave(QWidget):
 
     def _update_browser_image_status(self):
         if not self.is_img_active():
-            self._apply_status_btn_style("#f0a500", "已关闭")
+            self._apply_status_btn_style(content_secondary_color(), "已关闭")
         elif self._background_download.busy:
             self._apply_status_btn_style("#f0a500", "下载中")
         elif self._browser_image_save.running:
             status = "已识别图片" if self._hover_has_image else "等待 Alt+1"
             self._apply_status_btn_style("#4caf50", status, bold=True)
         else:
-            self._apply_status_btn_style("#e05252", "浏览器监听未就绪")
+            self._apply_status_btn_style("#e05252", "监听未就绪")
 
     def _on_background_image_toggled(self, checked: bool, quiet: bool = False):
         if checked and not self._require_writable_path(interactive=not quiet):
@@ -1504,7 +1358,7 @@ class PageFastSave(QWidget):
                 quiet = True
 
         self._browser_image_save.configure(checked)
-        self.background_operations.setVisible(checked)
+        self._set_download_panel_enabled(checked)
         if checked:
             self._browser_status_timer.start()
             if not quiet:
@@ -1517,7 +1371,6 @@ class PageFastSave(QWidget):
             if not quiet:
                 self.list_widget.addItem("⏹️ 后台下载已关闭")
         self._update_browser_image_status()
-        self._resize_top_cards()
         self.background_enabled_changed.emit(checked)
 
     @staticmethod
@@ -1570,36 +1423,7 @@ class PageFastSave(QWidget):
     # 速存文本
     # ────────────────────────────────────────
     def _current_txt_key(self) -> str:
-        for key, rb in self._txt_radio.items():
-            if rb.isChecked():
-                return key
         return "F4"
-
-    def _on_txt_hotkey_changed(self, _=None):
-        key = self._current_txt_key()
-        if hasattr(self, "_sc_manual"):
-            self._sc_manual.setKey(QKeySequence(key))
-        # 无论是否启用，都在「运行记录」留一条改键记录
-        self.list_widget.addItem(f"⌨️ 文本快捷键已切换为：{key}")
-        self.list_widget.scrollToBottom()
-        # 仅在已启用时才真正重注册全局热键
-        if self.chk_manual.isChecked():
-            self._register_txt_hotkey(announce=False)
-
-    def _on_manual_toggled(self, checked: bool, quiet: bool = False):
-        """速存文本开关。quiet=True 时不写启用/关闭状态行。"""
-        if checked:
-            self._sc_manual.setEnabled(True)
-            self._register_txt_hotkey(announce=False, quiet=quiet)
-            if not quiet:
-                self.list_widget.addItem(
-                    f"🟡 速存文本：已启用（按 {self._current_txt_key()} 在资源管理器创建 .txt）"
-                )
-        else:
-            self._sc_manual.setEnabled(False)
-            self._unregister_txt_hotkey()
-            if not quiet:
-                self.list_widget.addItem("⏹️ 速存文本：已关闭")
 
     def _retry_hotkey_later(self, fn, attempt: int, tag: str) -> bool:
         """RegisterHotKey 失败后延迟再试。attempt 是刚刚失败的那一次（从 0 起）。"""
@@ -1616,8 +1440,6 @@ class PageFastSave(QWidget):
         self, announce: bool = True, quiet: bool = False, _attempt: int = 0
     ) -> bool:
         if getattr(self, "_closing", False):
-            return False
-        if _attempt and not self.chk_manual.isChecked():
             return False
         key = self._current_txt_key()
         if getattr(self, "_hotkey_registered_key", None) == key:
@@ -1689,8 +1511,7 @@ class PageFastSave(QWidget):
             return ""
 
     def manual_fast_save(self):
-        if not self.chk_manual.isChecked():
-            self.list_widget.addItem("⚠️ 请先启用速存文本")
+        if self._closing:
             return
         if not _WIN_OK:
             self.list_widget.addItem("❌ 手动功能不可用：缺少 pywin32/pyperclip")
@@ -1834,26 +1655,35 @@ class PageFastSave(QWidget):
             pass
         self.request_show.emit()
 
+    def _set_download_panel_enabled(self, enabled):
+        self.background_operations.setEnabled(enabled)
+        self._download_opacity.setEnabled(not enabled)
+
     def _build_background_operations(self):
-        panel = QWidget()
+        panel = make_card("CardFastOperations")
+        self._theme_frames.append(panel)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 5, 0, 0)
+        layout.setContentsMargins(15, 8, 15, 10)
         layout.setSpacing(4)
         header = QHBoxLayout()
-        header.addWidget(QLabel("操作记录"))
-        header.addStretch()
+        header.setSpacing(10)
+        header.addWidget(QLabel("后台下载"))
         self._open_background_log = QPushButton("打开日志")
         self._open_background_log.setFlat(True)
         self._open_background_log.clicked.connect(self._view_background_log)
-        header.addWidget(self._open_background_log)
         layout.addLayout(header)
         self._background_history = QComboBox()
         self._background_history.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self._background_history.setAccessibleName("后台下载操作记录")
         self._background_history.currentIndexChanged.connect(self._show_background_operation)
-        layout.addWidget(self._background_history)
+        self._background_history.setMinimumWidth(202)
+        header.addWidget(self._background_history)
+        self._background_operation_detail = _ElidedLabel()
+        self._typo(self._background_operation_detail, "muted")
+        header.addWidget(self._background_operation_detail, 1)
+        header.addWidget(self._open_background_log)
 
-        steps = QVBoxLayout()
+        steps = QHBoxLayout()
         steps.setSpacing(2)
         self._background_step_labels = {}
         for key, title in BACKGROUND_STEPS:
@@ -1868,9 +1698,6 @@ class PageFastSave(QWidget):
             steps.addLayout(row)
             self._background_step_labels[key] = (lamp, label)
         layout.addLayout(steps)
-        self._background_operation_detail = _ElidedLabel()
-        self._typo(self._background_operation_detail, "muted")
-        layout.addWidget(self._background_operation_detail)
         return panel
 
     def _view_background_log(self):
@@ -2105,7 +1932,7 @@ class PageFastSave(QWidget):
         if not hasattr(self, "_container"):
             self._bind_container_switch()
         super().showEvent(e)
-        if self.chk_manual.isChecked():
+        if not self._closing:
             self._sc_manual.setEnabled(True)
             self._register_txt_hotkey(announce=False)
 
@@ -2180,9 +2007,6 @@ class PageFastSave(QWidget):
 
     def _current_mkdir_key(self) -> str:
         """当前顺序新建所选热键（仅 F8）。"""
-        for key, rb in self._mkdir_radio.items():
-            if rb.isChecked():
-                return key
         return "F8"
 
     def _register_mkdir_seq(self, announce: bool = True, _attempt: int = 0) -> bool:
@@ -2192,8 +2016,6 @@ class PageFastSave(QWidget):
         Unregister→Register 竞态或被占用时反复失败刷屏。
         """
         if getattr(self, "_closing", False):
-            return False
-        if _attempt and not self.chk_mkdir.isChecked():
             return False
         seq_key = self._current_mkdir_key()
         if (
@@ -2236,75 +2058,28 @@ class PageFastSave(QWidget):
             self.list_widget.addItem(f"⌨️ 顺序新建热键切换为：{seq_key}")
         return True
 
-    def _on_mkdir_hotkey_changed(self, _=None):
-        """切换顺序新建可选键：始终记录一条；仅已启用时才真正重注册热键。"""
+    def _register_folder_hotkeys(self):
+        if self._closing:
+            return
         seq_key = self._current_mkdir_key()
-        self.list_widget.addItem(f"⌨️ 顺序新建热键已切换为：{seq_key}")
-        self.list_widget.scrollToBottom()
-        if self.chk_mkdir.isChecked():
-            self._register_mkdir_seq(announce=False)
+        if not self._register_mkdir_seq(announce=False):
+            self._runlog_once(f"mkdir_seq_fail:{seq_key}",
+                              f"❌ 注册 {seq_key} 热键失败，可能被其他程序占用，稍后重试")
 
-    def _on_mkdir_toggled(self, checked: bool, quiet: bool = False):
-        """速建文件夹开关。quiet=True 时不写启用/关闭状态行；热键失败最多记一次。"""
-        if checked:
-            seq_key = self._current_mkdir_key()
-            ok_seq = self._register_mkdir_seq(announce=False)
-            if not ok_seq:
-                msg = f"❌ 注册 {seq_key} 热键失败，可能被其他程序占用，稍后重试"
-                if quiet:
-                    self._runlog_once(f"mkdir_seq_fail:{seq_key}", msg)
-                else:
-                    self.list_widget.addItem(msg)
-                # F8 失败不挡住 F9/F10；顺序键会自己延迟再注册
-
-            # F9 / F10：先 Unregister 再 Register，保证关闭后再开 / 再次 apply 均幂等
-            for _hid in (self._mkdir_direct_id, self._mkdir_direct_b_id):
-                _win_unregister_hotkey(_hid)
-
-            # 注册 F9「直接新建 A」
-            try:
-                ok9, _err9 = _win_register_hotkey(self._mkdir_direct_id, VK_CODE["F9"])
-            except Exception:
-                ok9 = False
-            self._mkdir_direct_registered = bool(ok9)
-            if ok9 and self._mkdir_direct_filter is None:
-                self._mkdir_direct_filter = _GlobalHotkeyFilter(
-                    self.mkdir_direct_create_a, self._mkdir_direct_id
-                )
-                QCoreApplication.instance().installNativeEventFilter(self._mkdir_direct_filter)
-
-            # 注册 F10「直接新建 B」
-            try:
-                ok10, _err10 = _win_register_hotkey(self._mkdir_direct_b_id, VK_CODE["F10"])
-            except Exception:
-                ok10 = False
-            self._mkdir_direct_b_registered = bool(ok10)
-            if ok10 and self._mkdir_direct_b_filter is None:
-                self._mkdir_direct_b_filter = _GlobalHotkeyFilter(
-                    self.mkdir_direct_create_b, self._mkdir_direct_b_id
-                )
-                QCoreApplication.instance().installNativeEventFilter(self._mkdir_direct_b_filter)
-
-            if quiet:
-                if not (ok9 and ok10):
-                    failed = " ".join(k for k, ok in (("F9", ok9), ("F10", ok10)) if not ok)
-                    self._runlog_once(
-                        f"mkdir_direct_fail:{failed}",
-                        f"⚠️ 速建文件夹：{failed} 热键注册失败（可能被占用）",
-                    )
-            elif ok9 and ok10:
-                self.list_widget.addItem(
-                    f"🟢 速建文件夹：已启用（{seq_key} 顺序新建 / F9 · F10 直接新建 就绪）"
-                )
-            else:
-                failed = " ".join(k for k, ok in (("F9", ok9), ("F10", ok10)) if not ok)
-                self.list_widget.addItem(
-                    f"🟢 速建文件夹：{seq_key} 已启用；⚠️ {failed} 注册失败（可能被占用）"
-                )
-        else:
-            self._unregister_mkdir_hotkey()
-            if not quiet:
-                self.list_widget.addItem("⏹️ 速建文件夹：已关闭")
+        # F8 注册失败时仍单独尝试 F9。
+        _win_unregister_hotkey(self._mkdir_direct_id)
+        try:
+            ok9, _ = _win_register_hotkey(self._mkdir_direct_id, VK_CODE["F9"])
+        except Exception:
+            ok9 = False
+        self._mkdir_direct_registered = bool(ok9)
+        if ok9 and self._mkdir_direct_filter is None:
+            self._mkdir_direct_filter = _GlobalHotkeyFilter(
+                self.mkdir_direct_create, self._mkdir_direct_id
+            )
+            QCoreApplication.instance().installNativeEventFilter(self._mkdir_direct_filter)
+        if not ok9:
+            self._runlog_once("mkdir_direct_fail:F9", "⚠️ 速建文件夹：F9 注册失败（可能被占用）")
 
     def _register_recording_hotkey(self, _attempt: int = 0):
         """注册 F6 全局热键：按下切换记录模式。"""
@@ -2312,7 +2087,7 @@ class PageFastSave(QWidget):
             return False
         _win_unregister_hotkey(self._recording_hotkey_id)
         try:
-            ok, err = _win_register_hotkey(self._recording_hotkey_id, VK_CODE["F6"])
+            ok, err = _win_register_hotkey(self._recording_hotkey_id, VK_CODE["F6"], 0x4000)  # MOD_NOREPEAT
         except Exception:
             ok, err = False, -1
         if not ok:
@@ -2341,18 +2116,12 @@ class PageFastSave(QWidget):
         self._recording_hotkey_filter = None
         self._recording_hotkey_registered = False
 
-    def _block_mkdir(self, yes: bool):
-        try: self.chk_mkdir.blockSignals(yes)
-        except Exception: pass
-
     def _unregister_mkdir_hotkey(self):
         _win_unregister_hotkey(self._mkdir_hotkey_id)
         _win_unregister_hotkey(self._mkdir_direct_id)
-        _win_unregister_hotkey(self._mkdir_direct_b_id)
         self._mkdir_hotkey_registered = False
         self._mkdir_hotkey_key = None
         self._mkdir_direct_registered = False
-        self._mkdir_direct_b_registered = False
 
     def hotkey_inventory(self):
         """配置页清单：速存相关全局热键及当前占用状态。"""
@@ -2361,62 +2130,28 @@ class PageFastSave(QWidget):
 
         rows = [row("速存图片", "Alt+1", "plugin")]
         txt_key = self._current_txt_key()
-        if not self.chk_manual.isChecked():
-            txt_st = "off"
-        elif getattr(self, "_hotkey_registered_key", None) == txt_key:
-            txt_st = "ok"
-        else:
-            txt_st = "busy"
+        txt_st = "ok" if self._hotkey_registered_key == txt_key else "busy"
         rows.append(row("速存文本", txt_key, txt_st))
         rec_st = "ok" if getattr(self, "_recording_hotkey_registered", False) else "busy"
-        rows.append(row("记录 / 批处理中止", "F6", rec_st))
+        rows.append(dict(row("记录 / 批处理中止", "F6", rec_st), group="下载助手"))
         mk = self._current_mkdir_key()
-        if not self.chk_mkdir.isChecked():
-            rows.append(row("顺序新建文件夹", mk, "off"))
-            rows.append(row("直接新建 A", "F9", "off"))
-            rows.append(row("直接新建 B", "F10", "off"))
-        else:
-            rows.append(row(
-                "顺序新建文件夹", mk,
-                "ok" if getattr(self, "_mkdir_hotkey_registered", False) else "busy",
-            ))
-            rows.append(row(
-                "直接新建 A", "F9",
-                "ok" if getattr(self, "_mkdir_direct_registered", False) else "busy",
-            ))
-            rows.append(row(
-                "直接新建 B", "F10",
-                "ok" if getattr(self, "_mkdir_direct_b_registered", False) else "busy",
-            ))
+        rows.append(row("顺序新建文件夹", mk, "ok" if self._mkdir_hotkey_registered else "busy"))
+        rows.append(row("直接新建文件夹", "F9", "ok" if self._mkdir_direct_registered else "busy"))
         return rows
 
     def rebind_hotkeys(self):
-        """注销后按当前开关重注册。返回 [(名称, 按键, 成功), ...]。"""
+        """注销后重新注册常用热键。返回 [(名称, 按键, 成功), ...]。"""
         out = []
         ok_f6 = bool(self._register_recording_hotkey())
         out.append(("记录 / 批处理中止", "F6", ok_f6))
-        if self.chk_manual.isChecked():
-            self._hotkey_registered_key = None
-            key = self._current_txt_key()
-            ok = bool(self._register_txt_hotkey(announce=False, quiet=True))
-            out.append(("速存文本", key, ok))
-        if self.chk_mkdir.isChecked():
-            self._mkdir_hotkey_registered = False
-            self._mkdir_hotkey_key = None
-            self._on_mkdir_toggled(True, quiet=True)
-            mk = self._current_mkdir_key()
-            out.append((
-                "顺序新建文件夹", mk,
-                bool(getattr(self, "_mkdir_hotkey_registered", False)),
-            ))
-            out.append((
-                "直接新建 A", "F9",
-                bool(getattr(self, "_mkdir_direct_registered", False)),
-            ))
-            out.append((
-                "直接新建 B", "F10",
-                bool(getattr(self, "_mkdir_direct_b_registered", False)),
-            ))
+        self._hotkey_registered_key = None
+        ok = self._register_txt_hotkey(announce=False, quiet=True)
+        out.append(("速存文本", self._current_txt_key(), bool(ok)))
+        self._mkdir_hotkey_registered = False
+        self._mkdir_hotkey_key = None
+        self._register_folder_hotkeys()
+        out.append(("顺序新建文件夹", self._current_mkdir_key(), self._mkdir_hotkey_registered))
+        out.append(("直接新建文件夹", "F9", self._mkdir_direct_registered))
         return out
 
     # ────────────────────────────────────────
@@ -2578,8 +2313,7 @@ class PageFastSave(QWidget):
 
     def mkdir_fast_create(self):
         """顺序新建热键触发：在当前资源管理器选中文件夹旁边新建下一个编号文件夹。"""
-        if not self.chk_mkdir.isChecked():
-            self.list_widget.addItem("⚠️ 请先启用速建文件夹")
+        if self._closing:
             return
         if not _WIN_OK:
             self.list_widget.addItem("❌ 功能不可用：缺少 pywin32")
@@ -2642,19 +2376,14 @@ class PageFastSave(QWidget):
             log.exception("速建文件夹失败")
             self.list_widget.addItem(f"❌ 速建文件夹错误：{e}")
 
-    def mkdir_direct_create_a(self):
-        """F9 触发：新建名称 A（默认 Grok）的文件夹。"""
+    def mkdir_direct_create(self):
+        """F9 触发：按指定名称新建文件夹（默认 Grok）。"""
         self._mkdir_direct_create(self.mkdir_name, "Grok", "F9")
-
-    def mkdir_direct_create_b(self):
-        """F10 触发：新建名称 B（默认 Qwen）的文件夹。"""
-        self._mkdir_direct_create(self.mkdir_name_b, "Qwen", "F10")
 
     def _mkdir_direct_create(self, name_edit, default_name: str, key_label: str):
         """在当前资源管理器活动标签内，仅当未选中任何项时，
         新建一个以 name_edit 内容命名的空文件夹。"""
-        if not self.chk_mkdir.isChecked():
-            self.list_widget.addItem("⚠️ 请先启用速建文件夹")
+        if self._closing:
             return
         if not _WIN_OK:
             self.list_widget.addItem("❌ 功能不可用：缺少 pywin32")
@@ -2766,17 +2495,15 @@ class PageFastSave(QWidget):
         if getattr(self, "_record_btn_frozen", False):
             state = "frozen"
         if state == "recording":
-            bg, fg, bd = "#3B82F6", "#ffffff", "#2563EB"
+            bg, fg, bd = "#DC2626", "#ffffff", "#B91C1C"
             hover = bd
         elif state == "frozen":
             # 与侧栏自动下载开关冻结态一致：slate 灰蓝、无 hover 反馈
             bg, fg, bd = "#64748B", "#E2E8F0", "#475569"
             hover = bg
         else:
-            bg = tk("input_bg")
-            fg = tk("text")
-            bd = tk("border")
-            hover = bd
+            bg, fg, bd = ("#91B6FF", "#172744", "#83ABEE") if theme.is_dark else ("#2765CE", "#ffffff", "#215BBC")
+            hover = "#A9C7FF" if theme.is_dark else "#1E55B4"
         self.btn_record.setStyleSheet(
             f"QPushButton{{background:{bg};color:{fg};"
             f"border:1px solid {bd};border-radius:6px;"
@@ -2788,7 +2515,7 @@ class PageFastSave(QWidget):
     _RECORD_UI_FROZEN_TIP = "批处理进行中 · 暂不可用（中止请按 F6）"
 
     def set_record_btn_frozen(self, frozen: bool):
-        """批处理进行中：冻结「开始记录F6」与记录卡（禁止点进记录/再开批处理；F6 热键仍可中止）。"""
+        """批处理进行中：冻结「开始记录 F6」与记录卡（禁止点进记录/再开批处理；F6 热键仍可中止）。"""
         frozen = bool(frozen)
         btn_was = bool(getattr(self, "_record_btn_frozen", False))
         cards_was = bool(getattr(self, "_record_cards_frozen", False))
@@ -2874,16 +2601,18 @@ class PageFastSave(QWidget):
     ]
 
     def _toggle_record_mode(self):
-        # 批处理进行中：F6 = 预约「当前条处理完再停」，不进入记录模式
-        if self._try_stop_batch_via_f6():
-            return
-        # 按钮冻结时不启停记录（热键中止批处理已在上方处理）
-        if getattr(self, "_record_btn_frozen", False):
-            return
+        # 记录中始终可按 F6 退出，避免后台任务抢走解锁热键。
         if self._recording:
             self._stop_recording()
-        else:
-            self._start_recording()
+            return
+        if self._try_stop_batch_via_f6() or self._record_btn_frozen:
+            return
+        self._start_recording()
+
+    def _record_status(self, text, detail=""):
+        # 此标签随记录面板挂在下载助手首页，避免污染图文速存日志。
+        self.lbl_record_hint.setText(text)
+        self.lbl_record_hint.setToolTip(detail or text)
 
     def _try_stop_batch_via_f6(self) -> bool:
         """若有批处理在跑，转调 request_batch_stop；成功受理返回 True。"""
@@ -3089,7 +2818,7 @@ class PageFastSave(QWidget):
 
     def _record_card_clicked(self, filepath: str, title: str = ""):
         """点击记录卡片弹出弹窗：预览内容 + 继续记录 / 批处理 / 删除。"""
-        if getattr(self, "_record_cards_frozen", False):
+        if self._recording or getattr(self, "_record_cards_frozen", False):
             return
         if not filepath or not os.path.isfile(filepath):
             return
@@ -3099,7 +2828,7 @@ class PageFastSave(QWidget):
         # 不能用 exec_()：复制链接会在这层嵌套事件循环里拉起预下载。
         # open() 不套事件循环，定时器和下载回调仍走主循环。
         dlg = RecordListDialog(
-            self,
+            self.record_panel,
             (title or "").strip() or "记录文件",
             filepath,
             default_size=(680, 660),
@@ -3226,10 +2955,7 @@ class PageFastSave(QWidget):
                         self._record_base_count = len(self._record_seen)
                 except Exception:
                     pass
-            self.list_widget.addItem(
-                f"已并入 {moved} 条 ← {src_name}"
-            )
-            self.list_widget.scrollToBottom()
+            self._record_status(f"已并入 {moved} 条", src_name)
 
         btn_merge.clicked.connect(_do_merge_menu)
         dlg.add_left(btn_merge)
@@ -3321,11 +3047,7 @@ class PageFastSave(QWidget):
         except Exception:
             log.exception("批处理切换到视频下载失败")
         if not pv.start_batch_from_file(filepath):
-            try:
-                self.list_widget.addItem("⚠ 自动下载未能启动（文件空/不存在/已有任务在跑）")
-                self.list_widget.scrollToBottom()
-            except Exception:
-                pass
+            self._record_status("自动下载未能启动", "文件为空、不存在或已有任务在运行")
 
     @staticmethod
     def _normalize_record_line(text: str) -> str:
@@ -3358,23 +3080,16 @@ class PageFastSave(QWidget):
         self._record_count = 0
         self._record_base_count = 0
         self._recording = True
-        self.btn_record.setText("停止记录F6")
+        self.btn_record.setText("停止记录 F6")
         self._restyle_record_btn("recording")
         # 全文件防重复：启动时载入文件内全部已有行（新建空文件则为空集）
         self._record_seen = self._load_record_seen(self._record_file)
         self._record_base_count = len(self._record_seen)
-        existing = f"已有{self._record_base_count}行，" if self._record_base_count else ""
-        self.lbl_record_hint.setText(f"内容将逐行写入{existing}，已加 0 条")
-        tip = f"🔴 记录中 → {os.path.basename(self._record_file)}"
-        if self._record_seen:
-            tip += f"（已载入 {len(self._record_seen)} 条防重复）"
-        self.list_widget.addItem(tip)
-        self.list_widget.scrollToBottom()
-        start_record_bubble(self._record_base_count)
-        self._record_feature_states = self._fast_feature_states()
-        self._set_fast_feature_states((False, False, False))
+        self._record_scroll.setEnabled(False)
+        self._record_status("记录中 · 已加 0 条", f"{filepath} · 已载入 {self._record_base_count} 条")
         self.record_mode_toggled_sig.emit("started")
-        self.request_show.emit()
+        if self._recording:
+            start_record_bubble(self._record_base_count)
 
     def _delete_record_file(self, filepath: str, dlg=None):
         """删除记录文件。确认只在删除按钮里问一次。"""
@@ -3382,11 +3097,9 @@ class PageFastSave(QWidget):
         try:
             os.remove(filepath)
             self._refresh_record_cards()
-            self.list_widget.addItem(f"已删除 {fname}")
-            self.list_widget.scrollToBottom()
+            self._record_status("已删除记录", fname)
         except Exception as e:
-            self.list_widget.addItem(f"删除失败：{e}")
-            self.list_widget.scrollToBottom()
+            self._record_status("删除失败", str(e))
         if dlg:
             dlg.accept()
 
@@ -3427,6 +3140,7 @@ class PageFastSave(QWidget):
         while layout.count():
             item = layout.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
 
         try:
@@ -3441,6 +3155,7 @@ class PageFastSave(QWidget):
                 (f for f in os.listdir(rec_dir)
                  if self._is_record_card_file(f, rec_dir)),
                 key=lambda f: os.path.getctime(os.path.join(rec_dir, f)),
+                reverse=True,
             )
         except Exception:
             return
@@ -3457,6 +3172,12 @@ class PageFastSave(QWidget):
             hover_color = tk("sel_bg")
             tip = ""
 
+        # 新卡加入布局后要等到下一轮事件循环才有尺寸，先保留滚动内容高度。
+        rows = (len(files) + 2) // 3
+        self._record_grid_widget.setMinimumHeight(max(0, rows * 39 - 7))
+        self.record_total.setText(f"记录卡片   {len(files)}")
+        self.record_empty.setVisible(not files)
+        self._record_scroll.setVisible(bool(files))
         for idx, fname in enumerate(files, 1):
             plain = fname[len("card_"):] if fname.startswith("card_") else fname
             m = re.match(r'记录文件_(\d{4})(?:_(\d+))?\.txt$', plain)
@@ -3473,43 +3194,37 @@ class PageFastSave(QWidget):
             count = len(self._load_record_seen(fpath))
             display = f"{name} {count}"
 
-            card = _RecordCardChip(display)
+            card = _RecordCardChip(name, count)
             card.apply_chrome(card_color, text_color, border_color, hover_color)
             if frozen:
                 card.setEnabled(False)
                 card.setCursor(Qt.ForbiddenCursor)
                 card.setToolTip(tip)
             else:
-                card.setToolTip("")
+                card.setToolTip(display)
                 card.clicked.connect(
                     lambda checked, p=fpath, t=display: self._record_card_clicked(p, t)
                 )
-            layout.addWidget(card)
+            layout.addWidget(card, (idx - 1) // 3, (idx - 1) % 3)
 
     def _start_recording(self):
         self._start_recording_to(self._resolve_record_path())
 
     def _stop_recording(self):
+        if not self._recording:
+            return
         self._recording = False
-        cnt = self._record_count
         self._record_seen = set()
-
-        self.btn_record.setText("开始记录F6")
-        self._restyle_record_btn("idle")
-        self._refresh_record_cards()
-
-        self.lbl_record_hint.setText(f"上次记录了 {cnt} 条")
-
-        self.list_widget.addItem(f"⏹️ 记录模式已停止 → 新增 {cnt} 条，"
-                                  f"文件：{os.path.basename(self._record_file)}")
-        self.list_widget.scrollToBottom()
-        stop_record_bubble()
-
-        states, self._record_feature_states = self._record_feature_states, None
-        if states is not None:
-            self._set_fast_feature_states(states)
-        self.record_mode_toggled_sig.emit("stopped")
-        self.request_show.emit()
+        try:
+            self.btn_record.setText("开始记录 F6")
+            self._restyle_record_btn("idle")
+            self._record_scroll.setEnabled(True)
+            self._record_status(f"上次新增 {self._record_count} 条", self._record_file)
+            self._refresh_record_cards()
+            self._record_scroll.verticalScrollBar().setValue(0)
+        finally:
+            self.record_mode_toggled_sig.emit("stopped")
+            stop_record_bubble()
 
     def _on_record_clipboard(self):
         if not self._recording:
@@ -3534,8 +3249,7 @@ class PageFastSave(QWidget):
 
             # 全文件防重复：与文件内（及本会话已写入）任意一行相同则忽略
             if text in self._record_seen:
-                self.list_widget.addItem("⏭️ 已忽略重复记录：文件中已有相同内容")
-                self.list_widget.scrollToBottom()
+                self._record_status(f"已加 {self._record_count} 条 · 已忽略重复", self._record_file)
                 try:
                     cb.clear()
                 except Exception:
@@ -3547,12 +3261,11 @@ class PageFastSave(QWidget):
 
             self._record_seen.add(text)
             self._record_count += 1
-            self.lbl_record_hint.setText(f"内容将逐行写入，已加 {self._record_count} 条")
+            self._record_status(f"记录中 · 已加 {self._record_count} 条", self._record_file)
             update_record_bubble_count(self._record_base_count + self._record_count)
             cb.clear()
         except Exception as e:
-            self.list_widget.addItem(f"❌ 记录失败：{e}")
-            self.list_widget.scrollToBottom()
+            self._record_status("记录失败", str(e))
         finally:
             self._record_clip_ignore = False
 
@@ -3566,6 +3279,7 @@ class PageFastSave(QWidget):
         if self._closing:
             return
         self._closing = True
+        self._sc_manual.setEnabled(False)
         self._browser_image_save.configure(False)
         self._background_log.interrupt("程序已关闭，后台下载中断。")
         self._background_download.stop()

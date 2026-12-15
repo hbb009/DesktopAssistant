@@ -93,12 +93,9 @@ _NAV_COLORS = {
     "sub_usage": ("#22D3EE", "#0891B2"),   # 青 · 订阅用量
     "shot":      ("#06B6D4", "#0891B2"),   # 青蓝 · 截图
     "ratio":     ("#6366F1", "#4F46E5"),   # 靛 · 比例（实用工具子页图标）
-    "disk_analysis": ("#25857C", "#16645F"),
     "dir_link":  ("#F97316", "#EA580C"),   # 橙 · 目录（实用工具子页图标）
     "dup_clean": ("#14B8A6", "#0D9488"),   # 青 · 同名清理
     "tz_fx":     ("#10B981", "#059669"),
-    "ollama":    ("#8B5CF6", "#7C3AED"),   # 紫 · 本地对话（Ollama）   # 翠绿 · 时区汇率（实用工具子页图标）
-    "ben3":      ("#FB7185", "#E11D48"),   # 玫红 · BEN3 抠图 / 抠视频
     "yun":       ("#F5C400", "#D4A017"),   # 黄 · 中转站
     "region_rec":("#EF4444", "#DC2626"),   # 录制红 · 区域录屏
     "img_proc":  ("#EC4899", "#DB2777"),   # 品红 · 图片处理
@@ -390,12 +387,6 @@ def _draw_ratio(p, s):
     p.drawPath(R)
 
 
-def _draw_disk_analysis(p, s):
-    _w(p)
-    for x, y, w, h in ((.20, .26, .32, .48), (.57, .26, .23, .21), (.57, .52, .23, .22)):
-        p.drawRect(QRectF(s * x, s * y, s * w, s * h))
-
-
 def _draw_dir_link(p, s):
     """文件夹"""
     _w(p)
@@ -435,41 +426,6 @@ def _draw_tz_fx(p, s):
     p.drawLine(QPointF(s * 0.24, s * 0.50), QPointF(s * 0.76, s * 0.50))
     p.drawLine(QPointF(s * 0.28, s * 0.38), QPointF(s * 0.72, s * 0.38))
     p.drawLine(QPointF(s * 0.28, s * 0.62), QPointF(s * 0.72, s * 0.62))
-
-
-def _draw_ollama(p, s):
-    """对话气泡 + 三点：本地 Ollama 对话"""
-    _w(p)
-    path = QPainterPath()
-    path.addRoundedRect(QRectF(s * 0.22, s * 0.26, s * 0.56, s * 0.38), s * 0.10, s * 0.10)
-    path.moveTo(s * 0.34, s * 0.62)
-    path.lineTo(s * 0.30, s * 0.76)
-    path.lineTo(s * 0.46, s * 0.63)
-    path.closeSubpath()
-    p.drawPath(path.simplified())
-    p.setBrush(QBrush(QColor("#7C3AED")))
-    for cx in (0.37, 0.50, 0.63):
-        p.drawEllipse(QPointF(s * cx, s * 0.45), s * 0.04, s * 0.04)
-
-
-def _draw_ben3(p, s):
-    """人像 + 四角取景框：BEN3 抠图 / 抠视频"""
-    pen = QPen(QColor("#FFFFFF"), max(1.4, s * 0.07))
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
-    p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
-    a, b, ln = s * 0.20, s * 0.80, s * 0.14
-    for x, y, dx, dy in ((a, a, 1, 1), (b, a, -1, 1), (a, b, 1, -1), (b, b, -1, -1)):
-        p.drawLine(QPointF(x, y), QPointF(x + dx * ln, y))
-        p.drawLine(QPointF(x, y), QPointF(x, y + dy * ln))
-    _w(p)
-    p.drawEllipse(QPointF(s * 0.50, s * 0.41), s * 0.10, s * 0.10)
-    path = QPainterPath()
-    path.moveTo(s * 0.30, s * 0.72)
-    path.quadTo(s * 0.50, s * 0.46, s * 0.70, s * 0.72)
-    path.closeSubpath()
-    p.drawPath(path)
 
 
 def _draw_yun(p, s):
@@ -618,11 +574,8 @@ _DRAWERS = {
     "shot": _draw_shot,
     "ratio": _draw_ratio,
     "dir_link": _draw_dir_link,
-    "disk_analysis": _draw_disk_analysis,
     "dup_clean": _draw_dup_clean,
     "tz_fx": _draw_tz_fx,
-    "ollama": _draw_ollama,
-    "ben3": _draw_ben3,
     "yun": _draw_yun,
     "region_rec": _draw_region_rec,
     "img_proc": _draw_img_proc,
@@ -646,7 +599,7 @@ def _raster_nav(key: str, px: int, on=True) -> QPixmap:
     c0, c1 = {
         "quick_input": ("#539cff", "#2563eb"),
         "text_edit": ("#ffda51", "#e9a619"), "media": ("#478bff", "#1463e5"),
-        "disk_analysis": ("#558aff", "#2163cf"), "paste": ("#ffba51", "#e68613"),
+        "paste": ("#ffba51", "#e68613"),
     }.get(key, side_nav_colors(key))
     if not on:
         c0, c1 = "#adadb2", "#707077"

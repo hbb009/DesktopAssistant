@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (
     QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
-from styles.style_all import theme
+from styles.style_all import theme, PAGE_COLUMN_GAP, PAGE_ROW_GAP
 from utils.logger import get_logger
 from utils import yun_discover, yun_host
 from utils.yun_qr import qr_matrix
@@ -59,8 +59,8 @@ _COLORS = {
     "dialog": ("#282b32", "#f5f6fa"),
     "focus": ("#67adff", "#1675de"),
     "link": ("#87bfff", "#0a62ba"),
-    "primary": ("#5261d6", "#484ed0"),
-    "primary_hover": ("#6474ed", "#3943bc"),
+    "primary": ("#0879e7", "#0671d9"),
+    "primary_hover": ("#0a84ff", "#0879e7"),
     "selected": ("rgba(164,183,224,66)", "rgba(255,255,255,243)"),
     "danger": ("#ff918e", "#be2824"),
     "danger_bg": ("rgba(255,69,58,36)", "rgba(255,69,58,23)"),
@@ -364,9 +364,9 @@ def _dot_icon(color: str):
 def _primary_css() -> str:
     return (
         "QPushButton{background:@primary;color:white;border:1px solid @edge;"
-        "border-radius:15px;padding:6px 14px;font-size:14px;font-weight:600;}"
+        "border-radius:9px;padding:6px 14px;font-size:14px;font-weight:600;}"
         "QPushButton:hover{background:@primary_hover;}"
-        "QPushButton:pressed{background:#3947ac;}"
+        "QPushButton:pressed{background:#0063c4;}"
         "QPushButton:disabled{background:@row;color:@disabled;}"
     )
 
@@ -374,7 +374,7 @@ def _primary_css() -> str:
 def _outline_css() -> str:
     return (
         "QPushButton{background:@field;color:@ink;border:1px solid @edge;"
-        "border-radius:15px;padding:6px 12px;font-size:14px;font-weight:400;}"
+        "border-radius:9px;padding:6px 12px;font-size:14px;font-weight:400;}"
         "QPushButton:hover{background:@hover;}"
         "QPushButton:pressed{background:@selected;}"
         "QPushButton:disabled{color:@disabled;background:@row;}"
@@ -656,7 +656,7 @@ class PageYun(QWidget):
         _station_style(main, "background:transparent;")
         main_box = QVBoxLayout(main)
         main_box.setContentsMargins(0, 0, 0, 0)
-        main_box.setSpacing(18)
+        main_box.setSpacing(PAGE_ROW_GAP)
         self.lbl_connection = QLabel("正在连接")
         self.lbl_connection.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         _station_style(self.lbl_connection, "color:@muted;background:transparent;font-size:13px;")
@@ -745,7 +745,7 @@ class PageYun(QWidget):
         _station_style(self.home, "background:transparent;")
         home = QVBoxLayout(self.home)
         home.setContentsMargins(0, 0, 0, 0)
-        home.setSpacing(12)
+        home.setSpacing(PAGE_ROW_GAP)
 
         title_row = QHBoxLayout()
         title_row.setSpacing(12)
@@ -755,6 +755,11 @@ class PageYun(QWidget):
         who_row.setSpacing(8)
         self.btn_folder = _button("本机数据", _outline_css())
         self.btn_folder.clicked.connect(self._open_folder)
+        self.chk_keep15 = QCheckBox("存放15天")
+        _station_style(self.chk_keep15, "QCheckBox{color:@ink;background:transparent;font-size:13px;}")
+        self.chk_keep15.setEnabled(False)
+        self._saving_retention = False
+        self.chk_keep15.clicked.connect(self._change_retention)
         self.who_name = QLabel("正在连接…")
         self.who_name.setWordWrap(True)
         self.who_name.setMinimumWidth(0)
@@ -767,6 +772,7 @@ class PageYun(QWidget):
         self._people_row.setSpacing(6)
         self._people_row.addStretch(1)
         who_row.addWidget(self.btn_folder, 0, Qt.AlignVCenter)
+        who_row.addWidget(self.chk_keep15, 0, Qt.AlignVCenter)
         who_row.addWidget(self.who_name, 1, Qt.AlignVCenter)
         who_row.addWidget(self._people, 0, Qt.AlignRight | Qt.AlignVCenter)
         self.btn_stop = _PowerSwitch()
@@ -786,7 +792,7 @@ class PageYun(QWidget):
         self._role_row = QBoxLayout(QBoxLayout.LeftToRight)
         self._send_row = QBoxLayout(QBoxLayout.LeftToRight)
         for band in (self._role_row, self._send_row):
-            band.setSpacing(12)
+            band.setSpacing(PAGE_COLUMN_GAP)
 
         self.session = self._build_session()
         self.manage = self._build_manage()
@@ -1129,7 +1135,7 @@ class PageYun(QWidget):
         self.lbl_members.hide()
         self._device_host.hide()
         split = QHBoxLayout()
-        split.setSpacing(12)
+        split.setSpacing(PAGE_COLUMN_GAP)
         split.addLayout(head, 1)
         self.pair = self._build_pair()
         split.addWidget(self.pair, 0, Qt.AlignTop)
@@ -1324,6 +1330,7 @@ class PageYun(QWidget):
         for band in bands:
             if band.direction() != direction:
                 band.setDirection(direction)
+                band.setSpacing(PAGE_COLUMN_GAP if wide else PAGE_ROW_GAP)
         self._reflow_files()
         self._reflow_devices()
         self._schedule_grow()
@@ -1982,6 +1989,19 @@ class PageYun(QWidget):
         path = "/api/invite" if yun_host.remote_active() else "/api/admin/invite"
         self._submit(("renew", 0, False), lambda: yun_host.post_json(path, {}))
 
+    def _change_retention(self, enabled):
+        if enabled and not _confirm(
+            self, "存放15天",
+            "开启后，本机文件箱和信息箱中已存满15天的文件和信息将自动永久删除，"
+            "包括现有内容。写字板不受影响。", "开启并清理",
+        ):
+            self.chk_keep15.setChecked(False)
+            return
+        self._saving_retention = True
+        self.chk_keep15.setEnabled(False)
+        self._submit(("retention", enabled, False),
+                     lambda: yun_host.post_json("/api/admin/retention", {"keep15": enabled}))
+
     def _open_folder(self):
         self._submit(("folder", 0, False), lambda: yun_host.post_json("/api/admin/folder", {}))
 
@@ -2109,6 +2129,14 @@ class PageYun(QWidget):
         if self._closing:
             return
         name = token[0] if isinstance(token, tuple) else token
+        if name == "retention":
+            self._saving_retention = False
+            if self._admin and not yun_host.remote_active():
+                self.chk_keep15.setEnabled(True)
+                self.chk_keep15.setChecked(not token[1] if error else value["keep15"])
+                if error:
+                    self._say(error)
+            return
         if error:
             self._fail(name, token, error)
             return
@@ -2308,6 +2336,8 @@ class PageYun(QWidget):
     def _apply_me(self, me: dict):
         self._online = True
         self._admin = me.get("admin") is True
+        if not self._saving_retention:
+            self.chk_keep15.setChecked(self._admin and bool(me.get("keep15")))
         self._show_home()
         guest = yun_host.remote_active()
         if self._admin:
@@ -2351,6 +2381,7 @@ class PageYun(QWidget):
         self.btn_random_avatar.setToolTip("换一个本机头像，已加入的房间会同步")
         self.btn_folder.setVisible(True)
         self.btn_folder.setEnabled(not on)
+        self.chk_keep15.setEnabled(not on and not self._saving_retention)
         self.btn_folder.setToolTip(tip if on else "")
         self.btn_stop.setVisible(True)
         self._sync_power()

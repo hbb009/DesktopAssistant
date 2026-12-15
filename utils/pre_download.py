@@ -10,18 +10,16 @@ import json
 import os
 import time
 from collections import deque
-from tempfile import NamedTemporaryFile
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from utils.pre_download_format import (
-    FAILED_PLAT, PLATFORMS, format_sectioned_txt, normalize_line,
+    PLATFORMS, format_sectioned_txt, normalize_line, atomic_text,
+    failure_path, migrate_failures, read_failures, write_failures,
     parse_legacy_queue, parse_sectioned_txt,
 )
 from utils.logger import get_logger
 
 log = get_logger(__name__)
-
-FAILED_LABEL = "无法处理"
 
 PLAT_LABEL = {
     "douyin": "抖音",
@@ -38,11 +36,9 @@ PLAT_LABEL = {
     "pixiv": "Pixiv",
     "hitomi": "hitomi.la",
     "nhentai": "nhentai.net",
-    FAILED_PLAT: FAILED_LABEL,
 }
 
-# 预处理文件分段：六平台 + 无法处理
-SECTION_KEYS = PLATFORMS + (FAILED_PLAT,)
+SECTION_KEYS = PLATFORMS
 
 # 平台 → 关于页 clipboard_auto.whitelist 键
 PLAT_WHITELIST_KEY = {
@@ -99,29 +95,45 @@ class PreDownloadStore:
         self._priority_url = ""
         self._load()
 
+    @property
+    def failed_path(self):
+        return failure_path(_store_path())
+
     def _load(self) -> None:
         path = _store_path()
-        if not os.path.isfile(path):
-            return
+        self._load_error = None
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = f.read()
-            if raw.lstrip().startswith("{"):
-                # tolerate JSON content in .txt once (e.g. older write)
-                data = json.loads(raw)
-                if not isinstance(data, dict):
-                    return
-                items, failed, ts = parse_legacy_queue(data)
+            raw = ""
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf-8-sig") as f:
+                    raw = f.read()
+            legacy_json = raw.lstrip().startswith("{")
+            if legacy_json:
+                items, legacy, ts = parse_legacy_queue(json.loads(raw))
             else:
-                items, failed, ts = parse_sectioned_txt(raw)
+                items, legacy, ts = parse_sectioned_txt(raw)
             self.items = items
-            self.failed = failed
             self.last_finish_ts = float(ts or 0)
-            in_queue = {u for _p, u in self.items}
-            self.failed = [u for u in self.failed if u not in in_queue]
             self._rebuild_queues()
-        except Exception:
-            log.exception("load pre_download failed path=%s", path)
+            self.failed = migrate_failures(path, legacy)
+            if legacy_json or legacy or any(line.strip().lower() == "# failed" for line in raw.splitlines()):
+                with open(path, "r", encoding="utf-8-sig") as f:
+                    if f.read() != raw:
+                        raise OSError("旧版预下载队列仍在变化，请关闭旧版后重新启动。")
+                atomic_text(path, format_sectioned_txt(items, ts))
+        except (OSError, ValueError) as exc:
+            self._load_error = str(exc)
+            log.exception("读取或迁移下载记录失败")
+
+    def remove_failure(self, text):
+        line = normalize_line(text)
+        if line not in self.failed:
+            return False
+        self._commit(self.items, [u for u in self.failed if u != line])
+        return True
+
+    def clear_failures(self):
+        self._commit(self.items, [])
 
     def _rebuild_queues(self) -> None:
         self.queues = {k: [] for k in PLATFORMS}
@@ -129,40 +141,43 @@ class PreDownloadStore:
             if plat in self.queues:
                 self.queues[plat].append(url)
 
-    def _commit(self, items, failed, *, finished_at=None):
-        """只在替换队列文件成功后发布内存状态；写入错误交给操作入口处理。"""
-        path = _store_path()
-        parent = os.path.dirname(path) or "."
+    def _commit(self, items, failed, *, finished_at=None, force=False):
+        if self._load_error:
+            raise OSError(self._load_error)
         stamp = self.last_finish_ts if finished_at is None else finished_at
-        text = format_sectioned_txt(items, failed, stamp)
-        os.makedirs(parent, exist_ok=True)
-        tmp = None
-        try:
-            with NamedTemporaryFile(mode="w", dir=parent, delete=False,
-                                    encoding="utf-8", newline="\n", suffix=".tmp") as f:
-                tmp = f.name
-                f.write(text)
-            os.replace(tmp, path)
-        except UnicodeEncodeError as exc:
-            raise OSError("队列内容无法保存为 UTF-8 文本") from exc
-        finally:
-            if tmp is not None and os.path.exists(tmp):
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    log.exception("清理预下载临时文件失败")
+        queue_changed = force or items != self.items or stamp != self.last_finish_ts
+        failed_changed = failed != self.failed
+        if failed_changed and read_failures(self.failed_path) != self.failed:
+            raise OSError("失败记录文件已在外部更改，请刷新后重试。")
+        # 跨文件移动永远先写目标，避免任何一步失败时丢记录。
+        add_failure = failed_changed and len(failed) > len(self.failed)
+        if add_failure:
+            write_failures(self.failed_path, failed)
+        if queue_changed:
+            try:
+                atomic_text(_store_path(), format_sectioned_txt(items, stamp))
+            except OSError:
+                if add_failure:
+                    write_failures(self.failed_path, self.failed)
+                raise
+        if failed_changed and not add_failure:
+            try:
+                write_failures(self.failed_path, failed)
+            except OSError:
+                if queue_changed:
+                    atomic_text(_store_path(), format_sectioned_txt(self.items, self.last_finish_ts))
+                raise
         self.items = items
         self.failed = failed
         self.last_finish_ts = stamp
-        self._rebuild_queues()
+        if queue_changed:
+            self._rebuild_queues()
 
     def save(self) -> None:
-        self._commit(self.items, self.failed)
+        self._commit(self.items, self.failed, force=True)
 
     def list_platform(self, plat: str) -> List[str]:
-        if plat == FAILED_PLAT:
-            return list(self.failed)
-        return list(self.queues.get(plat) or [])
+        return list(self.queues.get(plat, ()))
 
     def _forget_priority(self, url: str) -> None:
         line = normalize_line(url)
@@ -181,7 +196,7 @@ class PreDownloadStore:
         return [picked] + items[:idx] + items[idx + 1:]
 
     def replace_queues(self, queues: Dict[str, List[str]]) -> None:
-        """整表替换六平台队列 + 无法处理（预处理文件编辑落盘用）；规范化并去空行。
+        """整表替换各平台队列（预处理文件编辑落盘用）；规范化并去空行。
 
         分段顺序仍是编辑结果。若刚用「重新处理」把某条放到队头，这里继续把它留在最前。
         """
@@ -214,18 +229,7 @@ class PreDownloadStore:
         merged.extend(trailing)
         items = self._pin_priority_front(merged)
         in_queue = {u for _p, u in items}
-        failed: List[str] = []
-        seen_f = set()
-        raw_f = (queues or {}).get(FAILED_PLAT) or []
-        if not isinstance(raw_f, list):
-            raw_f = []
-        for x in raw_f:
-            line = normalize_line(str(x))
-            if not line or line in seen_f or line in in_queue:
-                continue
-            seen_f.add(line)
-            failed.append(line)
-        self._commit(items, failed)
+        self._commit(items, self.failed)
         if self._priority_url not in in_queue:
             self._priority_url = ""
 
@@ -264,12 +268,6 @@ class PreDownloadStore:
         plat = (plat or "").strip()
         if index < 0:
             return None
-        if plat == FAILED_PLAT:
-            if index >= len(self.failed):
-                return None
-            u = self.failed[index]
-            self._commit(self.items, self.failed[:index] + self.failed[index + 1:])
-            return u
         if plat not in PLATFORMS:
             return None
         n = 0
@@ -285,11 +283,6 @@ class PreDownloadStore:
 
     def clear_platform(self, plat: str) -> int:
         plat = (plat or "").strip()
-        if plat == FAILED_PLAT:
-            n = len(self.failed)
-            if n:
-                self._commit(self.items, [])
-            return n
         items = [item for item in self.items if item[0] != plat]
         n = len(self.items) - len(items)
         if n:
@@ -335,6 +328,16 @@ class PreDownloadStore:
         if self.items[0][0] != plat:
             return False
         return self.move_to_end(*self.items[0])
+
+    def record_failure(self, text: str) -> bool:
+        """手动或批处理失败时，写入独立文件，不改变自动调度冷却时间。"""
+        line = normalize_line(text)
+        if not line or line in self.failed:
+            return False
+        remaining = [(p, u) for p, u in self.items if u != line]
+        self._commit(remaining, self.failed + [line])
+        self._forget_priority(line)
+        return True
 
     def move_to_failed(self, plat: str, text: str, *, finished_at=None) -> bool:
         """解析失败 / 无法下载：移出自动队列，写入「无法处理」。"""
@@ -410,37 +413,43 @@ def place_in_queue(
     return new_items, new_failed, "next"
 
 
-def reclassify_failed(
-    queues: Dict[str, List[str]],
-    detect_platform: Callable[[str], str],
-) -> Tuple[int, int]:
-    """Re-detect FAILED_PLAT URLs with current whitelist; move hits into platform queues.
+def is_forced_retry(page) -> bool:
+    """仅「无法处理」发起的当前任务跳过记录，保持开关和持久化设置不变。"""
+    win = page.window()
+    retry = getattr(win, "_failed_retry_url", "")
+    return bool(
+        retry and getattr(win, "_pre_dl_running", False)
+        and retry == win._pre_dl_current_url
+        and win._pre_dl_page_for(win._pre_dl_current_plat) is page
+    )
 
-    Mutates queues in place. Returns (moved, still_failed).
-    detect_platform matches ui_main._detect_pre_download_platform (plat key or "").
-    """
-    failed = list((queues or {}).get(FAILED_PLAT) or [])
-    still: List[str] = []
-    moved = 0
-    for raw in failed:
-        line = normalize_line(str(raw))
-        if not line:
-            continue
-        plat = ""
-        try:
-            plat = (detect_platform(line) or "").strip()
-        except Exception:
-            log.exception("reclassify detect failed url=%s", line[:80])
-            plat = ""
-        if plat and plat in PLATFORMS:
-            q = queues.setdefault(plat, [])
-            if not isinstance(q, list):
-                q = []
-                queues[plat] = q
-            if line not in q:
-                q.append(line)
-            moved += 1
-        else:
-            still.append(line)
-    queues[FAILED_PLAT] = still
-    return moved, len(still)
+
+def remember_download(page, text):
+    """解析开始时固定原始输入，防止下载结束前用户修改输入框。"""
+    win = page.window()
+    page._manual_download_text = ""
+    if getattr(win, "_pre_dl_running", False) and win._pre_dl_page_for(win._pre_dl_current_plat) is page:
+        return  # 自动任务由主窗口按原队列记录结算
+    batch = getattr(win, "page_douyin", None)
+    if getattr(batch, "_batch_active", False) and batch._batch_page(batch._batch_current_platform) is page:
+        return  # 批处理按原行和任务世代号结算
+    page._manual_download_text = text
+
+
+def report_download_failure(page, *, batch_line=None):
+    """所有写入都在界面线程进行，使用主窗口的同一个存储实例。"""
+    win = page.window()
+    store = getattr(win, "_pre_dl_store", None)
+    text = batch_line if batch_line is not None else getattr(page, "_manual_download_text", "")
+    if store is None or not text:
+        return
+    if batch_line is None and not win._detect_pre_download_platform(text):
+        return
+    if getattr(win, "_pre_dl_running", False) and normalize_line(text) == normalize_line(win._pre_dl_current_url):
+        return
+    try:
+        if store.record_failure(text):
+            win._refresh_pre_dl_panels()
+    except OSError:
+        log.exception("无法保存下载失败记录")
+        win._show_pre_dl_switch_toast("失败记录未保存", hint="请检查磁盘空间和权限", err=1, accent="err")

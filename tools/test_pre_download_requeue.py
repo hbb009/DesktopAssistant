@@ -179,7 +179,7 @@ class StoreRequeueTests(unittest.TestCase):
         self.assertEqual(restored.failed, ["F"])
         self.assertEqual(restored.last_finish_ts, 42)
 
-    def test_completion_and_cooldown_share_one_write(self):
+    def test_completion_writes_failures_before_queue_and_cooldown(self):
         from ui_main import MainWindow
         store = PreDownloadStore()
         store.enqueue("youtube", "A")
@@ -189,7 +189,8 @@ class StoreRequeueTests(unittest.TestCase):
                       _batch_waiting_pre_dl=False, _pre_dl_stop_after_current=False)
         with patch.object(pre_download.os, "replace", wraps=os.replace) as replace:
             MainWindow._pre_dl_finish_current(window, ok=False)
-        self.assertEqual(replace.call_count, 1)
+        self.assertEqual([Path(c.args[1]).name for c in replace.call_args_list],
+                         ["failed_downloads.txt", "pre_download.txt"])
         restored = PreDownloadStore()
         self.assertEqual(restored.items, [])
         self.assertEqual(restored.failed, ["A"])
@@ -204,12 +205,55 @@ class StoreRequeueTests(unittest.TestCase):
         src = path.with_suffix(".json")
         for convert in (False, True):
             if convert:
-                path.rename(src)
+                src.write_text(json.dumps(payload), encoding="utf-8")
+                path.unlink()
                 self.assertTrue(_convert_pre_download_json_to_txt(str(src), str(path)))
             store = PreDownloadStore()
             self.assertEqual(store.items, [("youtube", "B"), ("youtube", "C"), ("douyin", "A")])
             self.assertEqual(store.failed, ["F"])
             self.assertEqual(store.last_finish_ts, 42)
+
+    def test_retry_runs_one_item_even_with_auto_disabled(self):
+        from ui_main import MainWindow
+        store = PreDownloadStore()
+        store.enqueue("douyin", "pending")
+        store.record_failure("failed-link")
+        saved = Path(self._path).read_bytes()
+        w = Mock(_pre_dl_store=store, _pre_dl_paused_for_batch=False,
+                 _data_restore_pending=False, _data_backup_worker=None,
+                 _pre_dl_stop_after_current=False, _batch_waiting_pre_dl=False,
+                 _pre_dl_user_cancelled=False, _pre_dl_cancel_blocked=False)
+        w._detect_pre_download_platform.return_value = "youtube"
+        w._is_any_download_busy.return_value = False
+        w.is_pre_dl_auto_process_enabled.return_value = False
+        for outcome in ("failure", "cancel", "success"):
+            w._pre_dl_running = False
+            MainWindow.retry_failed_download(w, "failed-link")
+            w._pre_dl_start.assert_called_with("youtube", "failed-link")
+            w._pre_dl_running = True
+            w._pre_dl_current_plat = "youtube"
+            w._pre_dl_current_url = "failed-link"
+            if outcome == "cancel":
+                MainWindow._on_pre_dl_page_cancel(w, "youtube")
+            MainWindow._pre_dl_finish_current(w, ok=outcome != "failure")
+            self.assertEqual(PreDownloadStore().failed, [] if outcome == "success" else ["failed-link"])
+            self.assertEqual(Path(self._path).read_bytes(), saved)
+        w._pre_dl_try_schedule.assert_not_called()
+
+    def test_migrate_and_delete_independently(self):
+        path = Path(self._path)
+        path.write_text("# youtube\nA\n# failed\nB\nC\n", encoding="utf-8")
+        target = path.with_name("failed_downloads.txt")
+        target.write_text("B\n", encoding="utf-8")
+        store = PreDownloadStore()
+        self.assertEqual(store.failed, ["B", "C"])
+        self.assertNotIn("# failed", path.read_text(encoding="utf-8"))
+        queue = path.read_bytes()
+        store.remove_failure("B")
+        self.assertEqual(path.read_bytes(), queue)
+        self.assertEqual(PreDownloadStore().failed, ["C"])
+        store.replace_queues({"youtube": ["A", "D"]})
+        self.assertEqual(target.read_text(encoding="utf-8"), "C\n")
 
     def test_save_keeps_requeued_item_first(self):
         store = PreDownloadStore()
@@ -258,6 +302,16 @@ class RecordActionTests(unittest.TestCase):
                 with patch.object(RecordListDialog, "exec_", click_save):
                     open_pre_process_file_dialog(lambda: store)
                 return PreDownloadStore()
+
+    def test_editor_excludes_failure_tools(self):
+        from PyQt5.QtWidgets import QPushButton
+        def inspect(dlg, store):
+            self.assertNotIn("无法处理", dlg.toPlainText())
+            self.assertNotIn("failure-link", dlg.toPlainText())
+            self.assertFalse(any("重新处理" in b.text() or "无法处理" in b.text()
+                                 for b in dlg.findChildren(QPushButton)))
+        self.assertEqual(self.run_editor(lambda s: s.record_failure("failure-link"), inspect).failed,
+                         ["failure-link"])
 
     def test_untouched_editor_keeps_background_completion_and_arrival(self):
         def background(dlg, store):

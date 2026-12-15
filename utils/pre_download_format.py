@@ -1,4 +1,7 @@
 """预下载队列格式，供运行时与启动阶段的数据迁移共用。"""
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import List, Optional, Tuple
 
 
@@ -67,7 +70,6 @@ def parse_sectioned_txt(text: str) -> Tuple[List[Tuple[str, str]], List[str], fl
 
 def format_sectioned_txt(
     items: List[Tuple[str, str]],
-    failed: List[str],
     last_finish_ts: float,
 ) -> str:
     lines: List[str] = [f"# last_finish_ts={float(last_finish_ts or 0)}", ""]
@@ -85,9 +87,6 @@ def format_sectioned_txt(
     for plat in PLATFORMS:
         if plat not in written:
             lines.extend([f"# {plat}", ""])
-    lines.append(f"# {FAILED_PLAT}")
-    lines.extend(list(failed or []))
-    lines.append("")
     return "\n".join(lines)
 
 
@@ -160,3 +159,49 @@ def parse_legacy_queue(data):
     except (ValueError, TypeError):
         timestamp = 0.0
     return items, failed, timestamp
+
+def failure_path(queue_path):
+    return Path(queue_path).with_name("failed_downloads.txt")
+
+
+def atomic_text(path, text):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False,
+                                encoding="utf-8", newline="\n", suffix=".tmp") as f:
+            tmp = Path(f.name)
+            f.write(text)
+        os.replace(tmp, path)
+    except UnicodeEncodeError as exc:
+        raise OSError("记录无法保存为 UTF-8 文本") from exc
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def read_failures(path):
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return []
+    except UnicodeError as exc:
+        raise OSError("请将失败记录文件保存为 UTF-8 编码。") from exc
+    return list(dict.fromkeys(normalize_line(line) for line in lines if line.strip()))
+
+
+def write_failures(path, records):
+    atomic_text(path, "".join(line + "\n" for line in records))
+
+
+def migrate_failures(queue_path, legacy):
+    """先合并并验证独立文件，再允许调用方移除旧分段。重复启动不会重复追加。"""
+    path = failure_path(queue_path)
+    existing = read_failures(path)
+    merged = list(dict.fromkeys(existing + legacy))
+    if merged != existing or not path.exists():
+        write_failures(path, merged)
+        if read_failures(path) != merged:
+            raise OSError("无法处理记录校验失败")
+    return merged

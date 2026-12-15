@@ -1,5 +1,5 @@
 # pages/settings_section.py
-# 「看图器 / 文件阅读器 / 界面缩放 / 公共保存 / 预下载 / 数据管理 / 功能与说明」设置区。
+# 「看图器 / 文件阅读器 / 界面缩放 / 公共保存 / 数据管理 / 功能与说明」设置区。
 # 原属「关于」页，现搬到「系统总览」页，抽成可复用组件。
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_ROW_GAP,
     make_card, install_card_title, restyle_card_title, theme, tk,
     format_ui_scale, UI_SCALE_OPTIONS,
     CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
@@ -353,7 +354,7 @@ def _list_guide_image_paths() -> List[str]:
 
 
 class SettingsSection(QWidget):
-    """左：功能与说明；右：看图器 + 界面缩放 + 公共保存 + 预下载 + 数据管理。
+    """左：功能与说明；右：看图器 + 界面缩放 + 公共保存 + 数据管理。
 
     系统总览页用 ``install_into(left_layout, right_layout)`` 把两栏
     嵌进整页两列，使「功能与说明」与「环境信息」同列、始终等宽。
@@ -410,19 +411,17 @@ class SettingsSection(QWidget):
         self.left_panel.setMinimumWidth(0)
         left_col = QVBoxLayout(self.left_panel)
         left_col.setContentsMargins(0, 0, 0, 0)
-        left_col.setSpacing(8)
+        left_col.setSpacing(PAGE_ROW_GAP)
         left_col.setAlignment(Qt.AlignTop)
-        # 右栏设置卡：看图器 → 文件阅读器 → 预下载 → 数据管理
+        # 右栏设置卡：看图器 → 文件阅读器 → 数据管理
         # 「界面缩放」总览 take 后改挂到右列列首；「公共保存」改挂到左列热键下方
         self._public_save_card = self._build_public_save_card()
         self._scale_card = self._build_scale_card()
-        self._pre_dl_card = self._build_pre_dl_card()
         self._settings_cards = [
             self._build_photo_viewer_card(),
             self._build_md_reader_card(),
             self._scale_card,
             self._public_save_card,
-            self._pre_dl_card,
             self._build_data_card(),
         ]
         for card in self._settings_cards:
@@ -434,7 +433,7 @@ class SettingsSection(QWidget):
         self.right_panel.setMinimumWidth(0)
         right_col = QVBoxLayout(self.right_panel)
         right_col.setContentsMargins(0, 0, 0, 0)
-        right_col.setSpacing(8)
+        right_col.setSpacing(PAGE_ROW_GAP)
         right_col.setAlignment(Qt.AlignTop)
         right_col.addWidget(self._build_guide_card(), 0, Qt.AlignTop)
         self.right_panel.installEventFilter(self)
@@ -498,10 +497,6 @@ class SettingsSection(QWidget):
             lay.removeWidget(self.left_panel)
             lay.removeWidget(self.right_panel)
         left_layout.addWidget(self.right_panel, 0, Qt.AlignTop)
-        # 总览右列第一个是界面缩放，预下载紧跟其后。
-        self.left_panel.layout().removeWidget(self._pre_dl_card)
-        self._settings_cards.remove(self._pre_dl_card)
-        right_layout.insertWidget(1, self._pre_dl_card, 0, Qt.AlignTop)
         right_layout.addWidget(self.left_panel, 0, Qt.AlignTop)
         self._installed_split = True
         # 壳控件不再占位（面板已重挂到外部列）
@@ -523,7 +518,6 @@ class SettingsSection(QWidget):
         try:
             self._load_save_path(prefs)
             self._load_scale()
-            self._load_pre_dl_auto(prefs)
             self._load_photo_viewer(prefs)
             self._load_md_reader(prefs)
         finally:
@@ -548,105 +542,6 @@ class SettingsSection(QWidget):
         self._style_pv_labels()
         self._style_md_labels()
         QTimer.singleShot(0, self._sync_guide_to_settings_height)
-
-    # ── 卡片：预下载自动处理（数据管理上方；仅区域名 + 开关）──
-    def _build_pre_dl_card(self):
-        # 懒导入：避免 settings_section ← page_overview ← ui_main 循环依赖
-        from ui_main import SideToggleSwitch
-
-        card = self._shrinkable_card(make_card("CardPreDlAuto"))
-        box = QVBoxLayout(card)
-        box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-
-        # 「预下载」标题 + 开关 + 预处理文件（开关右侧）
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(8)
-        title_lbl = install_card_title(card, title_row, "预下载", gap=0)
-        self._theme_titles.append(title_lbl)
-        title_row.addStretch(1)
-        self.sw_pre_dl_auto = SideToggleSwitch(on_color="#06B6D4", parent=card)
-        self.sw_pre_dl_auto.setChecked(False)
-        self.sw_pre_dl_auto.setToolTip(
-            "关：当前图集/视频下完后停止，不再开下一条\n"
-            "开：空闲时按队列自动处理（打开后先等 3 秒）\n"
-            "状态写入 user.txt"
-        )
-        self.sw_pre_dl_auto.clicked.connect(self._on_pre_dl_auto_clicked)
-        title_row.addWidget(self.sw_pre_dl_auto, 0, Qt.AlignVCenter)
-        self.btn_pre_dl_file = apply_mini_button(QPushButton("预处理文件"))
-        self.btn_pre_dl_file.setMinimumWidth(0)
-        self.btn_pre_dl_file.setToolTip("查看并编辑预下载队列（userdata/pre_download.txt）")
-        self.btn_pre_dl_file.clicked.connect(self._on_pre_dl_file)
-        title_row.addWidget(self.btn_pre_dl_file, 0, Qt.AlignVCenter)
-        box.addLayout(title_row)
-        return card
-
-    def _load_pre_dl_auto(self, prefs: dict):
-        # 优先跟主窗内存对齐；主窗尚未应用时读 user.txt
-        mw = self._mw
-        on = False
-        if mw is not None and hasattr(mw, "is_pre_dl_auto_process_enabled"):
-            on = bool(mw.is_pre_dl_auto_process_enabled())
-        elif isinstance(prefs, dict):
-            on = bool((prefs.get("clipboard_auto") or {}).get("auto_process"))
-        sw = getattr(self, "sw_pre_dl_auto", None)
-        if sw is None:
-            return
-        sw.setChecked(on)
-
-    def _on_pre_dl_auto_clicked(self):
-        if self._loading:
-            return
-        sw = getattr(self, "sw_pre_dl_auto", None)
-        checked = bool(sw.isChecked()) if sw is not None else False
-        mw = self._mw
-        if mw is not None and hasattr(mw, "set_pre_dl_auto_process_enabled"):
-            try:
-                mw.set_pre_dl_auto_process_enabled(checked)
-                return
-            except Exception:
-                log.exception("系统总览切换预下载自动处理失败")
-
-    def sync_pre_dl_auto_checkbox(self, on: bool):
-        """主窗改开关时同步本页滑动开关（不反写、不触发 clicked 副作用）。"""
-        sw = getattr(self, "sw_pre_dl_auto", None)
-        if sw is None:
-            return
-        on = bool(on)
-        if bool(sw.isChecked()) == on:
-            return
-        sw.setChecked(on)
-
-    def _on_pre_dl_file(self):
-        """打开预处理文件弹窗：查看/编辑六平台 + 无法处理队列。"""
-        mw = self._mw
-        if mw is None:
-            return
-        try:
-            from pages.pre_download_panel import open_pre_process_file_dialog
-
-            def _after():
-                try:
-                    if hasattr(mw, "_refresh_pre_dl_panels"):
-                        mw._refresh_pre_dl_panels()
-                except Exception:
-                    log.exception("预处理文件保存后刷新按钮失败")
-                try:
-                    if hasattr(mw, "_pre_dl_try_schedule"):
-                        mw._pre_dl_try_schedule()
-                except Exception:
-                    log.exception("预处理文件保存后调度失败")
-
-            open_pre_process_file_dialog(
-                lambda: getattr(mw, "_pre_dl_store", None),
-                mw,
-                on_changed=_after,
-                detect_platform=getattr(mw, "_detect_pre_download_platform", None),
-                title=(self.btn_pre_dl_file.text() or "").strip(),
-            )
-        except Exception:
-            log.exception("打开预处理文件失败")
 
     def _shrinkable_card(self, card):
         """窄窗时卡片随列宽收缩，不把整页最小宽度顶爆。"""

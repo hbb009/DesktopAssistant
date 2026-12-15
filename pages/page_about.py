@@ -19,6 +19,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_ROW_GAP,
     make_card, install_card_title, restyle_card_title, theme, tk, sp,
     CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
     CARD_TITLE_FONT_SIZE, apply_mini_button, apply_medium_button, apply_live_button,
@@ -1221,7 +1222,7 @@ class PageAbout(QWidget):
         self.left_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         left_lay = QVBoxLayout(self.left_panel)
         left_lay.setContentsMargins(0, 0, 0, 0)
-        left_lay.setSpacing(6)
+        left_lay.setSpacing(PAGE_ROW_GAP)
         left_lay.setAlignment(Qt.AlignTop)
         left_lay.addWidget(self._build_hotkey_card(), 0, Qt.AlignTop)
         # 「公共保存」由总览 attach_public_save_card 插在热键与白名单之间
@@ -1232,7 +1233,7 @@ class PageAbout(QWidget):
         self.right_panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         right_lay = QVBoxLayout(self.right_panel)
         right_lay.setContentsMargins(0, 0, 0, 0)
-        right_lay.setSpacing(6)
+        right_lay.setSpacing(PAGE_ROW_GAP)
         right_lay.setAlignment(Qt.AlignTop)
         right_lay.addWidget(self._build_models_card(), 0, Qt.AlignTop)
         right_lay.addWidget(self._build_components_card(), 0, Qt.AlignTop)

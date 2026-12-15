@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     apply_transparent_surface, apply_medium_button, make_card, make_glyph_icon,
     MEDIUM_BUTTON_H, theme, tk, message_box_warn, message_box_critical,
 )
@@ -985,7 +986,7 @@ class PageMarks(QWidget):
     def _build(self):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)
+        root.setSpacing(PAGE_ROW_GAP)
         self.btn_add = self._button("添加", self._add)
         self.btn_folder = self._button("新建文件夹", self._new_folder)
         self.btn_rename = self._button("改名", self._rename)
@@ -1066,7 +1067,7 @@ class PageMarks(QWidget):
         bottom.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         bottom_lay = QHBoxLayout(bottom)
         bottom_lay.setContentsMargins(0, 0, 0, 0)
-        bottom_lay.setSpacing(8)
+        bottom_lay.setSpacing(PAGE_COLUMN_GAP)
         bottom_lay.setSizeConstraint(QLayout.SetNoConstraint)
         bottom_lay.addWidget(self.detail, 7)
         bottom_lay.addWidget(self.boot_sites_host, 3)
@@ -1118,10 +1119,12 @@ class PageMarks(QWidget):
             self.btn_open, self.btn_chrome, self.btn_import, self.btn_export,
             self.btn_back, self.btn_up, self.btn_copy, self.btn_cut, self.btn_paste,
         ):
-            button.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+            button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             advance = QFontMetrics(button.font()).horizontalAdvance(button.text())
-            # 比样式表算出的宽度再多留一点，粗体汉字的左右笔划才不会贴边被切掉。
-            button.setMinimumWidth(max(button.sizeHint().width(), advance + 32) + 4)
+            # 给两组标题图标留出空间，窄窗口下仍保留每侧 10px 的文字边距。
+            if not button.styleSheet():
+                button.setStyleSheet("QPushButton { padding: 0 8px; border-radius: 7px; }")
+            button.setMinimumWidth(advance + 20)
 
     def _mark(self):
         if callable(self._dirty_cb):

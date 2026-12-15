@@ -1,6 +1,6 @@
 # pages/pre_download_panel.py
 # 「预下载记录」：单平台队列（目前没有按钮打开）。
-# 「预处理文件」：系统总览开关旁按钮。弹窗本体在 pages/record_list_dialog.py。
+# 「预处理文件」：下载助手首页分类列表。弹窗本体在 pages/record_list_dialog.py。
 
 from __future__ import annotations
 
@@ -24,8 +24,7 @@ from styles.style_all import (
 )
 
 from utils.pre_download import (
-    FAILED_PLAT, PLAT_LABEL, PLAT_WHITELIST_KEY, PLATFORMS, SECTION_KEYS,
-    normalize_line, reclassify_failed,
+    PLAT_LABEL, PLAT_WHITELIST_KEY, SECTION_KEYS, normalize_line,
 )
 from utils.flow_layout import FlowLayout
 from utils.logger import get_logger
@@ -144,6 +143,8 @@ def parse_pre_process_text(text: str) -> Dict[str, List[str]]:
         if low in label_to_plat:
             cur = label_to_plat[low]
             continue
+        if s.startswith("# ") or (s.startswith("【") and s.endswith("】")):
+            cur = None
         if cur is None:
             continue
         line = normalize_line(s)
@@ -214,7 +215,7 @@ class PreDownloadPanel(QWidget):
 
         self.lbl_hint = QLabel(
             "复制白名单内链接将自动加入本列表；"
-            "自动处理请在「系统总览 → 预下载」打开开关"
+            "自动处理请在「下载助手 → 预下载」打开开关"
             "（开后空闲按序处理，开开关与每条结束都间隔 3 秒）。"
         )
         self.lbl_hint.setWordWrap(True)
@@ -367,6 +368,26 @@ def _new_export_card_path(label: str) -> str:
     return os.path.join(rec_dir, f"card_{safe}_{int(time.time())}.txt")
 
 
+def write_section_card(queues, plat, lines):
+    """先原子写入记录卡，成功后只从待提交副本移除已转出行。"""
+    lab = _EXPORT_CARD_NAME.get(plat, _SECTION_LABELS[plat])
+    path = _new_export_card_path(lab)
+    body = "\n".join(lines) + "\n"
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(body)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except Exception:
+            pass
+    os.replace(tmp, path)
+    exported = set(lines)
+    for source in (_OTHER_PLATFORMS if plat == "other" else (plat,)):
+        queues[source] = [line for line in queues[source] if line not in exported]
+    return path
+
+
 def _refresh_fast_record_cards(parent) -> None:
     """转出后刷新速存页记录卡网格。"""
     w = parent
@@ -393,6 +414,7 @@ def open_pre_process_file_dialog(
     on_changed: Optional[Callable] = None,
     detect_platform: Optional[Callable[[str], str]] = None,
     title: str = "",
+    section: Optional[str] = None,
 ) -> None:
     """打开「预处理文件」弹窗：编辑队列；可「转出」某平台到 F6 记录卡。"""
     from pages.record_list_dialog import HEADER, RECORD, RecordListDialog
@@ -408,7 +430,12 @@ def open_pre_process_file_dialog(
             )
         )
 
+    if section is not None and section not in _SECTION_KEYS:
+        raise ValueError(section)
+
     def _classify_pre(line: str) -> str:
+        if section:
+            return RECORD
         head = (line or "").strip()
         if head.startswith("#"):
             head = head[1:].strip()
@@ -429,18 +456,24 @@ def open_pre_process_file_dialog(
         minimum_size=(560, 420),
         size_key="preprocess",
         classify=_classify_pre,
-        hint="按「# 平台名」分段，每行一条。行尾图标把这一条排到下一次下载。「转出」写入速存记录卡并清空该段。",
+        hint=("每行一条，只修改当前分类。" if section else
+              "按「# 平台名」分段，每行一条。「转出」写入记录卡并清空该段。"),
     )
     preview = dlg
     lbl_total = dlg
-    known_sources = {}
     initial = None
 
     def _refresh_snapshot(store):
-        nonlocal initial, known_sources
+        nonlocal initial
         initial = {k: store.list_platform(k) for k in SECTION_KEYS}
-        known_sources = {line: k for k in _OTHER_PLATFORMS for line in initial[k]}
-        preview.setPlainText(_format_sections(initial))
+        preview.setPlainText("\n".join(_section_lines(initial, section))
+                             if section else _format_sections(initial))
+
+    def _draft():
+        if not section:
+            return parse_pre_process_text(preview.toPlainText())
+        lines = (normalize_line(line) for line in preview.toPlainText().splitlines())
+        return {section: list(dict.fromkeys(line for line in lines if line))}
 
     try:
         _refresh_snapshot(get_store())
@@ -450,7 +483,7 @@ def open_pre_process_file_dialog(
 
     def _editor_count() -> int:
         try:
-            queues = parse_pre_process_text(preview.toPlainText())
+            queues = _draft()
         except Exception:
             return 0
         return sum(len(v or []) for v in queues.values())
@@ -472,7 +505,13 @@ def open_pre_process_file_dialog(
         if store is None or initial is None:
             message_box_warn(dlg, "保存失败", "无法读取预下载队列，请重新打开窗口。")
             return None
-        queues = parse_pre_process_text(preview.toPlainText())
+        queues = _draft()
+        if section:
+            # 编辑单页时其余分类沿用原始快照，合并时保留后台变化。
+            queues = {**initial, **queues}
+            if section == "other":
+                for source in _OTHER_PLATFORMS:
+                    queues[source] = []
         # 六个来源在编辑区共用“其它视频”一栏。保留原有来源，只识别新行。
         grouped = queues.pop("other", [])
         detect = None
@@ -485,7 +524,10 @@ def open_pre_process_file_dialog(
                     if detect is None:
                         from pages.page_other_video import detect_other_platform as detect
                 source = detect(line)
-                sources = [source if source in _OTHER_PLATFORMS else FAILED_PLAT]
+                if source not in _OTHER_PLATFORMS:
+                    message_box_warn(dlg, "未识别平台", f"请检查「其它视频」中的记录，修改后再保存。\n{line[:120]}")
+                    return None
+                sources = [source]
             for key in sources:
                 if line not in queues[key]:
                     queues[key].append(line)
@@ -517,7 +559,7 @@ def open_pre_process_file_dialog(
     def _refresh_export_btn_states(*_args):
         """无本类记录 → 冻结对应「转出」键；编辑区变更 / 转出后调用。"""
         try:
-            queues = parse_pre_process_text(preview.toPlainText())
+            queues = _draft()
         except Exception:
             queues = {k: [] for k in SECTION_KEYS}
         for plat, btn in export_btns.items():
@@ -528,7 +570,7 @@ def open_pre_process_file_dialog(
             if has:
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.setToolTip(
-                    f"把「{lab}」{n} 条写入速存记录卡，并清空预处理中该段"
+                    f"把「{lab}」{n} 条写入记录卡，并清空预处理中该段"
                 )
             else:
                 btn.setCursor(Qt.ForbiddenCursor)
@@ -570,20 +612,7 @@ def open_pre_process_file_dialog(
             if not lines:
                 _refresh_export_btn_states()
                 return
-            path = _new_export_card_path(lab)
-            body = "\n".join(lines) + "\n"
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(body)
-                f.flush()
-                try:
-                    os.fsync(f.fileno())
-                except Exception:
-                    pass
-            os.replace(tmp, path)
-            exported = set(lines)
-            for source in (_OTHER_PLATFORMS if plat == "other" else (plat,)):
-                queues[source] = [line for line in queues[source] if line not in exported]
+            path = write_section_card(queues, plat, lines)
             if not _save_queues(store, queues):
                 log.error("转出后写回预处理队列失败 plat=%s path=%s", plat, path)
                 return
@@ -598,7 +627,7 @@ def open_pre_process_file_dialog(
                 dlg,
                 "已转出",
                 f"已将「{lab}」{len(lines)} 条写入记录卡：\n{fname}\n\n"
-                f"可到「速存图文」找到该卡，点开后走批处理。",
+                f"可到「下载助手」找到该卡，点开后走批处理。",
             )
         except Exception as e:
             log.exception("转出记录卡失败 plat=%s", plat)
@@ -609,7 +638,7 @@ def open_pre_process_file_dialog(
     export_host.setMinimumWidth(0)
     export_host.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
     export_flow = FlowLayout(export_host, margin=0, h_spacing=8, v_spacing=6)
-    for plat in _SECTION_KEYS:
+    for plat in (() if section else _SECTION_KEYS):
         short = _EXPORT_SHORT.get(plat, _SECTION_LABELS[plat])
         b = _make_btn(f"转出 {short}", compact=True)
         b.setMinimumWidth(0)
@@ -617,7 +646,8 @@ def open_pre_process_file_dialog(
         b.clicked.connect(lambda checked=False, p=plat: _export_to_record_card(p))
         export_btns[plat] = b
         export_flow.addWidget(b)
-    dlg.set_extra(export_host)
+    if not section:
+        dlg.set_extra(export_host)
     preview.textChanged.connect(_refresh_export_btn_states)
     _refresh_export_btn_states()
 
@@ -650,166 +680,11 @@ def open_pre_process_file_dialog(
                 return fn
         return None
 
-    def _do_reprocess():
-        """Re-detect each FAILED_PLAT URL; move matches into platform queues and persist."""
-        detect = _resolve_detect()
-        if not callable(detect):
-            message_box_warn(dlg, "重新处理失败", "无法获取平台识别（主窗口未就绪）。")
-            return
-        try:
-            shown = set(parse_pre_process_text(preview.toPlainText())[FAILED_PLAT])
-            store = get_store()
-            queues = _current_edit(store)
-            if queues is None:
-                return
-            failed = [line for line in queues[FAILED_PLAT] if line in shown]
-            if not failed:
-                _refresh_reprocess_btn_state()
-                return
-            original_failed = queues[FAILED_PLAT]
-            queues[FAILED_PLAT] = failed
-            moved, still_n = reclassify_failed(queues, detect)
-            still_failed = set(queues[FAILED_PLAT])
-            queues[FAILED_PLAT] = [line for line in original_failed if line not in shown or line in still_failed]
-            if not _save_queues(store, queues):
-                return
-            _refresh_export_btn_states()
-            _refresh_reprocess_btn_state()
-            log.info(
-                "pre-process reclassify moved=%s still=%s",
-                moved, still_n,
-            )
-            if moved:
-                message_box_info(
-                    dlg,
-                    "重新处理",
-                    f"已移入平台队列 {moved} 条；仍无法处理 {still_n} 条。",
-                )
-            else:
-                message_box_info(
-                    dlg,
-                    "重新处理",
-                    f"未匹配到平台；仍无法处理 {still_n} 条。",
-                )
-        except Exception as e:
-            log.exception("reprocess failed")
-            message_box_warn(dlg, "重新处理失败", str(e))
-
-    def _refresh_reprocess_btn_state(*_args):
-        try:
-            queues = parse_pre_process_text(preview.toPlainText())
-        except Exception:
-            queues = {FAILED_PLAT: []}
-        n = len(queues.get(FAILED_PLAT) or [])
-        has = n > 0
-        btn_reprocess.setEnabled(has)
-        if has:
-            btn_reprocess.setCursor(Qt.PointingHandCursor)
-            btn_reprocess.setToolTip(
-                f"对「无法处理」{n} 条用当前剪贴板白名单重新识别平台"
-            )
-        else:
-            btn_reprocess.setCursor(Qt.ForbiddenCursor)
-            btn_reprocess.setToolTip("「无法处理」列表为空")
-
-
-    # 下栏：左边重新处理，右边保存并关闭 / 关闭。转出在这一栏上面。
-    btn_reprocess = _make_btn("重新处理")
-    btn_reprocess.clicked.connect(_do_reprocess)
-    dlg.add_left(btn_reprocess)
     btn_ok = _make_btn("保存并关闭", bg="#14532d")
     btn_ok.clicked.connect(_do_save_and_close)
     dlg.add_right(btn_ok)
     btn_close = _make_btn("关闭")
     btn_close.clicked.connect(dlg.reject)
     dlg.add_right(btn_close)
-
-    preview.textChanged.connect(_refresh_reprocess_btn_state)
-    _refresh_reprocess_btn_state()
-
-    def _platform_for_reprocess(line: str) -> str:
-        """和复制进预下载一样先认白名单；认不出时沿用这条已经所在的分段。"""
-        detect = _resolve_detect()
-        if callable(detect):
-            try:
-                plat = (detect(line) or "").strip()
-            except Exception:
-                log.exception("重新处理识别平台失败")
-                plat = ""
-            if plat in PLATFORMS:
-                return plat
-        try:
-            queues = parse_pre_process_text(preview.toPlainText())
-        except Exception:
-            log.exception("重新处理读取分段失败")
-            return ""
-        for key in SECTION_KEYS:
-            if key in (FAILED_PLAT, "other"):
-                continue
-            if line in (queues.get(key) or []):
-                return key
-        if line in (queues.get("other") or []):
-            source = known_sources.get(line)
-            if source in _OTHER_PLATFORMS:
-                return source
-            try:
-                from pages.page_other_video import detect_other_platform
-                source = (detect_other_platform(line) or "").strip()
-            except Exception:
-                log.exception("重新处理识别其它视频失败")
-                source = ""
-            if source in _OTHER_PLATFORMS:
-                return source
-        return ""
-
-    def _on_record_reprocess(line: str):
-        """行尾图标：这条按普通预下载再入队，并排到队头。当前任务收口后就是下一条。"""
-        norm = normalize_line(line)
-        plat = _platform_for_reprocess(norm)
-        if plat not in PLATFORMS:
-            log.info("重新处理未识别平台 text=%s", (norm or "")[:80])
-            try:
-                from utils.cursor_toast import show_cursor_toast
-                show_cursor_toast("未识别平台", accent="err", stay=1600)
-            except Exception:
-                log.exception("重新处理提示失败")
-            return
-        store = get_store()
-        queues = _current_edit(store)
-        if queues is None or not _save_queues(store, queues, notify=False):
-            return
-        try:
-            status = store.requeue(plat, norm)
-        except OSError as exc:
-            log.exception("重新处理入队失败")
-            message_box_warn(dlg, "队列保存失败", str(exc))
-            return
-        if not status:
-            return
-        _refresh_snapshot(store)
-        try:
-            preview.reveal(norm)
-        except Exception:
-            log.exception("重新处理后定位记录失败")
-        _refresh_export_btn_states()
-        if on_changed is not None:
-            try:
-                on_changed()
-            except Exception:
-                log.exception("重新处理后刷新失败")
-        log.info(
-            "重新处理排队 platform=%s status=%s url=%s",
-            plat, status, norm[:80],
-        )
-        if parent is not None and hasattr(parent, "_show_pre_dl_enqueue_toast"):
-            try:
-                parent._show_pre_dl_enqueue_toast(plat, duplicated=(status == "same"))
-            except Exception:
-                log.exception("重新处理气泡失败")
-
-    dlg.set_record_action(
-        _on_record_reprocess,
-        "重新处理：当前任务结束后优先下载这条",
-    )
 
     dlg.exec_()

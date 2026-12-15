@@ -66,10 +66,7 @@ _PAGE_ATTR = {
     "shot": "page_shot",
     "region_rec": "page_region_rec",
     "ratio": "page_ratio",
-    "disk_analysis": "page_disk_analysis",
     "tz_fx": "page_tz_fx",
-    "ben3": "page_ben3",
-    "ollama": "page_ollama",
     "yun": "page_yun",
 }
 

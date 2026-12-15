@@ -126,6 +126,9 @@ class Station:
                     body TEXT NOT NULL DEFAULT '', path TEXT UNIQUE, size INTEGER NOT NULL,
                     mime TEXT NOT NULL DEFAULT '', sender TEXT NOT NULL, created INTEGER NOT NULL,
                     ready INTEGER NOT NULL DEFAULT 1);
+                CREATE INDEX IF NOT EXISTS inbox_age ON items(created) WHERE ready=1;
+                CREATE TABLE IF NOT EXISTS inbox_settings (
+                    id INTEGER PRIMARY KEY CHECK(id=1), keep15 INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS shared_doc (
                     id INTEGER PRIMARY KEY CHECK(id=1),
                     body TEXT NOT NULL DEFAULT '',
@@ -136,6 +139,8 @@ class Station:
                 db.execute("ALTER TABLE devices ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
             db.execute("UPDATE devices SET avatar=lower(hex(randomblob(4))) WHERE avatar=''")
             db.execute('INSERT OR IGNORE INTO station_profile VALUES (1,lower(hex(randomblob(4))))')
+            setting = db.execute('SELECT keep15 FROM inbox_settings WHERE id=1').fetchone()
+            self.keep15 = bool(setting and setting[0])
             self.avatar = db.execute('SELECT avatar FROM station_profile WHERE id=1').fetchone()[0]
             if 'last_seen' not in {col['name'] for col in db.execute('PRAGMA table_info(devices)')}:
                 db.execute('ALTER TABLE devices ADD COLUMN last_seen REAL NOT NULL DEFAULT 0')
@@ -172,6 +177,28 @@ class Station:
                 self.finish_delete(row['id'])
             except OSError:
                 pass  # A locked file has been restored to the inbox for a later retry.
+
+    def set_retention(self, enabled):
+        with self.lock:
+            with self.db() as db:
+                db.execute('INSERT OR REPLACE INTO inbox_settings VALUES (1,?)', (enabled,))
+            self.keep15 = enabled
+
+    def expire_inbox(self):
+        if not self.keep15:
+            return
+        cutoff = int(time.time()) - 15 * 86400
+        with self.db() as db:
+            rows = db.execute(
+                "SELECT id FROM items WHERE ready=1 AND kind IN ('text','file') AND created<=?",
+                (cutoff,)).fetchall()
+        for row in rows:
+            if self.stop.is_set() or not self.keep15:
+                break
+            try:
+                self.delete(row['id'])
+            except Problem:
+                continue  # 被占用的文件留在箱内，下次重试。
 
     def stored_file(self, relative):
         path = (self.root / relative).resolve()
@@ -446,7 +473,16 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith('/api/admin/') and not self.server.admin:
             raise Problem(403, '此操作需要在电脑上完成。')
         if path == '/api/me' and not post:
-            return self.reply({'admin': self.server.admin, 'name': sender, 'avatar': avatar, 'url': self.st.url})
+            info = {'admin': self.server.admin, 'name': sender, 'avatar': avatar, 'url': self.st.url}
+            if self.server.admin:
+                info['keep15'] = self.st.keep15
+            return self.reply(info)
+        if path == '/api/admin/retention' and post:
+            enabled = self.payload().get('keep15')
+            if type(enabled) is not bool:
+                raise Problem(400, '保留设置无效。')
+            self.st.set_retention(enabled)
+            return self.reply({'keep15': enabled})
         if path == '/api/profile' and post:
             data = self.payload()
             new_name = data.get('name')
@@ -765,6 +801,10 @@ def main():
             webbrowser.open(local)
         try:
             while not station.stop.wait(10):
+                try:
+                    station.expire_inbox()
+                except sqlite3.Error as exc:
+                    print(f'中转站清理失败：{exc}', file=sys.stderr)
                 with station.db() as db:
                     db.execute('DELETE FROM devices WHERE last_seen<=?',(time.time()-PAIR_TIMEOUT,))
         except KeyboardInterrupt:

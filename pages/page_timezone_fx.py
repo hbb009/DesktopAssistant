@@ -9,6 +9,7 @@ import json, os
 from datetime import datetime, timedelta, timezone
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP, add_page_divider,
     theme, tk, install_card_title, make_card, _card_colors,
     CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
     COMBO_RADIUS, _combo_chevron_url,
@@ -171,16 +172,18 @@ class AnalogClock(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         w = self.width(); h = self.height()
-        face = QColor("#ffffff")
-        ink = QColor("#111827")
-        mut = QColor("#9ca3af")
-        sec = QColor("#e11d48")
+        dark = theme.is_dark
+        face = QColor("#171e2c" if dark else "#ffffff")
+        ink = QColor("#f3f5fc" if dark else "#19243a")
+        mut = QColor("#78859d" if dark else "#9ca3af")
+        sec = QColor("#ff685d" if dark else "#e53532")
+        rim = QColor("#49556c" if dark else "#d4dbe6")
 
         side = min(w, h)
         p.translate(w / 2, h / 2)
         p.scale(side / 200.0, side / 200.0)   # 以 200×200 为逻辑坐标系
 
-        p.setPen(QPen(ink, 5))
+        p.setPen(QPen(rim, 3))
         p.setBrush(QBrush(face))
         p.drawEllipse(QRectF(-96, -96, 192, 192))
 
@@ -198,7 +201,7 @@ class AnalogClock(QWidget):
 
         # 数字 1..12
         p.setPen(ink)
-        f = QFont("Arial", 15); f.setBold(True)
+        f = QFont("Segoe UI", 14); f.setWeight(QFont.DemiBold)
         p.setFont(f)
         import math
         for n in range(1, 13):
@@ -442,13 +445,13 @@ class PageTimezoneFx(QWidget):
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         body = QHBoxLayout(card)
         body.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        body.setSpacing(8)
+        body.setSpacing(0)
 
         left = make_card("CardTzWorldClock", borderless=True)
         left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         left_box = QVBoxLayout(left)
         left_box.setContentsMargins(0, 0, 0, 0)
-        left_box.setSpacing(10)
+        left_box.setSpacing(PAGE_ROW_GAP)
         install_card_title(left, left_box, "世界时钟")
 
         right = make_card("CardTzFx", borderless=True)
@@ -458,7 +461,7 @@ class PageTimezoneFx(QWidget):
         install_card_title(right, fx_box, "汇率转换器（CNY 基准）")
 
         body.addWidget(left, 7)
-        body.addWidget(self._vsep())
+        add_page_divider(body, self._vsep(), PAGE_COLUMN_GAP)
         body.addWidget(right, 3)
         root.addWidget(card, 1)
 
@@ -486,9 +489,9 @@ class PageTimezoneFx(QWidget):
 
     # 竖向分隔线（卡片内左右分区）
     def _vsep(self):
-        f = QFrame(); f.setFrameShape(QFrame.VLine)
+        f = QFrame()
         f.setObjectName("TzVSep")
-        f.setStyleSheet(f"QFrame{{color:{tk('border')}; background:{tk('border')}; max-width:1px;}}")
+        f.setStyleSheet(f"QFrame{{color:{tk('border')}; background:{tk('border')}; border:none; max-width:1px;}}")
         f.setFixedWidth(1)
         f.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         return f
@@ -518,7 +521,7 @@ class PageTimezoneFx(QWidget):
         # —— 第一行：左 50% 基准城市+时钟 ｜ 右 50% 日期+时分秒+还原 ——
         row1 = QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(16)
+        row1.setSpacing(PAGE_COLUMN_GAP)
 
         left_wrap = QWidget()
         left_wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -639,8 +642,8 @@ class PageTimezoneFx(QWidget):
         self.grid_host.setStyleSheet("#TzClockGridHost{background:transparent;border:none;}")
         self.grid = QGridLayout(self.grid_host)
         self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setHorizontalSpacing(4)
-        self.grid.setVerticalSpacing(12)
+        self.grid.setHorizontalSpacing(PAGE_COLUMN_GAP)
+        self.grid.setVerticalSpacing(PAGE_ROW_GAP)
         self.grid.setAlignment(Qt.AlignTop)
         for column in range(3):
             self.grid.setColumnStretch(column, 1)
@@ -1190,7 +1193,7 @@ class PageTimezoneFx(QWidget):
         for f in self.findChildren(QFrame):
             if f.objectName() == "TzVSep":
                 f.setStyleSheet(
-                    f"QFrame{{color:{tk('border')}; background:{tk('border')}; max-width:1px;}}")
+                    f"QFrame{{color:{tk('border')}; background:{tk('border')}; border:none; max-width:1px;}}")
             elif f.objectName() == "FxAmtUnderline":
                 f.setStyleSheet(f"QFrame#FxAmtUnderline{{background:{tk('border')};border:none;max-height:1px;}}")
             elif f.objectName() == "TzHLine":

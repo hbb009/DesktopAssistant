@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
 import ctypes
 import platform, shutil, sys, subprocess
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     install_card_title,
     make_card,
     make_grid_row,
@@ -467,19 +468,19 @@ class PageOverview(QWidget):
         # 左右会叠出约「两个汉字」宽的空白。总览贴齐主区，只保留卡片之间的间距。
         root = QVBoxLayout(host)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(PAGE_ROW_GAP)
         root.setAlignment(Qt.AlignTop)
 
         # 整页通栏左右两列（顶对齐）：
         # 左：功能与说明 → 热键占用 → 公共保存 → 白名单 → 环境信息
-        # 右：界面缩放 → 预下载 → 屏幕取色 → 看图器 → 文件阅读器 → 数据管理 → 模型 → 组件 → 资源监控
+        # 右：界面缩放 → 屏幕取色 → 看图器 → 文件阅读器 → 数据管理 → 模型 → 组件 → 资源监控
         left_wrap = QWidget()
         left_wrap.setObjectName("OverviewLeftCol")
         left_wrap.setMinimumWidth(0)
         left_wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         left_col = QVBoxLayout(left_wrap)
         left_col.setContentsMargins(0, 0, 0, 0)
-        left_col.setSpacing(6)
+        left_col.setSpacing(PAGE_ROW_GAP)
         left_col.setAlignment(Qt.AlignTop)
 
         right_wrap = QWidget()
@@ -488,10 +489,10 @@ class PageOverview(QWidget):
         right_wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         right_col = QVBoxLayout(right_wrap)
         right_col.setContentsMargins(0, 0, 0, 0)
-        right_col.setSpacing(6)
+        right_col.setSpacing(PAGE_ROW_GAP)
         right_col.setAlignment(Qt.AlignTop)
 
-        cols_row = _EqualWidthRow(spacing=6)
+        cols_row = _EqualWidthRow(spacing=PAGE_COLUMN_GAP)
         cols_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         cols_row.set_columns(left_wrap, right_wrap)
         self._cols_row = cols_row
@@ -1027,7 +1028,7 @@ class PageOverview(QWidget):
                 f"background:transparent; color:{secondary}; "
                 f"font-size:{OVERVIEW_FONT_PX}px;"
             )
-        # 设置卡（界面缩放 / 预下载 / 数据管理；公共保存在左栏）主题重刷
+        # 设置卡（界面缩放 / 数据管理；公共保存在左栏）主题重刷
         if getattr(self, "settings_section", None) is not None:
             self.settings_section.restyle_theme()
         about = getattr(self, "about_section", None)

@@ -1,4 +1,4 @@
-# pages/page_liblib.py
+﻿# pages/page_liblib.py
 # LibTV（liblib.tv）视频下载 —— 嵌入「视频下载」页的平台子页
 # 布局对齐即梦/B站：链接回车解析 → 成片卡 → 下载
 # 解析：详情页 HTML（Next/RSC）内 finalOutput 成片；下载：HTTP GET + Referer
@@ -13,6 +13,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from utils.pre_download import remember_download, report_download_failure
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
@@ -22,6 +23,7 @@ from PyQt5.QtWidgets import (
 )
 
 from pages.page_douyin import MediaCard, MediaItem, _ElideLabel, DouyinProgressLine
+from utils.qt_safe import live, safe_delete_later, is_alive
 
 from styles.style_all import (
     theme,
@@ -629,7 +631,7 @@ class PageLiblib(QWidget):
             restyle_folder_path_edit(self.save_edit, getattr(self, "_save_edit_icon_action", None))
         if hasattr(self, "url_edit"):
             restyle_folder_path_edit(self.url_edit, getattr(self, "_url_edit_icon_action", None))
-        for c in getattr(self, "_cards", []):
+        for c in live(getattr(self, "_cards", [])):
             if hasattr(c, "refresh_theme"):
                 c.refresh_theme()
         for lbl in self._theme_titles:
@@ -663,7 +665,7 @@ class PageLiblib(QWidget):
         self.log_box.ensureCursorVisible()
         sb = self.log_box.verticalScrollBar()
         sb.setValue(sb.maximum())
-        QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()))
+        QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()) if is_alive(sb) else None)
 
     def _set_status(self, text, color=None):
         try:
@@ -762,17 +764,16 @@ class PageLiblib(QWidget):
     def _clear_card_layout(self):
         while self._card_layout.count():
             it = self._card_layout.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget()
+            if w is not None:
+                safe_delete_later(w)
 
     def _show_empty_card(self):
-        for c in list(getattr(self, "_cards", []) or []):
-            try:
-                c.deleteLater()
-            except Exception:
-                pass
+        for c in live(getattr(self, "_cards", [])):
+            safe_delete_later(c)
         self._cards = []
         self._media_items = []
+        self._quality_cards = []
         self._clear_card_layout()
         self._empty_card = self._make_empty_card()
         self._card_layout.addWidget(self._empty_card)
@@ -808,11 +809,8 @@ class PageLiblib(QWidget):
         self._show_empty_card()
 
     def _fill_cards(self, items: List[MediaItem]):
-        for c in list(self._cards):
-            try:
-                c.deleteLater()
-            except Exception:
-                pass
+        for c in live(self._cards):
+            safe_delete_later(c)
         self._cards = []
         self._clear_card_layout()
         self._empty_card = None
@@ -831,11 +829,11 @@ class PageLiblib(QWidget):
             b.setEnabled(enabled)
 
     def _select_all(self):
-        for c in self._cards:
+        for c in live(self._cards):
             c.chk.setChecked(True)
 
     def _deselect_all(self):
-        for c in self._cards:
+        for c in live(self._cards):
             c.chk.setChecked(False)
 
     # ── clipboard / handoff ───────────────────────────────────────────────────
@@ -961,6 +959,7 @@ class PageLiblib(QWidget):
         self._emit_nav_progress(True, mode="busy")
 
         self._parse_worker = ParseWorker(url_text)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -979,6 +978,7 @@ class PageLiblib(QWidget):
             self._emit_nav_progress(False)
 
     def _on_parse_err(self, msg: str):
+        report_download_failure(self)
         self._last_download_ok = False
         self._last_batch_note = "失败"
         self._auto_dl = False
@@ -1006,7 +1006,9 @@ class PageLiblib(QWidget):
 
     def _download_selected(self):
         jobs = []
-        for c in self._cards:
+        cards = live(self._cards)
+        self._cards = cards
+        for c in cards:
             if not c.is_checked():
                 continue
             it = c.item
@@ -1016,6 +1018,8 @@ class PageLiblib(QWidget):
                 "filename": self._make_filename(it.label or "视频"),
             })
         if not jobs:
+            if not cards:
+                report_download_failure(self)
             self._log("请先勾选成片", "warn")
             self._set_status("未勾选媒体", "#f97316")
             if self._auto_dl:
@@ -1037,6 +1041,7 @@ class PageLiblib(QWidget):
         try:
             os.makedirs(save_dir, exist_ok=True)
         except Exception as e:
+            report_download_failure(self)
             self._log(f"无法创建保存目录：{e}", "err")
             self._last_download_ok = False
             self._last_batch_note = "失败"
@@ -1075,8 +1080,10 @@ class PageLiblib(QWidget):
         total = int(getattr(self, "_dl_total", 0) or 0) or int(success_count or 0)
         ok_n = int(success_count or 0)
         fail_n = max(0, total - ok_n)
-        self._last_download_ok = ok_n > 0
-        self._last_batch_note = "成功" if ok_n > 0 else "失败"
+        self._last_download_ok = ok_n > 0 and fail_n == 0
+        self._last_batch_note = "成功" if self._last_download_ok else "失败"
+        if not self._last_download_ok:
+            report_download_failure(self)
         self.progress.setValue(100)
         if ok_n <= 0:
             summary = f"完成：全部失败 0/{total} 项"
@@ -1092,7 +1099,7 @@ class PageLiblib(QWidget):
             level = "ok"
         self._set_status(summary, color)
         self._log(f"{summary} · 目录：{save_dir}", level)
-        if ok_n > 0 and not in_batch_download(self):
+        if self._last_download_ok and not in_batch_download(self):
             show_cursor_toast("下载", "完成", accent="ok")
         self._reset_btns()
         self._report_batch_item_done()
@@ -1106,7 +1113,7 @@ class PageLiblib(QWidget):
         self._report_batch_item_done()
 
     def _reset_btns(self):
-        self.btn_dl_sel.setEnabled(bool(self._cards))
+        self.btn_dl_sel.setEnabled(bool(live(self._cards)))
         self.btn_cancel.setEnabled(False)
         self._emit_nav_progress(False)
 

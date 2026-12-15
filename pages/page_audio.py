@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 
+from utils.pre_download import is_forced_retry, remember_download, report_download_failure
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -31,6 +32,7 @@ from pages.page_douyin import (
 from utils.cursor_toast import (
     set_batch_progress_note, show_cursor_toast, batch_signal_gen, tag_batch_worker,
 )
+from utils.qt_safe import live
 from utils.logger import get_logger
 from utils.qishui_records import (
     KIND_ORDER,
@@ -123,14 +125,17 @@ class PageQishui(PageDouyin):
         self._fill_cards(media)
         if self._auto_dl:
             self._auto_dl = False
+            cards = live(self._cards)
+            self._cards = cards
             picked = [
-                c.item for c in self._cards
+                c.item for c in cards
                 if c.is_checked() and getattr(c.item, "kind", "") == "audio"
             ]
             if picked:
                 self._log("自动开始下载…", "ok")
                 self._start_download(picked)
             else:
+                report_download_failure(self)
                 self._log("没有可默认下载的音频", "warn")
                 self._emit_nav_progress(False)
         else:
@@ -195,6 +200,7 @@ class PageQishui(PageDouyin):
         self._emit_nav_progress(True, mode="busy")
         self._parse_worker = ParseWorker(url_text, "")
         tag_batch_worker(self, self._parse_worker)
+        remember_download(self, url_text)
         self._parse_worker.ok.connect(self._on_parse_ok)
         self._parse_worker.err.connect(self._on_parse_err)
         self._parse_worker.log.connect(self._log)
@@ -271,6 +277,9 @@ class PageQishui(PageDouyin):
         return name or kind or "这一项"
 
     def _partition_recorded(self, items):
+        if is_forced_retry(self):
+            self._record_known = set()
+            return list(items), []
         try:
             known = active_names()
         except Exception:

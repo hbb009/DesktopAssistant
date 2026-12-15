@@ -12,7 +12,7 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QFileDialog,
-    QDialog, QDialogButtonBox, QTextEdit, QApplication, QSizePolicy, QFrame,
+    QDialog, QPlainTextEdit, QApplication, QHBoxLayout, QPushButton,
 )
 
 from styles.style_all import (
@@ -29,6 +29,7 @@ from styles.style_all import (
 from pages.page_douyin import PageDouyin
 from pages.page_other_video import PageOtherVideo
 from utils.logger import get_logger
+from utils.qt_safe import prune_deleted
 from utils.cursor_toast import (
     show_cursor_toast,
     show_batch_progress_toast,
@@ -46,82 +47,107 @@ _BATCH_OTHER_KEYS = ("jimeng", "liblib", "xvideos", "pornhub", "missav", "xcom")
 _BATCH_STALL_MS = 180_000
 
 
+class _BatchReport(QDialog):
+    """与主窗口共用玻璃背景，报告明细可选择、复制。"""
+    def __init__(self, parent, summary, detail, ok, err):
+        from styles.glass_window import DragBar
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowTitle("批量下载报告")
+        self.setObjectName("BatchReport")
+        self.light = not theme.is_dark
+        self.blur = False
+        screen = parent.screen() if parent is not None else QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        self.resize(min(590, int(area.width() * .85)), min(430, int(area.height() * .78)))
+        ink = "#20242b" if self.light else "#f2f4f8"
+        muted = "#515966" if self.light else "#bdc4cf"
+        surface = "rgba(255,255,255,175)" if self.light else "rgba(0,0,0,50)"
+        self.setStyleSheet(f"""
+            QDialog#BatchReport, DragBar, QLabel {{background:transparent; border:none;}}
+            QLabel {{color:{ink};font-size:14px;}}
+            QLabel#ReportTitle {{font-size:15px;font-weight:600;}}
+            QLabel#ReportSummary {{color:{muted};font-size:13px;}}
+            QPlainTextEdit {{color:{ink};background:{surface};border-radius:12px;
+                border:1px solid rgba(132,142,158,65);padding:8px;font-size:13px;}}
+            QPushButton {{border:none;padding:0;margin:0;}}
+            QPushButton#ReportOK {{color:white;background:#1478ec;border-radius:15px;font-size:13px;}}
+            QPushButton#ReportOK:hover {{background:#328afa;}}
+            QPushButton#ReportOK:pressed {{background:#115ec1;}}
+        """)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 12, 20, 17)
+        root.setSpacing(12)
+        header = DragBar(self)
+        bar = QHBoxLayout(header)
+        bar.setContentsMargins(0, 4, 0, 4)
+        bar.setSpacing(8)
+        for label, color, action in (
+            ("关闭", "#ff5f57", self.reject),
+            ("最小化", "#ffbd2e", self.showMinimized),
+            ("最大化或还原", "#28c840", lambda: self.showNormal() if self.isMaximized() else self.showMaximized()),
+        ):
+            btn = QPushButton()
+            btn.setAccessibleName(label)
+            btn.setAutoDefault(False)
+            btn.setFixedSize(13, 13)
+            btn.setStyleSheet(f"QPushButton{{background:{color};border-radius:6px;}}")
+            btn.clicked.connect(action)
+            bar.addWidget(btn)
+        title = QLabel(self.windowTitle())
+        title.setObjectName("ReportTitle")
+        title.setAlignment(Qt.AlignCenter)
+        title.setAttribute(Qt.WA_TransparentForMouseEvents)
+        bar.addWidget(title, 1)
+        bar.addSpacing(53)
+        root.addWidget(header)
+        head = QLabel(summary)
+        head.setTextFormat(Qt.PlainText)
+        head.setObjectName("ReportSummary")
+        head.setWordWrap(True)
+        head.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        root.addWidget(head)
+        mid = QPlainTextEdit()
+        mid.setReadOnly(True)
+        mid.setPlainText(detail or "暂无链接明细")
+        root.addWidget(mid, 1)
+        footer = QHBoxLayout()
+        state = QLabel("全部完成" if not err else ("部分下载失败" if ok else "存在失败记录"))
+        state_color = ("#994400" if err else "#137a42") if self.light else tk("warn" if err else "ok")
+        state.setStyleSheet(f"color:{state_color};font-size:13px;font-weight:600;")
+        footer.addWidget(state, 1)
+        button = QPushButton("完成")
+        button.setObjectName("ReportOK")
+        button.setFixedSize(112, 30)
+        button.setDefault(True)
+        button.clicked.connect(self.accept)
+        footer.addWidget(button)
+        root.addLayout(footer)
+        attach_ok_auto_close(self, button, 10)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if QApplication.platformName() == "windows":
+            from styles.glass_window import _apply_backdrop
+            self.blur = _apply_backdrop(int(self.winId()))
+            self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        tint = QColor("#edf2f8" if self.light else "#20252c")
+        tint.setAlpha(215 if self.blur else 255)
+        painter.setPen(QPen(QColor(128, 137, 152, 100)))
+        painter.setBrush(tint)
+        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 16, 16)
+
+
 def _show_batch_done_dialog(parent, summary: str, detail: str, ok: int, err: int):
-    """批量下载完成弹窗：顶部摘要固定，中间链接列表可滚动缩略，高度不超过屏幕。"""
-    dlg = QDialog(parent)
-    dlg.setWindowTitle("批量下载完成")
-    dlg.setModal(True)
-    dlg.setMinimumWidth(420)
-
-    # 屏幕可用高度的约 55%，中间列表再取其中一部分，保证整窗不超出显示器
-    screen_h = 800
+    dialog = _BatchReport(parent, summary, detail, ok, err)
     try:
-        scr = QApplication.primaryScreen()
-        if scr is not None:
-            screen_h = max(480, scr.availableGeometry().height())
-    except Exception:
-        pass
-    max_dlg_h = int(screen_h * 0.55)
-    mid_max_h = max(120, min(280, int(screen_h * 0.28)))
-
-    root = QVBoxLayout(dlg)
-    root.setContentsMargins(16, 14, 16, 12)
-    root.setSpacing(10)
-
-    # 标题 + 摘要（固定，不滚动）
-    title = QLabel("📊 批量下载报告")
-    title.setStyleSheet("font-size:15px;font-weight:700;")
-    root.addWidget(title)
-
-    icon = "✅" if err == 0 else ("⚠️" if ok > 0 else "❌")
-    head = QLabel(f"{icon}  {(summary or '').strip()}")
-    head.setWordWrap(True)
-    head.setStyleSheet("font-size:13px;")
-    root.addWidget(head)
-
-    # 中间明细：限高 + 滚动（长列表缩略在可视区内浏览）
-    mid = QTextEdit()
-    mid.setReadOnly(True)
-    mid.setFrameShape(QFrame.StyledPanel)
-    mid.setPlainText(detail or "（无链接明细）")
-    mid.setMinimumHeight(100)
-    mid.setMaximumHeight(mid_max_h)
-    mid.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-    mid.setStyleSheet(
-        "QTextEdit{font-size:12px;font-family:Consolas,'Microsoft YaHei UI',sans-serif;}"
-    )
-    # 默认滚到顶部，长文只露可视区高度
-    try:
-        from PyQt5.QtGui import QTextCursor
-        cur = mid.textCursor()
-        cur.movePosition(QTextCursor.Start)
-        mid.setTextCursor(cur)
-    except Exception:
-        pass
-    root.addWidget(mid, 1)
-
-    tip = QLabel("中间为链接明细（可滚动查看全文）")
-    tip.setStyleSheet("color:#94a3b8;font-size:11px;")
-    root.addWidget(tip)
-
-    buttons = QDialogButtonBox(QDialogButtonBox.Ok)
-    buttons.accepted.connect(dlg.accept)
-    attach_ok_auto_close(dlg, buttons.button(QDialogButtonBox.Ok), 10)
-    root.addWidget(buttons)
-
-    dlg.setMaximumHeight(max_dlg_h)
-    dlg.adjustSize()
-    # 宽度随内容略放宽，仍受屏宽约束
-    try:
-        scr = QApplication.primaryScreen()
-        if scr is not None:
-            max_w = min(640, int(scr.availableGeometry().width() * 0.7))
-            dlg.setMaximumWidth(max_w)
-            if dlg.width() < 420:
-                dlg.resize(420, min(dlg.height(), max_dlg_h))
-    except Exception:
-        pass
-    dlg.exec_()
+        dialog.exec_()
+    finally:
+        dialog.deleteLater()
 
 
 def _apply_tab_page_bg(widget, object_name: str, extra_qss: str = ""):
@@ -654,9 +680,21 @@ class PageVideo(ThemedTabPage):
             return getattr(self, "page_youtube", None)
         return getattr(self, "page_other", None)
 
+    def _prune_engine_cards(self):
+        """卡片布局跨页借用，清掉各平台页里已被别处 deleteLater 的引用。"""
+        for attr in ("page_douyin", "page_bilibili", "page_youtube", "page_other"):
+            page = getattr(self, attr, None)
+            if page is None:
+                continue
+            for name in ("_cards", "_quality_cards"):
+                seq = getattr(page, name, None)
+                if isinstance(seq, list):
+                    prune_deleted(seq)
+
     def _use_engine(self, key: str):
         """当前这条流程的媒体卡片画到可见的「媒体内容」里。"""
         key = key or "other"
+        self._prune_engine_cards()
         prev = getattr(self, "_engine_key", "") or "other"
         if prev != key:
             self._release_visible_media(self._page_for_engine(prev))
@@ -815,6 +853,17 @@ class PageVideo(ThemedTabPage):
             plat = "other"
         self._on_child_nav_progress(plat, active, pct, color)
 
+    def _record_batch_error(self, url):
+        from utils.pre_download import report_download_failure
+        self._batch_err += 1
+        if url:
+            self._batch_err_urls.append(url)
+            cancelled = getattr(self, "_cancelled_batch_gen", None) == self._batch_item_gen
+            if not cancelled and not self._batch_stop_requested and (
+                self._batch_current_platform or re.search(r"https?://", url, re.I)
+            ):
+                report_download_failure(self, batch_line=url)
+
     def notify_batch_item_done(self, ok: bool, note: str = "", source: str = "", gen=None):
         """子页显式上报本条结果：校验通过才删记录行，再续跑下一条。
 
@@ -865,9 +914,7 @@ class PageVideo(ThemedTabPage):
                 cur or src, note, removed, (cur_url or "")[:80],
             )
         else:
-            self._batch_err += 1
-            if cur_url:
-                self._batch_err_urls.append(cur_url)
+            self._record_batch_error(cur_url)
             log.info(
                 "自动下载本条失败 platform=%s note=%s url=%s",
                 cur or src, note, (cur_url or "")[:80],
@@ -1410,8 +1457,7 @@ class PageVideo(ThemedTabPage):
         """混链批处理里的汽水链接：切到音频下载页再解析。"""
         sub = self._qishui_page()
         if sub is None:
-            self._batch_err += 1
-            self._batch_err_urls.append(url)
+            self._record_batch_error(url)
             self._batch_active = False
             self._batch_disarm_stall()
             self._notify_batch_badges()
@@ -1487,9 +1533,9 @@ class PageVideo(ThemedTabPage):
         self._batch_index += 1
         self._batch_current_platform = platform
 
+        self._cancelled_batch_gen = None
         if not platform:
-            self._batch_err += 1
-            self._batch_err_urls.append(url)
+            self._record_batch_error(url)
             self._batch_current_url = url
             self._log_to_current(
                 f"未识别链接，保留记录 ({self._batch_index}/{len(self._batch_urls)})",
@@ -1539,8 +1585,7 @@ class PageVideo(ThemedTabPage):
             sub = subs.get(platform)
             pg = self._get_gallery_pages()[3]
             if sub is None or pg is None:
-                self._batch_err += 1
-                self._batch_err_urls.append(url)
+                self._record_batch_error(url)
                 self._batch_active = False
                 self._batch_disarm_stall()
                 self._notify_batch_badges()
@@ -1770,7 +1815,7 @@ class PageVideo(ThemedTabPage):
                 ok=ok, skip=skip, err=err,
                 accent="info" if stopped else "ok",
             )
-            # 结果只在回到「速存图文」后弹报告
+            # 结果只在回到「下载助手」后弹报告
             file_deleted = False
             if err == 0 and path and os.path.isfile(path):
                 try:
@@ -1804,27 +1849,27 @@ class PageVideo(ThemedTabPage):
             )
             detail_lines = []
             if ok_urls:
-                detail_lines.append(f"✅ 新下载（{len(ok_urls)}）：")
+                detail_lines.append(f"新下载（{len(ok_urls)}）：")
                 for u in ok_urls:
                     detail_lines.append(f"  · {u}")
             if skip_urls:
                 if detail_lines:
                     detail_lines.append("")
-                detail_lines.append(f"📋 已下载过（{len(skip_urls)}）：")
+                detail_lines.append(f"已下载过（{len(skip_urls)}）：")
                 for u in skip_urls:
                     detail_lines.append(f"  · {u}")
             if err_urls:
                 if detail_lines:
                     detail_lines.append("")
-                detail_lines.append(f"❌ 失败/未识别（{len(err_urls)}）：")
+                detail_lines.append(f"失败/未识别（{len(err_urls)}）：")
                 for u in err_urls:
                     detail_lines.append(f"  · {u}")
             detail_text = "\n".join(detail_lines) if detail_lines else "（无链接明细）"
-            # 切回速存图文页面并弹窗
+            # 切回下载助手页面并弹窗
             mw = None
             w = self
             while w:
-                if hasattr(w, "page_fast") and hasattr(w, "btn_fast") and hasattr(w, "stack"):
+                if hasattr(w, "page_download") and hasattr(w, "btn_download") and hasattr(w, "stack"):
                     mw = w
                     break
                 w = w.parent()
@@ -1840,13 +1885,13 @@ class PageVideo(ThemedTabPage):
                         _err=err,
                     ):
                         try:
-                            if hasattr(_mw, "_auto_switch"):
-                                _mw._auto_switch(_mw.stack.indexOf(_mw.page_fast), _mw.btn_fast)
+                            if hasattr(_mw, "open_download"):
+                                _mw.open_download("home", auto=True)
                             else:
-                                _mw._switch(_mw.stack.indexOf(_mw.page_fast), _mw.btn_fast)
+                                _mw._switch(_mw.stack.indexOf(_mw.page_download), _mw.btn_download)
                         except Exception:
                             pass
-                        # 回到速存图文：刷新记录卡片（处理完的文件可能已被删除），
+                        # 回到下载助手：刷新记录卡片（处理完的文件可能已被删除），
                         # 并在运行记录区补一条简报，关掉弹窗后仍有历史可查
                         try:
                             pf = getattr(_mw, "page_fast", None)

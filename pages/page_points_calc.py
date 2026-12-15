@@ -9,8 +9,10 @@ import json
 from datetime import datetime
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP, restyle_card_frame,
+    CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
     install_card_title, theme, apply_btn_download, make_card,
-    apply_mini_button, tk, fmt, TAB_QSS, VIDEO_TAB_QSS,
+    apply_mini_button, tk, TabCorner, button_tab_qss,
 )
 
 from PyQt5.QtCore import (
@@ -23,7 +25,7 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QLineEdit, QScrollArea, QFrame, QMessageBox,
     QSizePolicy, QComboBox, QTabWidget,
     QApplication, QAbstractButton, QScrollBar, QAbstractSpinBox,
@@ -660,6 +662,8 @@ class PagePointsCalc(QWidget):
         theme.changed.connect(self._on_theme_changed)
 
     def _on_theme_changed(self, *_):
+        for card in self._usage_cards:
+            restyle_card_frame(card)
         for row in getattr(self, "_record_rows", {}).values():
             if hasattr(row, "refresh_theme"):
                 row.refresh_theme()
@@ -813,28 +817,12 @@ class PagePointsCalc(QWidget):
 
     # ── UI 构建 ──────────────────────────────────────────────────────────────
     def _tab_page_qss(self) -> str:
-        bg = tk("panel_2")
-        return (
-            fmt(TAB_QSS + VIDEO_TAB_QSS)
-            + "\n#PageRoot{background:transparent;border:none;}"
-            + f"\n#TabPointsImage,#TabPointsVideo{{background:{bg};border:none;}}"
-        )
-
-    def _apply_tab_page_bg(self, widget):
-        name = widget.objectName() or "TabPoints"
-        widget.setAttribute(Qt.WA_StyledBackground, True)
-        widget.setAutoFillBackground(True)
-        bg = tk("panel_2")
-        widget.setStyleSheet(f"#{name}{{background:{bg};border:none;}}")
+        return button_tab_qss() + """
+            #PageRoot, #TabPointsImage, #TabPointsVideo {background:transparent;border:none;}
+        """
 
     def _apply_tab_chrome(self):
         self.setStyleSheet(self._tab_page_qss())
-        for page in (
-            getattr(self, "page_image", None),
-            getattr(self, "page_video", None),
-        ):
-            if page is not None:
-                self._apply_tab_page_bg(page)
         self._refresh_tab_deco()
 
     def _refresh_tab_deco(self):
@@ -845,11 +833,8 @@ class PagePointsCalc(QWidget):
         idx = tabs.currentIndex()
         tabs.setTabIcon(0, _paint_usage_tab_icon(False, 20, selected=(idx == 0), dark=dark))
         tabs.setTabIcon(1, _paint_usage_tab_icon(True, 20, selected=(idx == 1), dark=dark))
-        tabs.setProperty("firstSelected", "true" if idx == 0 else "false")
-        st = tabs.style()
-        if st is not None:
-            st.unpolish(tabs)
-            st.polish(tabs)
+        for i in range(tabs.count()):
+            tabs.tabBar().setTabTextColor(i, QColor(tk("text_strong" if i == idx else "text_mut")))
         tabs.update()
 
     def _make_usage_page(self, object_name: str):
@@ -857,7 +842,7 @@ class PagePointsCalc(QWidget):
         page.setObjectName(object_name)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
+        lay.setSpacing(PAGE_ROW_GAP)
         host = QWidget()
         host.setObjectName(object_name + "Form")
         host.setAttribute(Qt.WA_StyledBackground, True)
@@ -867,7 +852,7 @@ class PagePointsCalc(QWidget):
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(0)
         lay.addWidget(host, 0)
-        self._apply_tab_page_bg(page)
+        page.setAttribute(Qt.WA_StyledBackground, True)
         return page, host
 
     def _place_form(self, idx: int):
@@ -913,7 +898,7 @@ class PagePointsCalc(QWidget):
         page_layout = QVBoxLayout(self)
         # ContentRoot 已有左右内边距。页签样式对齐「视频下载」。
         page_layout.setContentsMargins(0, 0, 0, 0)
-        page_layout.setSpacing(6)
+        page_layout.setSpacing(PAGE_ROW_GAP)
         self.setStyleSheet(self._tab_page_qss())
 
         self.tabs = QTabWidget()
@@ -933,6 +918,7 @@ class PagePointsCalc(QWidget):
         self.page_image, self._form_host_image = self._make_usage_page("TabPointsImage")
         self.page_video, self._form_host_video = self._make_usage_page("TabPointsVideo")
         card_img, card_vid = self._build_records_panel()
+        self._usage_cards = (self._top_panel, card_img, card_vid)
         self.page_image.layout().addWidget(card_img, 1)
         self.page_video.layout().addWidget(card_vid, 1)
 
@@ -943,11 +929,11 @@ class PagePointsCalc(QWidget):
         self.tabs.blockSignals(False)
 
         # 提示跟页签同一行，靠右（与「生视频」对齐）
-        corner = QWidget()
+        corner = TabCorner()
         corner.setObjectName("PointsHintCorner")
         corner.setStyleSheet("#PointsHintCorner{background:transparent;border:none;}")
         corner_lay = QHBoxLayout(corner)
-        corner_lay.setContentsMargins(12, 0, 10, 0)
+        corner_lay.setContentsMargins(12, 1, 10, 0)
         corner_lay.setSpacing(0)
         corner_lay.addWidget(self.result_hint, 0, Qt.AlignRight | Qt.AlignVCenter)
         self.tabs.setCornerWidget(corner, Qt.TopRightCorner)
@@ -956,40 +942,15 @@ class PagePointsCalc(QWidget):
         self.tabs.currentChanged.connect(self._on_usage_tab)
         page_layout.addWidget(self.tabs, 1)
 
-    # ── 顶部：四行紧贴，顶对齐；标签贴输入，组与组之间不拉空 ────────────────
     def _build_top_panel(self) -> QWidget:
-        # 融进页签面板，不再另画一层卡片外框（与视频下载子页相同）
-        box = make_card("CardPointsTop", borderless=True)
-
+        box = make_card("CardPointsTop")
         form = QVBoxLayout(box)
-        # 页签面板已有 10px 内边距，这里不再叠一层卡片边距
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setSpacing(4)
-        form.setAlignment(Qt.AlignTop)
-
-        # 刷功能区样式；空标题头立刻拆掉，四行直接顶对齐
-        title_inp = install_card_title(box, form, "")
-        head = title_inp.parentWidget()
-        title_inp.setParent(None)
-        if head is not None:
-            form.removeWidget(head)
-            head.setParent(None)
+        form.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+        form.setSpacing(PAGE_ROW_GAP)
+        install_card_title(box, form, "计算参数")
 
         _H = 28
-        _PAIR = 4     # 标签 ↔ 输入
-        _GROUP = 8    # 组与组
-
-        def _add_row():
-            """四行同高：每行一个固定高度容器，内容垂直居中。"""
-            wrap = QWidget(box)
-            wrap.setFixedHeight(_H)
-            wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            h = QHBoxLayout(wrap)
-            h.setContentsMargins(0, 0, 0, 0)
-            h.setSpacing(_GROUP)
-            h.setAlignment(Qt.AlignVCenter)
-            form.addWidget(wrap)
-            return h
+        _PAIR = 6
 
         def _field_lbl(text):
             l = self._lbl(text)
@@ -1046,9 +1007,9 @@ class PagePointsCalc(QWidget):
         self.result_hint.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.result_hint.setFixedHeight(_H)
 
-        # ── 行1：平台+月费/年费 左 · 订阅金额+币种汇率 紧随 ────────────────
+        # 平台、计费周期和订阅金额
         lbl_p = _field_lbl("平台")
-        self.inp_platform = self._inp("例：可灵、即梦…")
+        self.inp_platform = self._inp("例：可灵、即梦")
         self.inp_platform.setMinimumWidth(120)
         self.inp_platform.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.btn_monthly = self._toggle("月费", True,  lambda: self._set_fee_type("monthly"))
@@ -1062,7 +1023,7 @@ class PagePointsCalc(QWidget):
         self.inp_amount.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.lbl_amount_unit = _field_lbl("人民币")
         self.lbl_amount_unit.setObjectName("CalcAmountUnit")
-        self.lbl_amount_unit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.lbl_amount_unit.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         # 人民币/美元同宽，切币种不挤后面的 CNY/USD
         self.lbl_amount_unit.setFixedWidth(
             self.lbl_amount_unit.fontMetrics().horizontalAdvance("人民币")
@@ -1085,21 +1046,10 @@ class PagePointsCalc(QWidget):
         self.btn_rate_refresh.setFixedSize(_H, _H)
         self.btn_rate_refresh.clicked.connect(self._fetch_usd_cny_rate)
 
-        row2 = _add_row()
-        row2.addWidget(lbl_p, 0, Qt.AlignVCenter)
-        row2.addWidget(self.inp_platform, 1, Qt.AlignVCenter)
-        row2.addWidget(self.btn_monthly, 0, Qt.AlignVCenter)
-        row2.addWidget(self.btn_yearly, 0, Qt.AlignVCenter)
-        row2.addWidget(lbl_a, 0, Qt.AlignVCenter)
-        row2.addWidget(self.inp_amount, 1, Qt.AlignVCenter)
-        # 人民币/美元 与 CNY 贴紧无空隙；USD 仍跟在 CNY 旁
-        row2.addLayout(_glue(self.lbl_amount_unit, self.btn_cny, spacing=6), 0)
-        row2.addWidget(self.btn_usd, 0, Qt.AlignVCenter)
-
         self._rate_nam = QNetworkAccessManager(self)
         self._rate_nam.finished.connect(self._on_rate_reply)
 
-        # ── 行3：每月积分 + 单次消耗 + 时长步进，全部贴紧 ─────────────────
+        # 积分用量和视频时长
         def _stepper_btn(symbol):
             b = QPushButton(symbol)
             b.setObjectName("StepperBtn")
@@ -1177,17 +1127,41 @@ class PagePointsCalc(QWidget):
         self.inp_consume.setMinimumWidth(72)
         self.inp_consume.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
 
-        row3 = _add_row()
-        # 本行抬高以容纳钮+底对齐滑块；其它控件垂直居中，滑块贴行底
-        row3.parentWidget().setFixedHeight(max(_H, 20 + 2 + 8))
-        row3.addWidget(lbl_mp, 0, Qt.AlignVCenter)
-        row3.addWidget(self.inp_monthly_pts, 1, Qt.AlignVCenter)
-        row3.addWidget(lbl_cp, 0, Qt.AlignVCenter)
-        row3.addWidget(self.inp_consume, 1, Qt.AlignVCenter)
-        row3.addWidget(self.secs_box, 0, Qt.AlignBottom)
-        row3.addLayout(_glue(self.lbl_rate, self.btn_rate_refresh, spacing=_PAIR), 0)
+        # 两列共用行高，每列标签与输入框纵向对齐。
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(PAGE_COLUMN_GAP)
+        grid.setVerticalSpacing(PAGE_ROW_GAP)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(4, 1)
+        grid.setColumnMinimumWidth(2, PAGE_COLUMN_GAP)
+        form.addLayout(grid)
+        platform = QHBoxLayout()
+        platform.setSpacing(_PAIR)
+        platform.addWidget(self.inp_platform, 1)
+        platform.addWidget(self.btn_monthly)
+        platform.addWidget(self.btn_yearly)
+        grid.addWidget(lbl_p, 0, 0)
+        grid.addLayout(platform, 0, 1)
+        grid.addWidget(lbl_a, 0, 3)
+        grid.addWidget(self.inp_amount, 0, 4)
+        grid.addWidget(lbl_mp, 1, 0)
+        grid.addWidget(self.inp_monthly_pts, 1, 1)
+        grid.addWidget(lbl_cp, 1, 3)
+        grid.addWidget(self.inp_consume, 1, 4)
 
-        # ── 行4：每张图片 + 单支视频 + 月成本 + 保存 ──────────────────────
+        currency = QHBoxLayout()
+        currency.setSpacing(_PAIR)
+        currency.addLayout(_glue(self.btn_cny, self.btn_usd))
+        currency.addStretch(1)
+        currency.addLayout(_glue(self.lbl_rate, self.btn_rate_refresh))
+        grid.addWidget(self.lbl_amount_unit, 2, 0)
+        grid.addLayout(currency, 2, 1)
+        duration = _field_lbl("视频时长")
+        self._video_dur_widgets.append(duration)
+        grid.addWidget(duration, 2, 3)
+        grid.addWidget(self.secs_box, 2, 4, Qt.AlignLeft | Qt.AlignVCenter)
+
+        # 结果与保存操作同一行。
         self.lbl_cost_image = _metric_chip("每张图片", "—")
         self.lbl_cost_video = _metric_chip("每秒视频", "—")
         self.lbl_cost_video[0].hide()
@@ -1216,7 +1190,9 @@ class PagePointsCalc(QWidget):
             chip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.btn_save.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
 
-        row4 = _add_row()
+        row4 = QHBoxLayout()
+        row4.setSpacing(PAGE_COLUMN_GAP)
+        form.addLayout(row4)
         row4.addWidget(self.lbl_cost_image[0], 1, Qt.AlignVCenter)
         row4.addWidget(self.lbl_cost_one_video[0], 1, Qt.AlignVCenter)
         row4.addWidget(self.lbl_monthly[0], 1, Qt.AlignVCenter)
@@ -1253,7 +1229,7 @@ class PagePointsCalc(QWidget):
             header.setObjectName("RecordHeader")
             header.setAttribute(Qt.WA_StyledBackground, True)
             hh = QHBoxLayout(header)
-            hh.setContentsMargins(10, 4, 8, 4)
+            hh.setContentsMargins(10, 7, 8, 7)
             hh.setSpacing(6)
             # 首列是平台名；生图/生视频各占一个页签
             cost_title = "每张" if section_key == "img" else "每秒"
@@ -1304,9 +1280,7 @@ class PagePointsCalc(QWidget):
             hh.addWidget(sp, 0)
             vl.addWidget(header)
 
-            sep = QFrame(); sep.setFrameShape(QFrame.HLine)
-            sep.setObjectName("RecordDivider")
-            vl.addWidget(sep)
+            vl.addSpacing(4)
 
             # 滚动区（竖向滚动条：记录区标准，同截图工具）
             scroll = QScrollArea()
@@ -1321,7 +1295,7 @@ class PagePointsCalc(QWidget):
             container.setAttribute(Qt.WA_StyledBackground, True)
             rec_layout = QVBoxLayout(container)
             rec_layout.setContentsMargins(0, 4, 0, 4)
-            rec_layout.setSpacing(3)
+            rec_layout.setSpacing(6)
             rec_layout.addStretch(1)
             scroll.setWidget(container)
             vl.addWidget(scroll, 1)
@@ -1334,10 +1308,11 @@ class PagePointsCalc(QWidget):
         self._container_video.reordered.connect(lambda r, i: self._reorder_records(r, i, self.layout_video))
 
         def _wrap(sec, name):
-            box = make_card(name, borderless=True)
+            box = make_card(name)
             outer = QVBoxLayout(box)
-            outer.setContentsMargins(0, 0, 0, 0)
-            outer.setSpacing(0)
+            outer.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+            outer.setSpacing(PAGE_ROW_GAP)
+            install_card_title(box, outer, "计算记录")
             outer.addWidget(sec, 1)
             return box
 

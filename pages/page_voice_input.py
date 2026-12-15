@@ -26,6 +26,7 @@ from pages.shared_log_panel import SharedLogPanel
 from styles.file_drop import file_drop_style
 from styles.side_nav_icons import paint_side_nav_icon
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme,
     tk,
     make_card,
@@ -537,13 +538,13 @@ class PageVoiceInput(QWidget):
         body.setStyleSheet("#VoicePageScrollHost{background:transparent;border:none;}")
         cols = QHBoxLayout(body)
         cols.setContentsMargins(0, 0, 0, 0)
-        cols.setSpacing(4)
+        cols.setSpacing(PAGE_COLUMN_GAP)
 
         col_left = QWidget()
         col_left.setObjectName("VoiceColLeft")
         col_left_lay = QVBoxLayout(col_left)
         col_left_lay.setContentsMargins(0, 0, 0, 0)
-        col_left_lay.setSpacing(8)
+        col_left_lay.setSpacing(PAGE_ROW_GAP)
 
         # 录音和文件共用识别设置。
         card_left = make_card("CardVoiceLeft")
@@ -586,7 +587,7 @@ class PageVoiceInput(QWidget):
 
         self.record_buttons = {}
         record_row = QHBoxLayout()
-        record_row.setSpacing(8)
+        record_row.setSpacing(PAGE_COLUMN_GAP)
         for mode, title in ((self.MODE_HOLD, "录音 A"), (self.MODE_CLICK, "录音 B")):
             card = make_card("VoiceCapture" + mode)
             self._func_cards.append(card)
@@ -699,7 +700,7 @@ class PageVoiceInput(QWidget):
             row.addWidget(combo, 1)
             voices.addLayout(row)
         right_column = QVBoxLayout()
-        right_column.setSpacing(8)
+        right_column.setSpacing(PAGE_ROW_GAP)
         right_column.addWidget(voice_card)
 
         log_card = make_card("VoiceLogCard")

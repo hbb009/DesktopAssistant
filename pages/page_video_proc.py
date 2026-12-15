@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme, tk, make_card, restyle_card_title, restyle_card_frame,
     apply_std_button, apply_simple_record,
     CARD_LEFT_GAP, CARD_RIGHT_GAP, CARD_TOP_GAP,
@@ -209,7 +210,7 @@ class _HalfHost(QWidget):
         if w <= 1 or h <= 1:
             return
         lw = w // 2
-        gap = 12
+        gap = PAGE_COLUMN_GAP
         rx = lw + gap
         rw = max(0, w - rx)
         same_left = pane is None or (
@@ -304,7 +305,7 @@ class PageVideoProc(QWidget):
         col_left.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         left = QVBoxLayout(col_left)
         left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(8)
+        left.setSpacing(PAGE_ROW_GAP)
         card_left = make_card("CardVideoProcLeft")
         self._func_cards.append(card_left)
         cl = QVBoxLayout(card_left)

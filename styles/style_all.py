@@ -1,6 +1,6 @@
 # styles/style_all.py
 # ---------------------------------------------------------------------------
-# 全站样式合并文件（原 style_theme.py / style_common.py / style_disk_treemap.py /
+# 全站样式合并文件（原 style_theme.py / style_common.py /
 # style_douyin.py 等合并而来）。
 #
 # 【为什么合并】桌面小程序体量不大，文件之间没有命名冲突，拆分带来的
@@ -13,7 +13,6 @@
 # 【结构】本文件从上到下分 5 段：
 #   1. 主题引擎（原 style_theme.py）—— 全局色板、theme/tk/fmt
 #   2. 全局卡片工具箱（原 style_common.py）
-#   3. 磁盘分析组件专属（原 style_disk_treemap.py）
 #   4. 抖音下载页专属（原 style_douyin.py）
 #   5. 共用 Tab 样式（视频等 VIDEO_TAB_QSS）
 # AI 聊天/反推/无滚轮下拉等已拆到 styles_api/（APIv913 专用）。
@@ -21,9 +20,10 @@
 
 import re
 
-from PyQt5.QtCore import QObject, pyqtSignal, Qt
+from PyQt5.QtCore import QObject, pyqtSignal, Qt, QRect
 from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor, QFont
 from PyQt5.QtWidgets import (
+    QTabBar, QStyle, QStyleOptionTab,
     QLabel, QGroupBox, QFrame, QBoxLayout, QWidget, QHBoxLayout, QVBoxLayout,
     QSizePolicy, QLineEdit, QPushButton, QScrollArea, QComboBox,
 )
@@ -1315,6 +1315,21 @@ CARD_TOP_GAP = 12
 CARD_LEFT_GAP = 12
 CARD_RIGHT_GAP = 12
 CARD_BOTTOM_GAP = 12
+# 以区域录屏为基准，页面主分区间距包含分隔线，不影响卡片内部控件。
+PAGE_COLUMN_GAP = 10
+PAGE_ROW_GAP = 10
+
+
+def add_page_divider(layout, divider, gap):
+    """在零间距的横排或竖排布局中居中放置固定尺寸的分隔线。"""
+    from PyQt5.QtWidgets import QHBoxLayout
+    width = divider.width() if isinstance(layout, QHBoxLayout) else divider.height()
+    space = max(0, gap - width)
+    layout.addSpacing(space // 2)
+    layout.addWidget(divider)
+    layout.addSpacing(space - space // 2)
+
+
 CARD_TITLE_BODY_GAP = 6   # 标题与正文间距
 
 
@@ -1650,93 +1665,6 @@ def make_grid_row(row_height: int, spacing: int = 8) -> tuple:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# 3. 磁盘分析组件专属（原 styles/style_disk_treemap.py）
-# ═══════════════════════════════════════════════════════════════════════════
-# 磁盘分析组件（pages/disk_treemap_widget.py）专属样式。
-#
-# 【使用方式】所有常量都是模板，必须包 fmt()：
-#     from styles.style_all import fmt, TAB_BAR_QSS
-#     self.tab_bar.setStyleSheet(fmt(TAB_BAR_QSS))
-#
-# 并在 __init__ 末尾加：  theme.changed.connect(self.refresh_theme)
-#
-# 【模板语法】字面花括号写成 {{ }}。
-#
-# 依赖运行时数据的颜色（DriveTabSub 的使用率红/橙/灰警告色）仍留在
-# Python 代码中动态生成，本段只管与数据无关的静态样式。
-
-# ── DriveTab（盘符 Tab 卡片）──────────────────────────────────────────
-
-# 激活状态（accent 高亮 + 下划线）
-DRIVE_TAB_ACTIVE_QSS = "#DriveTab {{ background: {hover_veil}; border-radius: 0; }}"
-DRIVE_TAB_ACTIVE_MAIN_QSS = "color:{accent}; background:transparent;"
-DRIVE_TAB_ACTIVE_UNDERLINE_QSS = "background:{accent}; border-radius: 0;"
-
-# 非激活状态（透明 + hover 淡亮）
-DRIVE_TAB_INACTIVE_QSS = (
-    "#DriveTab {{ background: transparent; border-radius: 0; }}"
-    "#DriveTab:hover {{ background: {hover_veil}; }}"
-)
-DRIVE_TAB_INACTIVE_MAIN_QSS = "color:{text_mut}; background:transparent;"
-DRIVE_TAB_INACTIVE_UNDERLINE_QSS = "background: transparent; border-radius: 0;"
-
-# 磁盘图标 emoji label
-DRIVE_ICON_QSS = "font-size:17px; background:transparent;"
-
-# 主标签（盘符名）正常态背景（字体/颜色在 _apply_style 里动态设置）
-DRIVE_MAIN_BASE_QSS = "background:transparent;"
-
-# ── Tab 栏容器 ─────────────────────────────────────────────────────────
-TAB_BAR_QSS = "#DiskTabBar {{ background: {panel_3}; border-bottom: 1px solid {border}; }}"
-
-# 扫描控制条
-SCAN_BAR_QSS = "background:{panel}; border-bottom:1px solid {border};"
-
-# 扫描按钮
-SCAN_BTN_QSS = (
-    "QPushButton {{ background:{accent}; color:#ffffff; border:none; border-radius:6px; "
-    "padding:0 16px; font-size:12px; font-weight:600; }}"
-    "QPushButton:hover {{ background:{accent_hover}; }}"
-    "QPushButton:disabled {{ background:{accent_dis}; color:{text_dim}; }}"
-)
-
-# 扫描进度条
-SCAN_PROGRESS_QSS = (
-    "QProgressBar {{ background:{row_bg}; border:none; border-radius:4px; }}"
-    "QProgressBar::chunk {{ background:{accent}; border-radius:4px; }}"
-)
-
-# 扫描状态文字
-SCAN_STATUS_QSS = "color:{text_dim}; font-size:11px; background:transparent;"
-
-# ── 右侧大文件排行榜面板 ───────────────────────────────────────────────
-FILES_PANEL_QSS = "background:{panel_2}; border-left:1px solid {border};"
-
-# 面板标题
-FILES_TITLE_QSS = "color:{text_mut}; font-size:12px; font-weight:600; background:transparent;"
-
-# 文件列表（透明底，无边框）
-FILES_LIST_QSS = (
-    "QListWidget{{background:transparent; border:none;}}"
-    "QListWidget::item{{border:none; padding:0;}}"
-)
-
-# WebEngine 回退提示（无 PyQtWebEngine 时）
-FALLBACK_LABEL_QSS = "color:{err}; font-size:13px; background:transparent;"
-
-# WebEngine 视图
-# 嵌入主内容卡内的 WebView 走透明，由主区/卡片底色透出（勿用 canvas 窗外灰底）
-WEB_VIEW_QSS = "background:transparent; border:none;"
-
-# ── _FileRankRow（文件排行条目）────────────────────────────────────────
-FILE_RANK_ROW_QSS = "_FileRankRow {{ background:{row_bg}; border-radius:6px; }}"
-
-FILE_RANK_NUM_QSS  = "color:{text_faint}; font-size:11px; background:transparent;"
-FILE_RANK_NAME_QSS = "color:{text}; font-size:12px; background:transparent;"
-FILE_RANK_SIZE_QSS = "color:{accent}; font-size:11px; font-weight:600; background:transparent;"
-
-
-# ═══════════════════════════════════════════════════════════════════════════
 # 4. 抖音下载页专属（原 styles/style_douyin.py）
 # ═══════════════════════════════════════════════════════════════════════════
 # 抖音下载页（pages/page_douyin.py）专属样式。
@@ -1831,6 +1759,76 @@ DIVIDER_QSS = "QFrame{{background:{border_3}; max-height:1px; min-height:1px;}}"
 #       self.tabs.setStyleSheet(fmt(TAB_QSS))
 #
 # 【模板语法】字面花括号必须写成 {{ }}，否则 str.format 会报错。
+
+class CenteredTabBar(QTabBar):
+    """分段导航。图标和字形共用按钮中心，避免系统样式对图标的上移。"""
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        for index in range(self.count()):
+            rect = self.tabRect(index)
+            if not rect.intersects(event.rect()):
+                continue
+            option = QStyleOptionTab()
+            self.initStyleOption(option, index)
+            self.style().drawControl(QStyle.CE_TabBarTabShape, option, painter, self)
+            painter.save()
+            painter.setClipRect(rect)
+            selected = index == self.currentIndex()
+            font = self.font()
+            if selected:
+                font.setWeight(QFont.DemiBold)
+            painter.setFont(font)
+            painter.setPen(QColor(tk("text_strong" if selected else "text_mut")))
+            text = self.tabText(index)
+            fm = painter.fontMetrics()
+            ink = fm.tightBoundingRect(text)
+            icon = self.tabIcon(index)
+            size = self.iconSize()
+            span = 0 if icon.isNull() else size.width() + 8
+            x = rect.x() + (rect.width() - fm.horizontalAdvance(text) - span) // 2
+            if span:
+                y = rect.y() + (rect.height() - size.height()) // 2
+                icon.paint(painter, QRect(x, y, size.width(), size.height()), Qt.AlignCenter)
+            baseline = rect.y() + (rect.height() - ink.height()) // 2 - ink.top()
+            painter.drawText(x + span, baseline, text)
+            painter.restore()
+        painter.end()
+
+
+class TabCorner(QWidget):
+    """右侧操作区与分段按钮等高，内容由布局垂直居中。"""
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        host = self.parentWidget()
+        if hasattr(host, "tabBar"):
+            size.setHeight(max(size.height(), host.tabBar().sizeHint().height()))
+        return size
+
+
+def button_tab_qss() -> str:
+    """下载助手式单行分段按钮。正文与页签分离，保留 QTabWidget 原有交互。"""
+    return f"""
+    QTabWidget#VideoTabWidget::pane {{
+        border:none; background:transparent; padding:{PAGE_ROW_GAP}px 0 0 0;
+    }}
+    QTabWidget#VideoTabWidget > QTabBar {{
+        background:rgba(145,150,165,40); border:none; border-radius:16px;
+        qproperty-drawBase:0;
+    }}
+    QTabWidget#VideoTabWidget > QTabBar::tab {{
+        background:transparent; color:{tk('text_mut')}; border:none;
+        border-radius:15px; margin:2px; padding:5px 18px; min-width:44px;
+    }}
+    QTabWidget#VideoTabWidget > QTabBar::tab:hover:!selected {{
+        background:rgba(151,163,184,70); color:{tk('text')};
+    }}
+    QTabWidget#VideoTabWidget > QTabBar::tab:selected {{
+        background:rgba(151,163,184,95); color:{tk('text_strong')}; font-weight:600;
+    }}
+    """
+
 
 TAB_QSS = """
 /* ── 子页本体：必须与 pane 同色，禁止透明（透明会透出窗外灰底） ── */

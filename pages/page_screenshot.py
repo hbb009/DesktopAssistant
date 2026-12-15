@@ -1,29 +1,20 @@
 from styles.style_all import (
-    TEXT_STYLE,
-    install_card_title,
+    restyle_card_frame,
     make_card,
     apply_folder_path_edit,
     restyle_folder_path_edit,
     apply_medium_button,
     apply_simple_record,
 
-    CARD_LEFT_GAP,
-    CARD_TOP_GAP,
-    CARD_RIGHT_GAP,
-    CARD_BOTTOM_GAP,
     theme,
     tk,
     attach_ok_auto_close,
     set_message_box_selectable,
 )
+from styles.tool_widgets import ToolSwitch, tool_icon, paint_tool_empty
 from utils.logger import get_logger
 
 log = get_logger(__name__)
-
-# 全局 QWidget 兜底背景会给没显式声明 background:transparent 的 QLabel/QRadioButton/
-# QCheckBox 刷上不透明色块（见 card_ui_standard.md 3.3），TEXT_STYLE 本身不含这条，
-# 这里补一份"叠加透明背景"的版本，本页所有用 TEXT_STYLE 的控件统一改用这个。
-TEXT_STYLE_T = TEXT_STYLE + " background: transparent;"
 
 import os
 import sys
@@ -33,8 +24,8 @@ from datetime import datetime
 
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QPushButton,
-    QListWidget, QListWidgetItem, QCheckBox, QFileDialog,
-    QButtonGroup, QRadioButton, QMenu, QApplication, QFrame, QSizePolicy,
+    QListWidget, QListWidgetItem, QFileDialog,
+    QButtonGroup, QMenu, QApplication, QFrame, QSizePolicy,
     QLineEdit as _QLineEdit, QToolButton, QDialog, QTextEdit,
     QAbstractItemView,
 )
@@ -142,6 +133,11 @@ class _Signal(QObject):
 # · 点空白：取消选中
 # ============================================================
 class ShotRunLogList(QListWidget):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.count():
+            paint_tool_empty(self.viewport(), "history", "截图和操作记录会显示在这里")
+
     def addItem(self, *args, **kwargs):
         super().addItem(*args, **kwargs)
         self._focus_latest(force_select=True)
@@ -189,7 +185,7 @@ class ShotRunLogList(QListWidget):
 # 预览标签：绑定当前选中记录（图 / 操作文案 / 空）
 # ============================================================
 class PreviewLabel(QLabel):
-    _PLACEHOLDER = "（选中左侧记录可预览）"
+    _PLACEHOLDER = "选择左侧记录，查看截图或操作详情"
 
     def __init__(self):
         super().__init__()
@@ -214,6 +210,12 @@ class PreviewLabel(QLabel):
 
     def _apply_style(self):
         self.setStyleSheet(f"background:transparent; color:{tk('text_dim')};")
+
+    def paintEvent(self, event):
+        if self._mode == "empty" and self.text() == self._PLACEHOLDER:
+            paint_tool_empty(self, "preview", self._PLACEHOLDER)
+        else:
+            super().paintEvent(event)
 
     def show_empty(self, hint: str = None):
         self._src = None
@@ -2056,6 +2058,59 @@ class AnnotationEditor(QWidget):
 # 截图页
 # ============================================================
 class PageScreenshot(QWidget):
+    def _section(self, row, name, title, icon, stretch, accessory=None):
+        card = make_card(name)
+        self._shot_cards.append(card)
+        card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        row.addWidget(card, stretch)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(15, 13, 15, 13)
+        box.setSpacing(10)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        symbol = QLabel()
+        symbol.setPixmap(tool_icon(icon, 23 if icon in ("history", "preview") else 28))
+        head.addWidget(symbol)
+        caption = QLabel(title)
+        caption.setObjectName("ShotCaption")
+        head.addWidget(caption)
+        head.addStretch()
+        if accessory is not None:
+            head.addWidget(accessory)
+        box.addLayout(head)
+        rule = QFrame()
+        rule.setObjectName("ShotRule")
+        rule.setFixedHeight(1)
+        box.addWidget(rule)
+        return box
+
+    @staticmethod
+    def _choice(group, text):
+        button = QPushButton(text)
+        button.setObjectName("ShotChoice")
+        button.setCheckable(True)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        group.addButton(button)
+        return button
+
+    @staticmethod
+    def _option(layout, title):
+        row = QHBoxLayout()
+        label = QLabel(title)
+        switch = ToolSwitch(title)
+        label.setBuddy(switch)
+        row.addWidget(label)
+        row.addStretch()
+        row.addWidget(switch)
+        layout.addLayout(row)
+        return switch
+
+    def _sync_hotkey(self):
+        self.hotkey = self._current_hotkey()
+        self._shortcut_label.setText(self.hotkey.title().replace("+", " + "))
+
+
     # ===== 窗口高度 BUG 根治（与 Grok 诊断一致：heightForWidth 把虚高传给主窗口）=====
     # 本页含 wordWrap 自动换行的提示标签，会让整页 hasHeightForWidth()=True，Qt 据此按
     # 当前较窄宽度把页面高度算大，虚高一路传到主窗口，抬高窗口“首选高度”，真机上一拖
@@ -2080,103 +2135,59 @@ class PageScreenshot(QWidget):
         # 与系统总览一致：ContentRoot 已有左右内边距；不设会走 Qt 默认 ~11px 再叠一层
         lay.setContentsMargins(0, 0, 0, 0)
 
-        # ================= 第 1 排（压紧高度）：A截图启用 / B截图键 / C截图设置 =================
-        row1 = QHBoxLayout(); lay.addLayout(row1)
-
-        # --- A 截图启用（功能区标准卡） ---
-        gb_enable = make_card("CardShotEnable")
-        vb_en = QVBoxLayout(gb_enable)
-        vb_en.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        install_card_title(gb_enable, vb_en, "截图启用")
-        self.checkbox_enable = QCheckBox("启用截图")
-        self.checkbox_enable.setStyleSheet(TEXT_STYLE_T)
+        lay.setSpacing(10)
+        self._shot_cards = []
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
+        lay.addLayout(row1)
+        self.checkbox_enable = ToolSwitch("启用截图快捷键监听")
         self.checkbox_enable.stateChanged.connect(self._toggle)
-        vb_en.addWidget(self.checkbox_enable)
-
+        vb_en = self._section(row1, "CardShotEnable", "截图监听", "camera", 29, self.checkbox_enable)
         fmt_row = QHBoxLayout()
-        lb_fmt = QLabel("格式：")
-        lb_fmt.setProperty("typo", "muted")
-        self.fmt_group = QButtonGroup(self)               # 格式单选
-        self.rb_png = QRadioButton("PNG"); self.rb_png.setStyleSheet(TEXT_STYLE_T)
-        self.rb_jpg = QRadioButton("JPG"); self.rb_jpg.setStyleSheet(TEXT_STYLE_T)
-        self.fmt_group.addButton(self.rb_png); self.fmt_group.addButton(self.rb_jpg)
+        fmt_row.setSpacing(4)
+        self.fmt_group = QButtonGroup(self)
+        self.rb_png = self._choice(self.fmt_group, "PNG")
+        self.rb_jpg = self._choice(self.fmt_group, "JPG")
         self.rb_png.setChecked(True)
-        fmt_row.addWidget(lb_fmt); fmt_row.addWidget(self.rb_png)
-        fmt_row.addWidget(self.rb_jpg); fmt_row.addStretch()
+        fmt_row.addWidget(self.rb_png)
+        fmt_row.addWidget(self.rb_jpg)
         vb_en.addLayout(fmt_row)
-
-        # 热键失效时的兜底：不依赖全局钩子，直接进截图流程
-        self.btn_shot_now = apply_medium_button(QPushButton("立即截图"))
+        hint = QLabel("关闭监听后仍可手动截图")
+        hint.setObjectName("ShotHint")
+        hint.setWordWrap(True)
+        vb_en.addWidget(hint)
+        vb_en.addStretch()
+        self.btn_shot_now = QPushButton("立即截图")
+        self.btn_shot_now.setObjectName("ShotNow")
+        self.btn_shot_now.setCursor(Qt.PointingHandCursor)
         self.btn_shot_now.clicked.connect(self._show_overlay)
         vb_en.addWidget(self.btn_shot_now)
 
-        vb_en.addStretch()                       # 顶对齐，配合 4.7 同排等高
-        row1.addWidget(gb_enable, 12)
-
-        # --- B 截图键（功能区标准卡） ---
-        gb_mod = make_card("CardShotHotkey")
-        vb_mod = QVBoxLayout(gb_mod)
-        vb_mod.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        install_card_title(gb_mod, vb_mod, "截图键")
-
+        self._shortcut_label = QLabel()
+        self._shortcut_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._shortcut_label.setObjectName("ShotShortcut")
+        vb_mod = self._section(row1, "CardShotHotkey", "快捷键", "keyboard", 39, self._shortcut_label)
         key_grid = QGridLayout()
-        # 修饰键 | 竖线 | Q W E R / A S D F / Z X C V
-        # 主键用独立列均分宽度，避免 setFixedWidth 把字母裁掉
-        key_grid.setHorizontalSpacing(4)
-        key_grid.setVerticalSpacing(2)
-        key_grid.setContentsMargins(0, 0, 0, 0)
-
-        self._key_sep = QFrame()
-        self._key_sep.setFrameShape(QFrame.NoFrame)     # 原生 VLine 一旦 setStyleSheet 就画不出来，改用填色细矩形
-        self._key_sep.setFixedWidth(1)
-        self._key_sep.setStyleSheet(f"background: {tk('border')};")
-        key_grid.addWidget(self._key_sep, 0, 1, 3, 1)   # 纵跨3行的竖分隔线，隔开"功能键"与"主键"两列
-
-        self.mod_group = QButtonGroup(self)          # 独占单选：功能键列，每个一行
-        for i, m in enumerate(["Ctrl", "Alt", "Shift"]):
-            rb = QRadioButton(m)
-            rb.setStyleSheet(TEXT_STYLE_T)
-            rb.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-            self.mod_group.addButton(rb)
-            key_grid.addWidget(rb, i, 0)
-
-        # 主键：指示器 + 字母在 Windows 上至少约 40px，固定 36 会裁掉右侧
-        _KEY_RB_QSS = (
-            TEXT_STYLE_T
-            + " QRadioButton{spacing:3px; padding:0px 1px 0px 0px;}"
-        )
+        key_grid.setSpacing(5)
+        self.mod_group = QButtonGroup(self)
         self.key_group = QButtonGroup(self)
-        self._key_radios = []  # type: list
-        for i, line in enumerate(
-            [["Q", "W", "E", "R"], ["A", "S", "D", "F"], ["Z", "X", "C", "V"]]
-        ):
-            for j, k in enumerate(line):
-                rb = QRadioButton(k)
-                rb.setStyleSheet(_KEY_RB_QSS)
-                rb.setMinimumWidth(40)
-                rb.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-                self.key_group.addButton(rb)
-                self._key_radios.append(rb)
-                # 列 2..5：四个主键均分右侧空间
-                key_grid.addWidget(rb, i, 2 + j)
-
-        key_grid.setColumnStretch(0, 0)
-        key_grid.setColumnStretch(1, 0)
-        for c in range(2, 6):
-            key_grid.setColumnMinimumWidth(c, 40)
-            key_grid.setColumnStretch(c, 1)
-
+        for i, modifier in enumerate(("Ctrl", "Alt", "Shift")):
+            key_grid.addWidget(self._choice(self.mod_group, modifier), i, 0)
+        self._key_sep = QFrame()
+        self._key_sep.setObjectName("ShotRule")
+        self._key_sep.setFixedWidth(1)
+        key_grid.addWidget(self._key_sep, 0, 1, 3, 1)
+        for i, letters in enumerate(("QWER", "ASDF", "ZXCV")):
+            for j, key in enumerate(letters):
+                key_grid.addWidget(self._choice(self.key_group, key), i, j + 2)
+        key_grid.setColumnStretch(0, 15)
+        key_grid.setColumnMinimumWidth(0, 46)
+        for col in range(2, 6):
+            key_grid.setColumnStretch(col, 10)
         vb_mod.addLayout(key_grid)
-        vb_mod.addStretch()                       # 顶对齐
-        # 略加宽截图键卡：容纳修饰键 + 4 列主键，避免字母贴边被切
-        row1.addWidget(gb_mod, 30)
+        vb_mod.addStretch()
 
-        # --- C 截图设置（功能区标准卡） ---
-        gb_out = make_card("CardShotOutput")
-        vb_out = QVBoxLayout(gb_out)
-        vb_out.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        install_card_title(gb_out, vb_out, "截图设置")
-
+        vb_out = self._section(row1, "CardShotOutput", "截图设置", "options", 32)
         # 保存路径：与速存图文「文件夹」同款（圆角框 + 📁）
         path_row = QHBoxLayout()
         self.path = QLineEdit(os.path.join(os.path.expanduser("~"), "Pictures", "ScreenshotImageSaver"))
@@ -2187,42 +2198,19 @@ class PageScreenshot(QWidget):
         path_row.addWidget(self.btn_select_dir)
         vb_out.addLayout(path_row)
 
-        # 勾选项：最长文案单独一行，避免窄窗裁切
-        self.chk_edit = QCheckBox("截图后编辑标注")
-        self.chk_copy = QCheckBox("自动复制到剪贴板")  # 最长 → 第二行
-        self.chk_hide = QCheckBox("隐藏当前窗口")
-        self.chk_detect_win = QCheckBox("识别窗口")
-        for c in (self.chk_edit, self.chk_copy, self.chk_hide, self.chk_detect_win):
-            c.setStyleSheet(TEXT_STYLE_T)
-
-        chk_row1 = QHBoxLayout()
-        chk_row1.setSpacing(12)
-        chk_row1.addWidget(self.chk_edit)
-        chk_row1.addWidget(self.chk_hide)
-        chk_row1.addStretch(1)
-        vb_out.addLayout(chk_row1)
-
-        chk_row2 = QHBoxLayout()
-        chk_row2.setSpacing(12)
-        chk_row2.addWidget(self.chk_copy)
-        chk_row2.addWidget(self.chk_detect_win)
-        chk_row2.addStretch(1)
-        vb_out.addLayout(chk_row2)
-
-        self.chk_edit.setChecked(False)                   # ★ 默认不勾
+        options = QVBoxLayout()
+        options.setSpacing(3)
+        self.chk_edit = self._option(options, "截图后编辑标注")
+        self.chk_copy = self._option(options, "自动复制到剪贴板")
+        self.chk_hide = self._option(options, "隐藏当前窗口")
+        self.chk_detect_win = self._option(options, "识别窗口")
         self.chk_copy.setChecked(True)
-        self.chk_detect_win.setChecked(False)
-        vb_out.addStretch()                       # 顶对齐
-        row1.addWidget(gb_out, 58)
+        vb_out.addLayout(options)
 
-        # ================= 第 2 排（拉伸吃满剩余高度）：操作记录 + 截图预览 =================
-        row2 = QHBoxLayout(); lay.addLayout(row2, 1)   # 拉伸系数 1，第一行越压紧，这一排分到的高度越大
-
-        gb_log = make_card("CardShotLog")
-        vb_log = QVBoxLayout(gb_log)
-        vb_log.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        install_card_title(gb_log, vb_log, "截图与操作记录")
-        # 对齐速存图文运行记录：simple 样式 + 橙条选中 + 新记录选中并滚屏 + 空白取消选中
+        row2 = QHBoxLayout()
+        row2.setSpacing(10)
+        lay.addLayout(row2, 1)
+        vb_log = self._section(row2, "CardShotLog", "截图与操作记录", "history", 1)
         self.list = ShotRunLogList()
         self.list.setObjectName("ShotList")
         self.list.setUniformItemSizes(True)
@@ -2239,12 +2227,7 @@ class PageScreenshot(QWidget):
         self.list.itemDoubleClicked.connect(self._on_dblclick)
         self.list.currentItemChanged.connect(self._on_current_changed)   # ★ 选中→右侧预览
         vb_log.addWidget(self.list)
-        row2.addWidget(gb_log, 3)
-
-        gb_prev = make_card("CardShotPreview")
-        vb_prev = QVBoxLayout(gb_prev)
-        vb_prev.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        install_card_title(gb_prev, vb_prev, "截图预览")
+        vb_prev = self._section(row2, "CardShotPreview", "截图预览", "preview", 1)
         self.preview = PreviewLabel()
         vb_prev.addWidget(self.preview, 1)
         self.lbl_preview_meta = QLabel()
@@ -2260,12 +2243,14 @@ class PageScreenshot(QWidget):
         self.lbl_preview_meta.setProperty("typo", "muted")
         self.lbl_preview_meta.setVisible(False)
         vb_prev.addWidget(self.lbl_preview_meta)
-        row2.addWidget(gb_prev, 2)
+        self.refresh_theme()
 
         # 初始日志
         ensure_dir(self.path.text())
         self._log(f"📁 初始路径：{self.path.text()}")
         self._log("⏹️ 当前截图监听未启用（空闲）")
+
+        self.list.setCurrentRow(-1)
 
         # 信号与监听
         self._sig = _Signal()
@@ -2274,7 +2259,7 @@ class PageScreenshot(QWidget):
         # 默认热键：Alt + A（单修饰键，避开 Ctrl+字母 的常见冲突）
         self._check_radio(self.mod_group, "Alt")
         self._check_radio(self.key_group, "A")
-        self.hotkey = self._current_hotkey()
+        self._sync_hotkey()
         self._hotkey_registered = False
         self._hotkey_filter = None  # type: _ShotHotkeyFilter | None
         self._hotkey_id = _SHOT_HOTKEY_ID
@@ -2329,7 +2314,7 @@ class PageScreenshot(QWidget):
         key = str(d.get("hotkey_key") or "A")
         self._check_radio(self.mod_group, mod)
         self._check_radio(self.key_group, key)
-        self.hotkey = self._current_hotkey()
+        self._sync_hotkey()
 
         if "auto_edit" in d:
             self.chk_edit.setChecked(bool(d.get("auto_edit")))
@@ -2351,8 +2336,35 @@ class PageScreenshot(QWidget):
 
     def refresh_theme(self, *_):
         """重刷本页控件级样式（QSS 选择器覆盖不到的部分）。"""
-        if hasattr(self, "_key_sep"):
-            self._key_sep.setStyleSheet(f"background: {tk('border')};")
+        for card in self._shot_cards:
+            restyle_card_frame(card)
+        dark = theme.is_dark
+        fg = "#f5f6fb" if dark else "#202431"
+        muted = "#b5bac9" if dark else "#535d70"
+        line = "rgba(255,255,255,28)" if dark else "rgba(30,42,65,32)"
+        fill = "rgba(255,255,255,17)" if dark else "rgba(38,69,115,12)"
+        accent = "#73bbff" if dark else "#0067c8"
+        self.setStyleSheet(f"""
+            QLabel#ShotCaption {{ color:{fg}; font-size:16px; font-weight:600; background:transparent; }}
+            QLabel#ShotHint {{ color:{muted}; font-size:13px; background:transparent; }}
+            QLabel#ShotShortcut {{ color:{accent}; font-size:14px; font-weight:600; background:transparent; }}
+            QFrame#ShotRule {{ background:{line}; border:none; }}
+            QPushButton#ShotChoice, QPushButton#ShotNow {{
+                background:{fill}; color:{fg}; border:1px solid {line}; border-radius:7px;
+                padding:0; min-width:0; min-height:30px; max-height:30px; font-size:13px; font-weight:600;
+            }}
+            QPushButton#ShotChoice:hover {{ background:{line}; }}
+            QPushButton#ShotChoice:checked, QPushButton#ShotNow {{
+                background:#0879e7; color:white; border-color:#0a84ff;
+            }}
+            QPushButton#ShotNow:hover {{ background:#0a84ff; }}
+            QPushButton#ShotNow:pressed {{ background:#0066cd; }}
+            QPushButton#ShotChoice:focus, QPushButton#ShotNow:focus {{ border-color:{accent}; }}
+            QListWidget#ShotList {{ background:transparent; border:none; padding:0; }}
+            QListWidget#ShotList::item {{ border:none; border-radius:6px; padding:5px 7px; }}
+            QListWidget#ShotList::item:hover {{ background:{fill}; }}
+            QListWidget#ShotList::item:selected {{ background:rgba(10,132,255,48); color:{fg}; }}
+        """)
         if hasattr(self, "path"):
             restyle_folder_path_edit(self.path, getattr(self, "_path_icon_action", None))
         if hasattr(self, "preview"):
@@ -2514,7 +2526,7 @@ class PageScreenshot(QWidget):
         self._set_main_close_frozen(False)
 
     def _on_hotkey_changed(self, *_):
-        self.hotkey = self._current_hotkey()
+        self._sync_hotkey()
         if self.checkbox_enable.isChecked():
             self._bind_hotkey()
             if self._hotkey_registered:

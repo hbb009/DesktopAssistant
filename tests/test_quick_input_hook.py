@@ -37,11 +37,89 @@ class ComposerTests(unittest.TestCase):
         self.assertTrue(self.press(73))
         self.send.assert_not_called()
 
+    def test_candidate_mirror(self):
+        from pages.page_quick_input import PageQuickInput
+        engine = Mock()
+        engine.option.return_value = False
+        engine.recent.side_effect = lambda key, fallback=None: fallback
+        engine.similar.return_value = ([], [])
+        engine.candidates.return_value = list("你尼泥拟呢腻逆妮倪霓匿")
+        page = self.c.page = PageQuickInput(engine)
+        self.addCleanup(page.close)
+        page.editor.setPlainText("原文")
+        self.c.window.present = Mock()
+        del self.c._render  # 使用真实的延迟渲染，保留模拟的系统接口。
+        self.ni()
+        self.app.processEvents()
+        self.assertEqual(page.status.text(), "ni")
+        self.assertEqual(page.choices[0].toolTip(), "你")
+        self.c._click_turn(True)
+        self.app.processEvents()
+        self.assertEqual(page.choices[0].toolTip(), "霓")
+        self.press(h.VK_ESCAPE)
+        self.app.processEvents()
+        self.assertIsNone(page.direct_preview)
+        self.ni()
+        self.press(h.VK_SPACE)
+        self.app.processEvents()
+        self.assertIsNone(page.direct_preview)
+        self.assertEqual(page.external_count, 1)
+        self.assertEqual(page.editor.toPlainText(), "原文")
+
     def test_space(self):
         self.ni()
         self.press(h.VK_SPACE)
         self.send.assert_called_once_with("你")
+        self.c.page.engine.learn.assert_not_called()
+        self.app.processEvents()
+        self.c.page.engine.learn.assert_called_once_with("ni", "你", "混输", True)
+
+    def test_stop_flushes_learning(self):
+        self.ni()
+        self.press(h.VK_SPACE)
+        self.c.stop()
+        self.app.processEvents()
         self.c.page.engine.learn.assert_called_once()
+
+    def test_slow_focus_does_not_queue_or_reuse_a_late_result(self):
+        import threading
+        started, release = threading.Event(), threading.Event()
+        def slow(hwnd):
+            started.set()
+            release.wait(2)
+            return {"editable": True, "hwnd": hwnd}
+        with patch.object(h, "_uia_client"), patch.object(h, "probe_caret", side_effect=slow):
+            worker = h._FocusWorker()
+            try:
+                self.assertIsNone(worker.query(1, 0.01))
+                self.assertTrue(started.wait(1))
+                self.assertIsNone(worker.query(2, 0.01))
+                release.set()
+                self.assertTrue(worker.busy.acquire(timeout=1))
+                worker.busy.release()
+                self.assertEqual(worker.query(3, 1)["hwnd"], 3)
+            finally:
+                release.set()
+                worker.stop()
+                worker.thread.join(1)
+            self.assertFalse(worker.thread.is_alive())
+
+    @patch.object(h, "probe_caret", return_value=None)
+    def test_timeout_then_password_never_commits(self, native):
+        self.ni()
+        del self.c._editable
+        self.c.layout.ensure = Mock(return_value=True)
+        def pid(hwnd, out):
+            out._obj.value = 9999999
+            return 1
+        self.api.GetWindowThreadProcessId.side_effect = pid
+        self.c._focus_worker = Mock()
+        self.c._focus_worker.query.side_effect = [None, {"editable":True, "password":True}]
+        self.press(h.VK_SPACE)
+        self.assertEqual(self.c.code, "ni")
+        self.press(h.VK_SPACE)
+        self.assertFalse(self.c.code)
+        self.send.assert_not_called()
 
     def test_back_escape(self):
         self.ni()
@@ -94,6 +172,22 @@ class ComposerTests(unittest.TestCase):
         self.assertFalse(self.press(65))
         self.assertFalse(self.press(h.VK_SPACE))
         self.assertTrue(self.press(65))
+
+    def test_caps_lock_alone_keeps_chinese(self):
+        self.api.GetKeyState.return_value = 1
+        self.ni()
+        self.assertTrue(self.press(h.VK_SPACE))
+        self.assertIsNone(self.c.english_at)
+
+    def test_shift_symbol_does_not_start_english(self):
+        self.press(0xA1)
+        self.api.GetAsyncKeyState.side_effect = lambda vk: 32768 if vk == h.VK_SHIFT else 0
+        self.c.page.symbol_output.return_value = "!"
+        self.press(ord("1"))
+        self.press(0xA1, msg=h.WM_KEYUP)
+        self.api.GetAsyncKeyState.side_effect = None
+        self.assertIsNone(self.c.english_at)
+        self.ni()
 
     def test_literal_paging_keys(self):
         for shift in (False, True):

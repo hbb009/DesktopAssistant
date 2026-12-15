@@ -80,6 +80,37 @@ class LearningTests(unittest.TestCase):
             self.page.turn(1)
         self.page.choices[self.page.words.index(word)-self.page.offset].click()
 
+    def test_chinese_after_non_chinese_prefix(self):
+        for prefix in ("!", "123", "abc", "，", "Ａ", "3.14+"):
+            self.page.editor.setPlainText(prefix)
+            self.page.editor.moveCursor(self.page.editor.textCursor().End)
+            self.select("ni", "你")
+            self.assertEqual(self.page.editor.toPlainText(), prefix + "你")
+
+    def test_soft_keyboard_english_ends_at_boundary(self):
+        kb = self.page.keyboard
+        for right, end in ((True, Qt.Key_Space), (False, Qt.Key_Return)):
+            self.page.editor.clear()
+            (kb.right if right else kb.mods["shift"]).click()
+            kb.keys["a"].click()
+            kb.keys["b"].click()
+            self.assertTrue(self.page.temp_english.isChecked())
+            if end == Qt.Key_Return:
+                kb.enter.click()
+            else:
+                QTest.keyClick(self.page.editor, end)
+            self.assertFalse(self.page.temp_english.isChecked())
+            self.select("ni", "你")
+            self.assertEqual(self.page.editor.toPlainText(), ("ab " if right else "Ab\n") + "你")
+
+    def test_caps_and_shift_symbol_are_not_english(self):
+        self.page.soft_key(Qt.Key_1, "!", Qt.ShiftModifier)
+        self.page.soft_key(Qt.Key_N, "N")
+        self.page.soft_key(Qt.Key_I, "I")
+        self.assertEqual(self.page.code, "ni")
+        self.assertIn("你", self.page.words)
+        self.assertFalse(self.page.temp_english.isChecked())
+
     def test_exact_choice_survives_restart_and_shared_choice(self):
         self.engine.learn("ren", "人")
         self.select("r", "的")
@@ -110,6 +141,47 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(self.engine.candidates(code)[0], phrase)
         self.page.editor.undo()
         self.assertNotEqual(self.engine.candidates("ltms")[0], phrase)
+
+    def test_one_step_across_exact_prefix_and_page_boundary(self):
+        e = self.engine
+        e.add_custom_word("尸傀", ["sk"])
+        e.add_custom_word("可以", ["skny"])
+        def words():
+            return e.candidates("sk", "混输", True)
+        self.assertEqual(words()[:2], ["尸傀", "可以"])
+        self.select("sk", "可以")
+        self.assertEqual(words()[:2], ["可以", "尸傀"])
+        before = words()
+        target = before[10]
+        for i in range(10, 0, -1):
+            e.learn("sk", target, "混输", True)
+            before[i-1], before[i] = before[i], before[i-1]
+            self.assertEqual(words()[:11], before[:11])
+        e.learn("sk", target, "混输", True)
+        self.assertEqual(words()[:11], before[:11])
+        self.page.close()
+        e.db.close()
+        self.open_page()
+        self.assertEqual(self.engine.candidates("sk", "混输", True)[:11], before[:11])
+
+    def test_legacy_choice_undo_and_pin(self):
+        e = self.engine
+        e.add_custom_word("尸傀", ["sk"])
+        e.add_custom_word("可以", ["skny"])
+        with e.db:
+            e.db.execute("INSERT INTO learned(code,word,hits) VALUES('sk','可以',5)")
+            e.db.execute("INSERT INTO recent_choices VALUES('mode/混输/sk','可以')")
+        before = e.candidates("sk")
+        self.assertEqual(before[0], "可以")
+        self.assertEqual(e.candidates("sk"), before)
+        change = e.learn("sk", before[3])
+        self.assertEqual(e.candidates("sk")[2], before[3])
+        e.undo_choice(change)
+        self.assertEqual(e.candidates("sk"), before)
+        e.pin("sk", "尸傀")
+        for _ in range(3):
+            e.learn("sk", "可以")
+        self.assertEqual(e.candidates("sk")[:2], ["尸傀", "可以"])
 
     def test_boundaries_and_pin(self):
         for _ in range(2):

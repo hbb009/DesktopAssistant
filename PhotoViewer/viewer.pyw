@@ -83,12 +83,39 @@ def recycle_file(path):
         raise OSError('回收站失败 rc=%s' % rc)
 
 def reveal_file(path):
-    """新开一个资源管理器窗口，并选中这个文件。"""
+    """按完整文件标识定位当前图片，避免资源管理器拆分文件名中的逗号。"""
     path = os.path.abspath(path or '')
-    if not path or not os.path.isfile(path):
+    if not os.path.isfile(path):
         raise FileNotFoundError(path)
-    # /n 强制新窗口。已有同目录窗口时，单用 /select 会跳回旧窗口。
-    subprocess.Popen(['explorer', '/n,/select,', path])
+    shell = ctypes.WinDLL('shell32')
+    ole = ctypes.WinDLL('ole32')
+    ole.CoInitialize.argtypes = [ctypes.c_void_p]
+    ole.CoInitialize.restype = ctypes.c_long
+    ole.CoUninitialize.restype = None
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole.CoTaskMemFree.restype = None
+    parse = shell.SHParseDisplayName
+    parse.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                      wintypes.DWORD, ctypes.c_void_p]
+    parse.restype = ctypes.HRESULT
+    select_item = shell.SHOpenFolderAndSelectItems
+    select_item.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
+    select_item.restype = ctypes.HRESULT
+    pidl = ctypes.c_void_p()
+    initialized = ole.CoInitialize(None)
+    try:
+        parse(path, None, ctypes.byref(pidl), 0, None)
+        if not pidl.value:
+            raise OSError('无法解析图片路径')
+        # cidl=0 时传入文件本身的绝对 PIDL，系统打开父目录并选中它。
+        select_item(pidl, 0, None, 0)
+    except OSError:
+        subprocess.Popen('explorer.exe /select,"%s"' % path)
+    finally:
+        if pidl.value:
+            ole.CoTaskMemFree(pidl)
+        if initialized >= 0:
+            ole.CoUninitialize()
 
 def nkey(s):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r'(\d+)', s)]
@@ -326,7 +353,8 @@ def snap_hit(rel_x, rel_y, w, h, border, title_h, caption_on, zoomed, fullscreen
             return HTMAXBUTTON
         if w-b-3*CAP_W <= rel_x < w-b:
             return None
-        if w >= 480 and w-b-3*CAP_W-_ZoomStrip.WIDTH-8 <= rel_x < w-b-3*CAP_W:
+        tools = _ZoomStrip.visible_width(w)
+        if tools and w-b-3*CAP_W-tools-8 <= rel_x < w-b-3*CAP_W:
             return None
         return HTCAPTION
     return None
@@ -485,10 +513,17 @@ def save_win(x, y, w, h):
         pass
 
 class _ZoomStrip(tk.Canvas):
-    """分段缩放控件和独立的全屏按钮。"""
-    RANGES = ((0, 30), (30, 82), (82, 112), (120, 186))
+    """缩放、全屏和左右旋转。"""
+    RANGES = ((0, 30), (30, 82), (82, 112), (120, 186), (194, 226), (226, 258))
     WIDTH = RANGES[-1][1]
     HEIGHT = 26
+
+    @classmethod
+    def visible_width(cls, width):
+        # 竖图贴合窗口后仍能转回来。窄标题栏只显示最右侧旋转组。
+        if width >= 480:
+            return cls.WIDTH
+        return cls.WIDTH - cls.RANGES[4][0] if width >= 240 else 0
 
     def __init__(self, parent, actions):
         super().__init__(parent, width=self.WIDTH, height=self.HEIGHT, bg=TITLE_BG,
@@ -540,14 +575,14 @@ class _ZoomStrip(tk.Canvas):
             img = Image.new('RGB', (4*self.WIDTH, 4*self.HEIGHT), TITLE_BG)
             d = ImageDraw.Draw(img)
             ink = '#faf9fc'
-            for x, end in ((0,112), (120,186)):
+            for x, end in ((0,112), (120,186), (194,258)):
                 d.rounded_rectangle((4*x+2, 2, 4*end-3, 101), radius=46,
                                     fill='#48464d', outline='#65636a', width=3)
             if self.hot is not None:
                 left, right = self.RANGES[self.hot]
                 d.rounded_rectangle((4*left+4, 5, 4*right-5, 98), radius=42,
                                     fill='#797680' if key[1] else '#605e67')
-            for x in (30,82):
+            for x in (30,82,226):
                 d.line((4*x, 26, 4*x, 78), fill='#73717a', width=3)
             for x in (15,97):
                 d.rounded_rectangle((4*x-21,49,4*x+21,55), radius=3, fill=ink)
@@ -556,6 +591,13 @@ class _ZoomStrip(tk.Canvas):
                 for dy in (-1,1):
                     x, y = 550+dx*23, 52+dy*21
                     d.line([(x-dx*16,y),(x,y),(x,y-dy*16)], fill=ink, width=6)
+            # 以左右镜像的圆弧和箭头表示逆时针、顺时针。
+            for cx, direction in ((210, -1), (242, 1)):
+                x = cx * 4
+                start, end = (0, 298) if direction == 1 else (242, 540)
+                d.arc((x-24, 28, x+24, 76), start, end, fill=ink, width=6)
+                d.polygon([(x+direction*19, 38), (x+direction*1, 37),
+                           (x+direction*17, 20)], fill=ink)
             self.images[key] = ImageTk.PhotoImage(
                 img.resize((self.WIDTH,self.HEIGHT), Image.Resampling.LANCZOS), master=self)
         self.delete('all')
@@ -574,6 +616,7 @@ class Viewer:
         self._suppress_show = False
         self._shown_scale = 1.0
         self._alpha = {}
+        self._turns = {}
         self.exts, self.pierce, self.lock_scale, self.auto_window = set(EXTS), 'stay', False, False
         self._fullscreen = False
         self._max = False
@@ -872,7 +915,8 @@ class Viewer:
         _ZoomStrip(self.zoom_tools, (
             lambda: self.setzoom(self._shown_scale / 1.15), self.actual_size,
             lambda: self.setzoom(self._shown_scale * 1.15), self.fs,
-        )).pack()
+            lambda: self.rotate(-1), lambda: self.rotate(1),
+        )).place(relx=1, anchor="ne")
         self._layout_title(TITLE)
         lbl.bind('<ButtonPress-1>', self._press)
         lbl.bind('<B1-Motion>', self._motion)
@@ -890,8 +934,9 @@ class Viewer:
     def _title_span(self, bar_w):
         left = self._snap_border + 28
         right = self._snap_border + 3*CAP_W + 8
-        if bar_w >= 480:
-            right += self.zoom_tools.winfo_reqwidth() + 8
+        tools = _ZoomStrip.visible_width(bar_w)
+        if tools:
+            right += tools + 8
         # Keep the name centred when room permits, otherwise use the free span.
         if bar_w - 2*right >= 180:
             left = right
@@ -917,8 +962,9 @@ class Viewer:
         lbl.place_configure(x=left, y=0, width=avail, height=TITLE_H, anchor='nw', relx=0, rely=0)
 
     def _on_title_resize(self, e=None):
-        if self.title_bar.winfo_width() >= 480:
-            self.zoom_tools.place(relx=1, x=-self._snap_border-3*CAP_W-8, rely=.5, anchor="e")
+        tools = _ZoomStrip.visible_width(self.title_bar.winfo_width())
+        if tools:
+            self.zoom_tools.place(width=tools, height=_ZoomStrip.HEIGHT, relx=1, x=-self._snap_border-3*CAP_W-8, rely=.5, anchor="e")
         else:
             self.zoom_tools.place_forget()
         self._refresh_title()
@@ -1285,6 +1331,7 @@ class Viewer:
         """关掉 Pillow 占用，否则 Windows 删不掉正在看的文件。"""
         with self.lock:
             im = self.cache.pop(path, None)
+            self._turns.pop(path, None)
         self._alpha.pop(path, None)
         if im is not None:
             try:
@@ -1344,7 +1391,7 @@ class Viewer:
         return 'break'
 
     def reveal_current(self, e=None):
-        """F3：新开资源管理器窗口，并选中当前图片。"""
+        """F3：在资源管理器中选中当前图片。"""
         if not self.files or self.idx < 0 or self.idx >= len(self.files):
             self._set_status('没有图片')
             return 'break'
@@ -1426,11 +1473,33 @@ class Viewer:
         if im.mode not in ('RGB', 'RGBA'): im = im.convert('RGBA' if 'A' in im.getbands() or 'transparency' in im.info else 'RGB')
         im.load()
         with self.lock:
+            # 后台预读可能晚于前台旋转完成，不能覆盖当前方向。
+            if p in self.cache:
+                return self.cache[p]
+            turns = self._turns.get(p, 0)
+            if turns:
+                im = im.rotate(-90 * turns, expand=True)
             self.cache[p] = im
             if len(self.cache) > 5:
                 keep = {self.files[(self.idx + d) % len(self.files)] for d in (-1, 0, 1)}
                 for k in [k for k in self.cache if k not in keep][:len(self.cache) - 5]: self.cache.pop(k, None)
         return im
+
+    def rotate(self, step):
+        """仅调整当前图片的查看方向，不写入文件。正数为顺时针。"""
+        if not self.files:
+            return
+        path = self.files[self.idx]
+        try:
+            image = self.open_img(path).rotate(-90 * step, expand=True)
+        except OSError:
+            return
+        with self.lock:
+            self._turns[path] = (self._turns.get(path, 0) + step) % 4
+            self.cache[path] = image
+        self._ox = self._oy = 0.0
+        self._pan = None
+        self._present()
 
     def preload(self):
         if len(self.files) < 2: return

@@ -528,6 +528,10 @@ def _watch(station, servers, handle, mod):
     try:
         while not station.stop.wait(10):
             try:
+                station.expire_inbox()
+            except Exception:
+                log.exception("清理中转站过期内容失败")
+            try:
                 with station.db() as db:
                     db.execute(
                         "DELETE FROM devices WHERE last_seen<=?",

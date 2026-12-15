@@ -885,6 +885,7 @@ _USER_RECORD_EXACT = {
     "points_calc.txt",
     "pre_download.json",
     "pre_download.txt",
+    "failed_downloads.txt",
     "gallery_eh.txt",
     "gallery_hitomi.txt",
     "other_video.txt",
@@ -1123,8 +1124,10 @@ def _convert_pre_download_json_to_txt(src: str, dst_txt: str) -> bool:
             payload = json.load(f)
         if not isinstance(payload, dict):
             return False
-        from utils.pre_download_format import format_sectioned_txt, parse_legacy_queue
-        text = format_sectioned_txt(*parse_legacy_queue(payload))
+        from utils.pre_download_format import format_sectioned_txt, parse_legacy_queue, migrate_failures
+        items, failed, stamp = parse_legacy_queue(payload)
+        migrate_failures(dst_txt, failed)
+        text = format_sectioned_txt(items, stamp)
         parent = os.path.dirname(dst_txt)
         if parent:
             os.makedirs(parent, exist_ok=True)

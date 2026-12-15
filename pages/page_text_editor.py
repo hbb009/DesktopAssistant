@@ -17,10 +17,11 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme,
     tk,
     restyle_card_title,
-    restyle_card_frame,
+    restyle_card_frame, make_card,
     apply_btn_download,
     apply_medium_button,
     make_glyph_icon,
@@ -974,20 +975,18 @@ class PageTextEditor(QWidget):
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(8)
+        body.setSpacing(PAGE_COLUMN_GAP)
         page.addLayout(body, 1)
 
         # ══ 左 70%：编辑区 + 翻译 / 速存文本 / 复制 / 清空 ══════════════
-        left = QWidget()
-        left.setObjectName("TextEditorLeft")
-        left.setAttribute(Qt.WA_StyledBackground, True)
-        left.setStyleSheet("#TextEditorLeft{background:transparent;border:none;}")
+        left = make_card("TextEditorLeft")
+        self._func_cards.append(left)
         left.setMinimumWidth(0)
         left.setMinimumHeight(0)
         left.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         cve = QVBoxLayout(left)
-        cve.setContentsMargins(0, 0, 0, 0)
-        cve.setSpacing(4)
+        cve.setContentsMargins(10, 10, 10, 10)
+        cve.setSpacing(8)
 
         row_title = QHBoxLayout()
         row_title.setContentsMargins(0, 0, 0, 0)
@@ -1015,6 +1014,13 @@ class PageTextEditor(QWidget):
 
         self.editor = QTextEdit()
         self.editor.setObjectName("PasteContentEdit")
+        self.editor.setFrameShape(QFrame.NoFrame)
+        self.editor.setStyleSheet("""
+            QTextEdit#PasteContentEdit, QTextEdit#PasteContentEdit:focus {
+                background:transparent; border:none; padding:0;
+                selection-background-color:#0879e7; selection-color:white;
+            }
+        """)
         self.editor.setAcceptRichText(False)
         self.editor.setLineWrapMode(QTextEdit.WidgetWidth)
         self.editor.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1095,18 +1101,16 @@ class PageTextEditor(QWidget):
         right.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
-        rv.setSpacing(4)
+        rv.setSpacing(PAGE_ROW_GAP)
 
         # —— 1) 操作记录 ——
-        card_log = QWidget()
-        card_log.setObjectName("CardTextEditorLog")
-        card_log.setAttribute(Qt.WA_StyledBackground, True)
-        card_log.setStyleSheet("#CardTextEditorLog{background:transparent;border:none;}")
+        card_log = make_card("CardTextEditorLog")
+        self._func_cards.append(card_log)
         card_log.setMinimumHeight(0)
         card_log.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         cv3 = QVBoxLayout(card_log)
-        cv3.setContentsMargins(0, 0, 0, 0)
-        cv3.setSpacing(2)
+        cv3.setContentsMargins(10, 10, 10, 8)
+        cv3.setSpacing(6)
         cv3.addWidget(self._section_title("操作记录"), 0, Qt.AlignLeft)
         self.log = QListWidget()
         self.log.setObjectName("SimpleRecordList")

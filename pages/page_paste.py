@@ -39,6 +39,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP, add_page_divider,
     theme, tk, apply_btn_download, make_card,
     sp,
 )
@@ -1871,14 +1872,14 @@ class PagePaste(QWidget):
         page = QVBoxLayout(self)
         # 与系统总览一致：ContentRoot 已有左右内边距，页面不再叠第二层
         page.setContentsMargins(0, 0, 0, 0)
-        page.setSpacing(12)
+        page.setSpacing(PAGE_ROW_GAP)
         self.clipboard_panel = self._build_clipboard_panel()
         page.addWidget(self.clipboard_panel, 28)
         page.addWidget(self._build_entry_panel(), 44)
         page.addWidget(self._build_warehouse_panel(), 56)
 
     def _build_clipboard_panel(self) -> QWidget:
-        box = make_card("CardPasteClipboard", borderless=True)
+        box = make_card("CardPasteClipboard")
         box.setAccessibleName("剪贴板")
 
         controls = _transparent_bg(QWidget())
@@ -1886,17 +1887,6 @@ class PagePaste(QWidget):
         options = QVBoxLayout(controls)
         options.setContentsMargins(0, 0, 0, 0)
         options.setSpacing(3)
-        self.whitelist_switch = _AssistWatchButton()
-        self.whitelist_switch.setObjectName("ClipboardWhitelistSwitch")
-        self.whitelist_switch.setFocusPolicy(Qt.StrongFocus)
-        self.whitelist_switch.setAccessibleName("白名单")
-        row = QHBoxLayout()
-        row.addWidget(self.whitelist_switch)
-        row.addWidget(QLabel("白名单"), 1)
-        options.addLayout(row)
-        hint = QLabel("开启：匹配的链接加入预下载。\n关闭：只记录，不加入预下载。")
-        self.whitelist_switch.setAccessibleDescription(hint.text())
-        options.addWidget(hint)
         owner_row = QHBoxLayout()
         owner_row.setSpacing(5)
         owner_icon = QLabel()
@@ -1904,10 +1894,9 @@ class PagePaste(QWidget):
         owner_row.addWidget(owner_icon)
         owner_row.addWidget(QLabel("左侧菜单 · 剪贴板"), 1)
         options.addLayout(owner_row)
-        owner_hint = QLabel("点亮：记录复制的文本和 F7 选区。\n灰色：不记录，白名单也不生效。")
+        owner_hint = QLabel("点亮：记录复制的文本和 F7 选区。\n白名单入队由下载助手独立控制。")
         options.addWidget(owner_hint)
-        for label in (hint, owner_hint):
-            label.setStyleSheet("background:transparent;border:none;font-size:12px;")
+        owner_hint.setStyleSheet("background:transparent;border:none;font-size:12px;")
         options.addStretch()
 
         self.clipboard_history = QListView()
@@ -1933,11 +1922,11 @@ class PagePaste(QWidget):
         divider.setFixedWidth(1)
         divider.setStyleSheet("background: palette(mid); border: none;")
         body = QHBoxLayout(box)
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(6)
+        body.setContentsMargins(12, 8, 12, 8)
+        body.setSpacing(0)
         controls.setFixedWidth(max(218, options.sizeHint().width() + 4))
         body.addWidget(controls)
-        body.addWidget(divider)
+        add_page_divider(body, divider, PAGE_COLUMN_GAP)
         body.addWidget(self.clipboard_history, 1)
         return box
 
@@ -1948,12 +1937,12 @@ class PagePaste(QWidget):
           左 75%：主题和内容
           右 25%：颜色 → 保存 → 辅助粘贴，整列顶对齐
         """
-        box = make_card("CardPasteEntry", borderless=True)
+        box = make_card("CardPasteEntry")
         box.setAccessibleName("录入")
         box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         form = QVBoxLayout(box)
-        form.setContentsMargins(0, 0, 0, 0)  # 无卡内边距，外框感一并去掉
+        form.setContentsMargins(12, 9, 12, 10)
         form.setSpacing(8)
 
         # 状态提示单独一行，高度固定。没有新内容时也显示一句说明，避免忽隐忽现把画面顶下去。
@@ -1964,7 +1953,7 @@ class PagePaste(QWidget):
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(12)  # 中间 12px 分隔
+        body.setSpacing(PAGE_COLUMN_GAP)
         # 不要 AlignTop：否则左侧 Expanding 也不吃满高度，内容框会跟着 sizeHint 变高
 
         # ── 左 75%：主题 + 内容（标签并入 placeholder，不占侧栏宽度）────────
@@ -2332,18 +2321,17 @@ class PagePaste(QWidget):
             watch.update()
 
     def _build_warehouse_panel(self) -> QWidget:
-        box = make_card("CardPasteWarehouse", borderless=True)
+        box = make_card("CardPasteWarehouse")
         box.setAccessibleName("仓库")
 
         outer = QVBoxLayout(box)
-        # 外框去掉后不再留功能卡内边距，和上面的剪贴板、录入区对齐。
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(12, 10, 12, 10)
         outer.setSpacing(8)
 
         # 工具条：左 50% 七色筛选 | 右 50% 搜索 + 取消 + 计数
         tool = QHBoxLayout()
         tool.setContentsMargins(0, 0, 0, 0)
-        tool.setSpacing(12)
+        tool.setSpacing(PAGE_COLUMN_GAP)
 
         left_tool = _transparent_bg(QWidget())
         left_l = QHBoxLayout(left_tool)
@@ -2589,9 +2577,9 @@ class PagePaste(QWidget):
     def _whitelist_plat_name(self, text: str) -> str:
         """命中预下载白名单时返回平台显示名（抖音 / B站 …），未命中空串。"""
         raw = text or ""
-        if not self.whitelist_switch.isChecked() or "https://" not in raw.lower():
-            return ""
         mw = self._main_window()
+        if not getattr(mw, "_clipboard_whitelist_enabled", False) or "https://" not in raw.lower():
+            return ""
         detect = getattr(mw, "_detect_pre_download_platform", None) if mw is not None else None
         if not callable(detect):
             return ""

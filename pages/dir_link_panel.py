@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
 )
 
 from styles.style_all import (
+    PAGE_ROW_GAP,
     TEXT_STYLE,
     LINEEDIT_STYLE,
     install_card_title,
@@ -23,6 +24,7 @@ from styles.style_all import (
     apply_transparent_surface,
     theme,
     tk,
+    CARD_TOP_GAP,
     CARD_LEFT_GAP,
     CARD_RIGHT_GAP,
     CARD_BOTTOM_GAP,
@@ -70,13 +72,13 @@ class DirLinkPanel(QWidget):
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
+        lay.setSpacing(PAGE_ROW_GAP)
 
         form = make_card("CardDirLinkCreate")
         self._cards.append(form)
         form_lay = QVBoxLayout(form)
         form_lay.setSpacing(CARD_TITLE_BODY_GAP)
-        form_lay.setContentsMargins(CARD_LEFT_GAP, 0, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+        form_lay.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         self._theme_titles.append(install_card_title(form, form_lay, "新建映射"))
 
         body = QWidget()
@@ -144,7 +146,7 @@ class DirLinkPanel(QWidget):
         log_card = make_card("CardDirLinkLog")
         self._cards.append(log_card)
         log_lay = QVBoxLayout(log_card)
-        log_lay.setContentsMargins(CARD_LEFT_GAP, 0, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+        log_lay.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         log_lay.setSpacing(CARD_TITLE_BODY_GAP)
         self._theme_titles.append(install_card_title(log_card, log_lay, "映射记录"))
         self.list = QListWidget()

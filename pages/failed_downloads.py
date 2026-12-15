@@ -1,0 +1,364 @@
+"""下载助手的失败记录列表。原始文本保存在 userdata/failed_downloads.txt。"""
+from functools import partial
+from html import escape
+
+from PyQt5.QtCore import Qt, QMimeData, QUrl, QTimer
+from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtWidgets import (
+    QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QMenu, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+)
+from styles.style_all import theme
+from utils.pre_download import PLAT_LABEL
+from utils.pre_download_format import normalize_line, read_failures
+
+
+class _Line(QLabel):
+    def __init__(self, text, role):
+        super().__init__()
+        self.original = text
+        self.setObjectName(role)
+        self.setTextFormat(Qt.PlainText)
+        self.setToolTip("<qt>" + escape(text) + "</qt>")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.original, Qt.ElideRight, self.width()))
+
+
+def _button(text, fn, role="plain"):
+    b = QPushButton(text)
+    b.setProperty("role", role)
+    b.setCursor(Qt.PointingHandCursor)
+    b.setFixedHeight(30)
+    b.clicked.connect(lambda _checked=False: fn())
+    return b
+
+
+class FailedDownloads(QWidget):
+    PAGE_SIZE = 20
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("Failures")
+        self._completed = set()
+        self._display_order = []
+        self.index = 0
+        self.signature = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 10, 16, 8)
+        layout.setSpacing(6)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        warning = QLabel("⚠")
+        warning.setStyleSheet("color:#e3ae60;font-size:18px;")
+        top.addWidget(warning)
+        title = QLabel("无法处理")
+        title.setObjectName("Heading")
+        top.addWidget(title)
+        self.count = QLabel()
+        self.count.setObjectName("Count")
+        self.count.setFixedHeight(22)
+        top.addWidget(self.count)
+        top.addStretch()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索链接或分享文字")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(110)
+        self.search.setMaximumWidth(260)
+        self.search.setFixedHeight(32)
+        self.filter_timer = QTimer(self, singleShot=True, interval=150)
+        self.filter_timer.timeout.connect(self._filter)
+        self.search.textChanged.connect(lambda _: self.filter_timer.start())
+        top.addWidget(self.search, 1)
+        top.addWidget(_button("刷新", self.reload))
+        top.addWidget(_button("打开文件", self._open_file))
+        self.more = _button("•••", self._more_menu)
+        self.more.setAccessibleName("更多操作")
+        top.addWidget(self.more)
+        layout.addLayout(top)
+        single = QHBoxLayout()
+        single.setSpacing(8)
+        self.force_input = QLineEdit()
+        self.force_input.setObjectName("ForceInput")
+        self.force_input.setPlaceholderText("输入或粘贴单条链接或分享文字，点击右侧按钮下载")
+        self.force_input.setClearButtonEnabled(True)
+        self.force_input.setFixedHeight(32)
+        self.force_button = _button("强制下载", self._force_download, "primary")
+        self.force_button.setFixedHeight(32)
+        single.addWidget(self.force_input, 1)
+        single.addWidget(self.force_button)
+        layout.addLayout(single)
+        self.scroller = QScrollArea()
+        self.scroller.setFrameShape(QFrame.NoFrame)
+        self.scroller.setWidgetResizable(True)
+        self.scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroller.viewport().setAutoFillBackground(False)
+        layout.addWidget(self.scroller, 1)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(10)
+        self._can_clear = False
+        self.feedback = QLabel()
+        self.feedback.hide()
+        self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        bottom.addWidget(self.feedback, 1)
+        self.prev = _button("上一页", lambda: self._turn(-1))
+        self.page = QLabel()
+        self.next = _button("下一页", lambda: self._turn(1))
+        for w in (self.prev, self.page, self.next):
+            bottom.addWidget(w)
+        layout.addLayout(bottom)
+        self.message_timer = QTimer(self, singleShot=True, interval=4200)
+        self.message_timer.timeout.connect(self.feedback.hide)
+        theme.changed.connect(self.refresh_theme)
+        self.refresh_theme()
+
+    def refresh_theme(self, *_):
+        dark = theme.is_dark
+        ink, muted = ("#eff3fb", "#aab6cc") if dark else ("#192438", "#53637b")
+        panel = "rgba(255,255,255,14)" if dark else "rgba(255,255,255,205)"
+        edge = "rgba(164,181,210,45)" if dark else "rgba(45,72,119,36)"
+        blue = "#8bbdff" if dark else "#145aba"
+        red = "#ffa19a" if dark else "#ad332b"
+        self.setStyleSheet(f"""
+          QScrollArea, QWidget#Rows {{background:transparent;border:none;}}
+          QLabel {{border:none;background:transparent;color:{muted};font-size:12px;}}
+          QLabel#Heading {{font-size:16px;font-weight:700;color:{ink};}}
+          QLabel#Count, QLabel#Platform {{font-size:12px;color:{blue};font-weight:600;
+             background:rgba(50,136,255,31);border-radius:8px;padding:2px 8px;}}
+          QLabel#Detail {{font-size:13px;color:{ink};}}
+          QFrame#Entry QPushButton {{font-size:12px;padding:0 9px;border-radius:7px;}}
+          QLabel#Empty {{font-size:15px;color:{muted};}}
+          QLineEdit {{background:{panel};color:{ink};border:1px solid {edge};padding:0 10px;
+             border-radius:10px;font-size:13px;}}
+          QLineEdit:focus {{border:1px solid #428fff;}}
+          QPushButton {{font-size:13px;color:{ink};background:{panel};padding:0 10px;
+             border-radius:9px;border:1px solid {edge};font-weight:500;}}
+          QPushButton:hover {{background:rgba(87,144,239,47);}}
+          QPushButton[role="primary"] {{font-weight:600;}}
+          QPushButton[role="primary"]:hover {{background:rgba(84,145,245,55);}}
+          QPushButton[role="danger"] {{color:{red};background:transparent;border:none;}}
+          QPushButton[role="danger"]:hover {{background:rgba(241,91,81,30);}}
+          QLabel#Count {{color:{"#efbd83" if dark else "#945815"};background:rgba(204,140,60,34);}}
+          QPushButton[role="primary"] {{background:rgba(84,145,245,34);color:{blue};border:1px solid rgba(84,145,245,55);}}
+          QFrame#Entry {{background:transparent;border:none;border-bottom:1px solid {edge};border-radius:0;}}
+          QFrame#Entry QPushButton {{background:transparent;border:none;padding:0 5px;}}
+          QFrame#Entry QPushButton:hover {{background:{panel};}}
+          QFrame#Entry:disabled {{background:transparent;}}
+          QLabel#Detail:disabled, QLabel#Platform:disabled {{color:{muted};}}
+          QPushButton[role="primary"]:disabled, QPushButton:disabled {{color:{muted};background:transparent;border:1px solid {edge};}}
+        """)
+
+    def notice(self, text):
+        self.feedback.setText(text)
+        self.feedback.show()
+        self.message_timer.start()
+
+    def _more_menu(self):
+        menu = QMenu(self)
+        clear = menu.addAction("清空失败记录")
+        clear.setEnabled(self._can_clear)
+        if menu.exec_(self.more.mapToGlobal(self.more.rect().bottomLeft())) == clear:
+            self._clear()
+        menu.deleteLater()
+
+    def _filter(self):
+        self.index = 0
+        self.refresh()
+
+    def _turn(self, delta):
+        self.index += delta
+        self.refresh()
+
+    def reload(self):
+        store = getattr(self.window(), "_pre_dl_store", None)
+        if store is None:
+            return
+        try:
+            store.failed = read_failures(store.failed_path)
+        except (OSError, UnicodeError) as exc:
+            QMessageBox.warning(self, "无法刷新", str(exc))
+            return
+        self.signature = None
+        self.refresh()
+        self.notice("已刷新")
+
+    def _open_file(self):
+        path = self.window()._pre_dl_store.failed_path
+        if not path.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.notice("无法打开记录文件")
+        else:
+            self.notice("修改文件后请点刷新")
+
+    def _copy(self, text):
+        from ui_main import _HISTORY_COPY_MIME
+        data = QMimeData()
+        data.setText(text)
+        data.setData(_HISTORY_COPY_MIME, b"1")
+        QApplication.clipboard().setMimeData(data)
+        self.notice("已复制")
+
+    def _force_download(self):
+        line = normalize_line(self.force_input.text())
+        if not line:
+            self.force_input.setFocus()
+            self.notice("请粘贴一条链接或分享文字")
+            return
+        win = self.window()
+        status = win.retry_failed_download(line, pasted=True)
+        if status:
+            self.notice(status)
+
+    def _retry(self, line):
+        status = self.window().retry_failed_download(line)
+        if status:
+            self.notice(status)
+
+    def _delete(self, line):
+        store = self.window()._pre_dl_store
+        if line == getattr(self.window(), "_failed_retry_url", ""):
+            return
+        try:
+            store.remove_failure(line)
+        except (OSError, UnicodeError) as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
+            return
+        self.refresh()
+        self.notice("已删除这条记录")
+
+    def _clear(self):
+        store = self.window()._pre_dl_store
+        snapshot = tuple(store.failed)
+        answer = QMessageBox.question(self, "清空失败记录",
+            f"确认删除全部 {len(snapshot)} 条失败记录？已下载的文件不受影响。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        if snapshot != tuple(store.failed) or getattr(self.window(), "_failed_retry_url", ""):
+            self.notice("记录已变化，请核对后再操作")
+            return
+        try:
+            store.clear_failures()
+        except (OSError, UnicodeError) as exc:
+            QMessageBox.warning(self, "清空失败", str(exc))
+            return
+        self._completed.clear()
+        self.refresh()
+        self.notice("已清空")
+
+    def mark_completed(self, line):
+        # 文件已更新，只在这一次浏览中保留原位。
+        if self.isVisible() and line in self._display_order:
+            self._completed.add(line)
+
+    def hideEvent(self, event):
+        if not event.spontaneous():
+            self._completed.clear()
+            self._display_order.clear()
+            self.signature = None
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def refresh(self):
+        win = self.window()
+        store = getattr(win, "_pre_dl_store", None)
+        if store is None:
+            return
+        if store._load_error:
+            self.feedback.show()
+            self.feedback.setText("数据读取失败，请核对文件后重启")
+            self.feedback.setToolTip(store._load_error)
+        query = self.search.text().strip().casefold()
+        retry = getattr(win, "_failed_retry_url", "")
+        self.force_input.setReadOnly(bool(retry))
+        self.force_button.setEnabled(not retry)
+        self.force_button.setText("下载中…" if retry and getattr(win, "_failed_retry_pasted", False) else "强制下载")
+        self._completed.difference_update(store.failed)
+        if self._completed:
+            # 保留成功行的相对位置，新失败仍排在最前，手动删除立即生效。
+            current = self._completed.union(store.failed)
+            previous = set(self._display_order)
+            self._display_order = (
+                [s for s in reversed(store.failed) if s not in previous]
+                + [s for s in self._display_order if s in current]
+            )
+        else:
+            self._display_order = list(reversed(store.failed))
+        rows = [s for s in self._display_order if query in s.casefold()]
+        total = len(self._display_order)
+        n = len(rows)
+        pages = max(1, (n + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+        self.index = max(0, min(self.index, pages - 1))
+        start = self.index * self.PAGE_SIZE
+        visible = rows[start:start + self.PAGE_SIZE]
+        key = (tuple(visible), self.index, n, total, retry, query, frozenset(self._completed))
+        if self.signature == key:
+            return
+        self.signature = key
+        self.count.setText(f"{n} / {total}" if query else str(n))
+        self._can_clear = bool(store.failed) and not retry and not query
+        self.page.setText(f"{self.index + 1} / {pages}")
+        self.prev.setEnabled(self.index > 0)
+        self.next.setEnabled(self.index + 1 < pages)
+        for control in (self.page, self.prev, self.next):
+            control.setVisible(pages > 1)
+        content = QWidget()
+        content.setObjectName("Rows")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 6, 0)
+        layout.setSpacing(4)
+        if not rows:
+            empty = QLabel("没有匹配的记录" if query else "暂无失败记录")
+            empty.setObjectName("Empty")
+            empty.setAlignment(Qt.AlignCenter)
+            layout.addWidget(empty, 1)
+        else:
+            for line in visible:
+                layout.addWidget(self._row(win, line, retry))
+            layout.addStretch()
+        scroll = self.scroller.verticalScrollBar()
+        old_y = scroll.value() if getattr(self, "_previous_view", None) == (self.index, query) else 0
+        prev = self.scroller.takeWidget()
+        self._previous_view = self.index, query
+        self.scroller.setWidget(content)
+        content.setAutoFillBackground(False)
+        if prev is not None:
+            prev.deleteLater()
+        scroll.setValue(old_y)
+
+    def _row(self, win, line, retry):
+        card = QFrame()
+        card.setObjectName("Entry")
+        row = QHBoxLayout(card)
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(6)
+        try:
+            platform = win._detect_pre_download_platform(line) or win.page_douyin._batch_platform_for(line)
+        except ValueError:
+            platform = ""
+        badge = QLabel(PLAT_LABEL.get(platform, "未识别"))
+        badge.setObjectName("Platform")
+        badge.setAlignment(Qt.AlignCenter)
+        badge.setFixedWidth(74)
+        row.addWidget(badge)
+        row.addWidget(_Line(line, "Detail"), 1)
+        active = line == retry
+        done = line in self._completed
+        caption = "已下载" if done else "下载中…" if active else "重试"
+        run = _button(caption, partial(self._retry, line), "primary")
+        run.setFixedWidth(64)
+        run.setEnabled(not retry)
+        copy = _button("复制", partial(self._copy, line))
+        remove = _button("删除", partial(self._delete, line), "danger")
+        card.setEnabled(not (active or done))
+        for button in (run, copy, remove):
+            button.setFixedHeight(26)
+            row.addWidget(button)
+        card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        return card
+

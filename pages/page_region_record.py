@@ -21,25 +21,23 @@ from PyQt5.QtGui import (
     QPainter, QColor, QPen, QFont, QPixmap, QBrush, QPolygon, QPainterPath,
 )
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QSizePolicy,
     QListWidget, QListWidgetItem, QApplication,
     QMessageBox, QAbstractItemView,
 )
 
 from styles.style_all import (
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     TEXT_STYLE,
-    install_card_title,
+    theme,
     make_card,
     restyle_card_frame,
     apply_medium_button,
     apply_simple_record,
-    CARD_LEFT_GAP,
-    CARD_TOP_GAP,
-    CARD_RIGHT_GAP,
-    CARD_BOTTOM_GAP,
     tk,
     message_box_info, message_box_warn,
 )
+from styles.tool_widgets import ToolSwitch, tool_icon, paint_tool_empty
 from utils.region_recorder import (
     RegionRecorder,
     REGION_RECORD_SUBDIR,
@@ -1050,6 +1048,19 @@ class _RecordRow(QWidget):
 # ============================================================
 # 页面
 # ============================================================
+class _RecordingList(QListWidget):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.count():
+            paint_tool_empty(self.viewport(), "preview", "录制完成后，在这里查看和播放视频")
+
+
+class _PathLabel(QLabel):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideMiddle, self.width()))
+
+
 class PageRegionRecord(QWidget):
     # 侧栏录制状态圆标：True=录制中（圆心红点）/ False=空闲（红点消失）
     recording_changed = pyqtSignal(bool)
@@ -1096,133 +1107,135 @@ class PageRegionRecord(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)
+        root.setSpacing(PAGE_ROW_GAP)
+        top = QHBoxLayout()
+        top.setSpacing(PAGE_COLUMN_GAP)
+        root.addLayout(top)
 
-        # ── 第一排 ──
-        row1 = QHBoxLayout()
-        root.addLayout(row1)
-
-        card_rec = make_card("CardRegionRec")
-        vb = QVBoxLayout(card_rec)
-        vb.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        install_card_title(card_rec, vb, "区域录屏")
-
-        btn_row = QHBoxLayout()
-        self.btn_start = QPushButton("开始录制")
-        apply_medium_button(self.btn_start)
-        self.btn_start.setCursor(Qt.PointingHandCursor)
-        self.btn_start.clicked.connect(self._on_primary_click)
-        btn_row.addWidget(self.btn_start)
-
-        self.btn_clear_region = QPushButton("清除录制区域")
-        apply_medium_button(self.btn_clear_region)
-        self.btn_clear_region.setCursor(Qt.PointingHandCursor)
-        self.btn_clear_region.clicked.connect(self._clear_default_region)
-        btn_row.addWidget(self.btn_clear_region)
-        btn_row.addStretch()
-        vb.addLayout(btn_row)
-
-        self.lbl_region = QLabel("默认区域：未设定")
-        self.lbl_region.setStyleSheet(TEXT_STYLE_T)
-        self.lbl_region.setWordWrap(True)
-        vb.addWidget(self.lbl_region)
-
-        self.lbl_status = QLabel("状态：空闲")
-        self.lbl_status.setStyleSheet(TEXT_STYLE_T)
+        self.lbl_ffmpeg = QLabel("检测 FFmpeg…")
+        self.lbl_ffmpeg.setObjectName("RecEngine")
+        card_rec, vb = self._record_card("CardRegionRec", "区域录屏", "camera", self.lbl_ffmpeg)
+        top.addWidget(card_rec, 6)
+        self.lbl_region = QLabel()
+        self.lbl_region.setObjectName("RecRegion")
+        self.lbl_status = QLabel("空闲")
+        self.lbl_status.setTextFormat(Qt.PlainText)
         self.lbl_status.setWordWrap(True)
+        self.lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.lbl_status.setObjectName("RecStatus")
+        vb.addWidget(self.lbl_region)
         vb.addWidget(self.lbl_status)
-
-        self.lbl_keys = QLabel(
-            f"Alt+2：无默认区域 → 定位选区并调整；有默认区域 → 进入调整\n"
-            f"调整中再次 Alt+2（或点「开始录制」）正式开录 · Alt+3 停止 · 最长 {MAX_SECONDS} 秒 · Esc/取消 放弃"
-        )
-        self.lbl_keys.setProperty("typo", "muted")
-        self.lbl_keys.setWordWrap(True)
-        self.lbl_keys.setStyleSheet(TEXT_STYLE_T)
-        vb.addWidget(self.lbl_keys)
-
-        self.lbl_ffmpeg = QLabel("")
-        self.lbl_ffmpeg.setWordWrap(True)
-        self.lbl_ffmpeg.setStyleSheet(TEXT_STYLE_T)
-        vb.addWidget(self.lbl_ffmpeg)
         vb.addStretch()
-        row1.addWidget(card_rec, 3)
+        self.lbl_keys = QLabel(f"选区后再按 Alt+2 开录，Alt+3 停止，Esc 取消。最长 {MAX_SECONDS} 秒。")
+        self.lbl_keys.setWordWrap(True)
+        self.lbl_keys.setObjectName("RecHint")
+        self.lbl_keys.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        vb.addWidget(self.lbl_keys)
+        actions = QHBoxLayout()
+        self.btn_start = QPushButton()
+        self.btn_start.setObjectName("RecStart")
+        self.btn_start.clicked.connect(self._on_primary_click)
+        self.btn_clear_region = apply_medium_button(QPushButton("清除选区"))
+        self.btn_clear_region.clicked.connect(self._clear_default_region)
+        actions.addWidget(self.btn_start, 1)
+        actions.addWidget(self.btn_clear_region)
+        vb.addLayout(actions)
 
-        card_opt = make_card("CardRegionOpt")
-        vo = QVBoxLayout(card_opt)
-        vo.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        install_card_title(card_opt, vo, "选项")
-
-        self.chk_cursor = QCheckBox("显示鼠标光标")
+        card_opt, vo = self._record_card("CardRegionOpt", "录制设置", "options")
+        top.addWidget(card_opt, 4)
+        self.chk_cursor = ToolSwitch("显示鼠标光标")
         self.chk_cursor.setChecked(True)
-        self.chk_cursor.setStyleSheet(TEXT_STYLE_T)
-        vo.addWidget(self.chk_cursor)
-
-        # 默认不藏主界面：hide() 会连任务栏一起没了，用户会以为闪退
-        self.chk_hide = QCheckBox("开录时最小化主窗口（可选，避免助手界面被录进画面）")
-        self.chk_hide.setChecked(False)
-        self.chk_hide.setStyleSheet(TEXT_STYLE_T)
-        vo.addWidget(self.chk_hide)
-
-        self.lbl_path = QLabel("保存至：（请在「关于」中设置公共保存目录）")
-        self.lbl_path.setWordWrap(True)
-        self.lbl_path.setStyleSheet(TEXT_STYLE_T)
-        self.lbl_path.setProperty("typo", "muted")
-        vo.addWidget(self.lbl_path)
-
-        path_row = QHBoxLayout()
-        self.btn_open_dir = QPushButton("打开文件夹")
-        apply_medium_button(self.btn_open_dir)
-        self.btn_open_dir.setCursor(Qt.PointingHandCursor)
-        self.btn_open_dir.clicked.connect(self._open_save_dir)
-        path_row.addWidget(self.btn_open_dir)
-        path_row.addStretch()
-        vo.addLayout(path_row)
+        self.chk_hide = ToolSwitch("录制时最小化主窗口")
+        for switch in (self.chk_cursor, self.chk_hide):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(switch.accessibleName()))
+            row.addStretch()
+            row.addWidget(switch)
+            vo.addLayout(row)
         vo.addStretch()
-        row1.addWidget(card_opt, 2)
+        self.lbl_path = _PathLabel()
+        self.lbl_path.setTextFormat(Qt.PlainText)
+        self.lbl_path.setObjectName("RecHint")
+        self.lbl_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        vo.addWidget(self.lbl_path)
+        self.btn_open_dir = apply_medium_button(QPushButton("打开保存目录"))
+        self.btn_open_dir.clicked.connect(self._open_save_dir)
+        vo.addWidget(self.btn_open_dir)
 
-        # ── 第二排：操作记录（本机目录扫描；行内删除，点内容播放）──
-        card_list = make_card("CardRegionList")
-        vl = QVBoxLayout(card_list)
-        vl.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        vl.setSpacing(4)
-        install_card_title(card_list, vl, "操作记录")
-
-        self.lbl_list_hint = QLabel(
-            "点缩略图/文件名播放 · 右侧删除需确认 · 列表仅扫描本机保存目录（换电脑互不影响）"
-        )
-        self.lbl_list_hint.setProperty("typo", "muted")
-        self.lbl_list_hint.setWordWrap(True)
-        self.lbl_list_hint.setStyleSheet(TEXT_STYLE_T)
+        self.btn_refresh = apply_medium_button(QPushButton("刷新"))
+        self.btn_refresh.clicked.connect(self.refresh_list)
+        card_list, vl = self._record_card("CardRegionList", "本地录屏", "history", self.btn_refresh)
+        self.lbl_list_hint = QLabel()
+        self.lbl_list_hint.setObjectName("RecHint")
         vl.addWidget(self.lbl_list_hint)
-
-        self.list_files = QListWidget()
+        self.list_files = _RecordingList()
+        self.list_files.setObjectName("RecFiles")
         self.list_files.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list_files.setUniformItemSizes(True)
-        self.list_files.setSpacing(4)
+        self.list_files.setSpacing(3)
         self.list_files.setMouseTracking(True)
         apply_simple_record(self.list_files)
         vl.addWidget(self.list_files, 1)
-
-        act = QHBoxLayout()
-        self.btn_refresh = QPushButton("刷新")
-        self.btn_reveal = QPushButton("打开文件夹")
-        for b in (self.btn_refresh, self.btn_reveal):
-            apply_medium_button(b)
-            b.setCursor(Qt.PointingHandCursor)
-            act.addWidget(b)
-        act.addStretch()
-        self.btn_refresh.clicked.connect(self.refresh_list)
-        self.btn_reveal.clicked.connect(self._open_save_dir)
-        vl.addLayout(act)
         root.addWidget(card_list, 1)
-
+        for button in (self.btn_refresh, self.btn_open_dir, self.btn_start, self.btn_clear_region):
+            button.setCursor(Qt.PointingHandCursor)
         self._cards = (card_rec, card_opt, card_list)
+        self._style_recorder()
+        theme.changed.connect(self._style_recorder)
         self._update_ffmpeg_label()
         self._refresh_region_label()
         QTimer.singleShot(300, self._bind_hotkeys)
 
     # ── 主窗口 / 路径 ─────────────────────────────────────────
+    @staticmethod
+    def _record_card(name, title, kind, accessory=None):
+        card = make_card(name)
+        card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(15, 13, 15, 13)
+        box.setSpacing(9)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        icon = QLabel()
+        icon.setPixmap(tool_icon(kind, 26))
+        head.addWidget(icon)
+        label = QLabel(title)
+        label.setObjectName("RecTitle")
+        head.addWidget(label)
+        head.addStretch()
+        if accessory is not None:
+            head.addWidget(accessory)
+        box.addLayout(head)
+        rule = QFrame()
+        rule.setFixedHeight(1)
+        rule.setObjectName("RecRule")
+        box.addWidget(rule)
+        return card, box
+
+    def _style_recorder(self, *_):
+        for card in self._cards:
+            restyle_card_frame(card)
+        dark = theme.is_dark
+        muted = "#b8c0d1" if dark else "#536277"
+        line = "rgba(255,255,255,30)" if dark else "rgba(35,55,85,32)"
+        self.setStyleSheet(f"""
+            QLabel#RecTitle {{ font-size:16px; font-weight:600; color:{tk('text')}; }}
+            QLabel#RecRegion {{ font-size:15px; font-weight:600; color:{tk('text')}; }}
+            QLabel#RecHint, QLabel#RecStatus {{ color:{muted}; font-size:13px; }}
+            QFrame#RecRule {{ border:none; background:{line}; }}
+            QPushButton#RecStart {{ background:#0879e7; color:white; border:none;
+                border-radius:8px; min-height:31px; font-size:14px; font-weight:600; padding:0 10px; }}
+            QPushButton#RecStart:hover {{ background:#0a84ff; }}
+            QPushButton#RecStart:pressed {{ background:#0064be; }}
+            QPushButton#RecStart:disabled {{ background:{line}; color:{muted}; }}
+            QListWidget#RecFiles {{ border:none; background:transparent; }}
+            QListWidget#RecFiles::item {{ border-radius:9px; border:none; background:{line}; }}
+            QListWidget#RecFiles::item:hover {{ background:rgba(10,132,255,28); }}
+            QListWidget#RecFiles::item:selected {{ background:rgba(10,132,255,48); }}
+        """)
+        if hasattr(self, "_engine_ready"):
+            self._show_ffmpeg_status(self._engine_ready)
+
     def set_main_window(self, win):
         self._main_win = win
 
@@ -1253,13 +1266,14 @@ class PageRegionRecord(QWidget):
 
     def _refresh_path_label(self):
         d = self._resolve_save_dir()
-        self.lbl_path.setText(f"保存至：{d.replace(chr(92), '/')}")
+        self.lbl_path.setToolTip(d)
+        self.lbl_path.setText(self.lbl_path.fontMetrics().elidedText(d, Qt.ElideMiddle, self.lbl_path.width()))
 
     def _refresh_region_label(self):
         r = self._default_region
         if r is None:
-            self.lbl_region.setText("录制区域：未设定（Alt+2 / 开始选区 → 定位选区）")
-            self.btn_start.setText("开始选区")
+            self.lbl_region.setText("尚未设置录制区域")
+            self.btn_start.setText("选择区域   Alt+2")
             self.btn_clear_region.setEnabled(False)
         else:
             self.lbl_region.setText(
@@ -1283,14 +1297,11 @@ class PageRegionRecord(QWidget):
         self._ffmpeg_worker = None
 
     def _show_ffmpeg_status(self, path):
-        if path:
-            self.lbl_ffmpeg.setText("依赖：ffmpeg 已就绪")
-            self.lbl_ffmpeg.setStyleSheet(TEXT_STYLE_T + f" color:{tk('ok')};")
-        else:
-            self.lbl_ffmpeg.setText(
-                "依赖：未找到 ffmpeg（winget install Gyan.FFmpeg 后重启）"
-            )
-            self.lbl_ffmpeg.setStyleSheet(TEXT_STYLE_T + f" color:{tk('err')};")
+        self._engine_ready = bool(path)
+        self.lbl_ffmpeg.setText("●  FFmpeg 就绪" if path else "●  缺少 FFmpeg")
+        self.lbl_ffmpeg.setToolTip("" if path else "安装 FFmpeg 后重启应用 · winget install Gyan.FFmpeg")
+        color = ("#30d158" if theme.is_dark else "#157842") if path else tk("err")
+        self.lbl_ffmpeg.setStyleSheet(f"background:transparent; color:{color}; font-size:12px;")
 
     def _notify_prefs(self):
         cb = self._prefs_dirty_cb
@@ -1314,7 +1325,7 @@ class PageRegionRecord(QWidget):
             log.info("区域录屏热键已绑定 Alt+2 / Alt+3")
         except Exception:
             log.exception("绑定区域录屏热键失败")
-            self.lbl_status.setText("状态：热键绑定失败（可点按钮操作）")
+            self._set_status("快捷键绑定失败，请使用按钮选区")
 
     def hotkey_inventory(self):
         ok = getattr(self, "_hk_start_h", None) is not None
@@ -1704,7 +1715,13 @@ class PageRegionRecord(QWidget):
             win.activateWindow()
 
     def _set_status(self, text: str):
-        self.lbl_status.setText(f"状态：{text}")
+        active = self._recorder.is_recording
+        if self.lbl_status.property("recording") != active:
+            self.lbl_status.setProperty("recording", active)
+            self.lbl_status.setStyleSheet("color:#ff6259;font-weight:600;" if active else "")
+        self.lbl_status.setToolTip(text)
+        self.lbl_status.setText(self.lbl_status.fontMetrics().elidedText(
+            text, Qt.ElideMiddle, max(240, self.lbl_status.width())))
 
     # ── 列表（缩略图 + 单击播放）──────────────────────────────
     def _thumb_path_for(self, video_path: str) -> str:
@@ -1868,6 +1885,8 @@ class PageRegionRecord(QWidget):
         except OSError:
             log.exception("扫描录像目录失败")
         files.sort(key=lambda record: (record[0], record[3].casefold()), reverse=True)
+        summary = f"最近 80 个，共 {len(files)} 个" if len(files) > 80 else f"共 {len(files)} 个视频"
+        self.lbl_list_hint.setText(summary + "   ·   单击缩略图或文件名播放")
         files = files[:80]
         signature = (folder, tuple(files))
         if not force and signature == self._last_list_signature:
@@ -2012,23 +2031,8 @@ class PageRegionRecord(QWidget):
         self._refresh_region_label()
 
     def refresh_theme(self, *_):
-        for c in getattr(self, "_cards", ()):
-            try:
-                restyle_card_frame(c)
-            except Exception:
-                pass
+        self._style_recorder()
         self._update_ffmpeg_label()
-        for w in (
-            self.lbl_status, self.lbl_keys, self.lbl_path, self.lbl_region,
-            self.chk_cursor, self.chk_hide,
-            getattr(self, "lbl_list_hint", None),
-        ):
-            if w is not None:
-                w.setStyleSheet(TEXT_STYLE_T)
-        try:
-            apply_simple_record(self.list_files)
-        except Exception:
-            pass
         # 主题切换：行内文案 + 占位图底色（真实缩略图比例不变，整表刷新最稳）
         try:
             self.refresh_list(force=True)

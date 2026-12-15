@@ -38,12 +38,11 @@ _OP_LOG_MAX = 80
 
 
 def _apply_tab_page_bg(widget, object_name: str):
-    """页签内容底色：跟视频下载 / 音频下载的子页同一套。"""
+    """音频处理的页签和共享结果区直接使用页面底色。"""
     widget.setObjectName(object_name)
     widget.setAttribute(Qt.WA_StyledBackground, True)
-    widget.setAutoFillBackground(True)
-    bg = tk("panel_2")
-    widget.setStyleSheet(f"#{object_name}{{background:{bg};border:none;}}")
+    widget.setAutoFillBackground(False)
+    widget.setStyleSheet(f"#{object_name}{{background:transparent;border:none;}}")
 
 
 class PageCosVoice3(PageVoiceClone):
