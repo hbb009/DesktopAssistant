@@ -5,6 +5,7 @@
 # 说明：抖音页走自研 HTTP 解析；B站与 YouTube 一样走 yt-dlp 官方提取器
 #       （BiliBili / Bangumi 等）。只下载公开稿件。
 
+from utils import download_media as dm
 import os
 import re
 import time
@@ -1075,8 +1076,7 @@ def _http_download(url: str, dest: str, headers=None, cancel_flag=None, progress
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         )
     headers.setdefault("Referer", "https://www.bilibili.com/")
-    tmp = dest + ".part"
-    try:
+    with dm.staging(dest) as tmp:
         try:
             import requests as req_lib
             use_req = True
@@ -1134,14 +1134,12 @@ def _http_download(url: str, dest: str, headers=None, cancel_flag=None, progress
                             watchdog.touch(key)
                         if progress_cb and total:
                             progress_cb(int(done * 100 / total))
+        if cancel_flag and cancel_flag[0]:
+            raise InterruptedError("用户取消")
+        dm.check_response(r.headers if use_req else resp.headers, done)
+        dm.check_media(tmp)
         os.replace(tmp, dest)
         return dest
-    finally:
-        if os.path.isfile(tmp):
-            try:
-                os.remove(tmp)
-            except Exception:
-                pass
 
 
 def _resolve_path(path: str, overwrite: bool) -> str:
@@ -1331,13 +1329,14 @@ class YtDownloadWorker(QThread):
             for i, job in enumerate(self.jobs):
                 if self._cancel[0]:
                     self.err.emit("已取消")
-                    self.finished_clean.emit()
                     return
                 self._job_base = i
                 self._job_count = len(self.jobs)
                 label = job.get("label") or f"任务{i+1}"
                 fmt_str = job.get("format") or _FALLBACK_BEST[1]
                 audio_only = bool(job.get("audio_only"))
+                if self._active_key is not None:
+                    wd.end(self._active_key)
                 self._active_key = f"bili-{i}-{label}"
                 self.log.emit(f"下载「{label}」· format={fmt_str}", "info")
                 self.progress.emit(int(i * 100 / len(self.jobs)), f"开始：{label}")
@@ -1440,18 +1439,16 @@ class YtDownloadWorker(QThread):
                                 out_can = os.path.join(save_dir, f"{base_name}.mp4")
                                 out = _resolve_path(out_can, self._overwrite)
                                 self.log.emit("  ffmpeg 合并…", "info")
-                                cmd = [
-                                    ffmpeg, "-y",
-                                    "-i", vpath, "-i", apath,
-                                    "-c", "copy", out,
-                                ]
                                 subprocess_ok = False
                                 try:
                                     import subprocess
-                                    r = subprocess.run(
-                                        cmd, capture_output=True, timeout=300
-                                    )
-                                    subprocess_ok = r.returncode == 0 and os.path.isfile(out)
+                                    with dm.staging(out, os.path.splitext(out)[1]) as tmp:
+                                        cmd = [ffmpeg, "-y", "-i", vpath, "-i", apath, "-c", "copy", tmp]
+                                        r = subprocess.run(cmd, capture_output=True, timeout=300)
+                                        if r.returncode == 0 and not self._cancel[0]:
+                                            dm.check_media(tmp, "video")
+                                            out = dm.publish(tmp, out, self._overwrite)
+                                            subprocess_ok = True
                                 except Exception as e:
                                     self.log.emit(f"  ffmpeg 失败：{e}", "warn")
                                 if subprocess_ok:
@@ -1509,6 +1506,8 @@ class YtDownloadWorker(QThread):
                 # ── 路径 B：yt-dlp 二次 extract（复用同一策略）──────────────
                 # 仅当缓存无直链（DASH 分片 / 通配符选择器 / 直链失败）时使用。
                 if not path:
+                    if self._cancel[0]:
+                        raise InterruptedError("用户取消")
                     if wd.is_dead(self._active_key):
                         raise StalledDownloadError(stall_msg)
                     ydl_stem = f"{base_name}.audio" if audio_only else base_name
@@ -1598,6 +1597,7 @@ class YtDownloadWorker(QThread):
                                 except Exception:
                                     pass
                             if path and os.path.isfile(path):
+                                dm.check_media(path)
                                 if ydl_renamed:
                                     ext = os.path.splitext(path)[1]
                                     path = self._finalize_dest(
@@ -1616,7 +1616,6 @@ class YtDownloadWorker(QThread):
 
                 if self._cancel[0]:
                     self.err.emit("已取消")
-                    self.finished_clean.emit()
                     return
                 if path and os.path.isfile(path):
                     last_ok_path = path
@@ -1636,6 +1635,8 @@ class YtDownloadWorker(QThread):
             else:
                 self.err.emit(_friendly_ytdlp_error(str(e).strip() or repr(e)))
         finally:
+            if self._active_key is not None:
+                wd.end(self._active_key)
             wd.stop()
             self.finished_clean.emit()
 

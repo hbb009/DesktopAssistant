@@ -3,6 +3,7 @@
 # 布局对齐抖音：解析与下载卡 → 视频信息区 → 运行日志
 # 引擎：yt-dlp（可选依赖；未安装时给出安装提示，不阻塞其它页面）
 
+from utils import download_media as dm
 import os
 import re
 import time
@@ -1241,7 +1242,7 @@ def _http_download(url: str, dest: str, headers=None, cancel_flag=None, progress
                     ) as r:
                         if done and r.status_code == 200:
                             # 服务端不支持 Range，只能整段重来
-                            done = 0
+                            done = total = 0
                             try:
                                 os.remove(tmp)
                             except OSError:
@@ -1255,6 +1256,8 @@ def _http_download(url: str, dest: str, headers=None, cancel_flag=None, progress
                                 "签名可能已过期或被限流"
                             )
                         cr = r.headers.get("Content-Range")
+                        if cr and not cr.lower().startswith(f"bytes {done}-"):
+                            raise dm.InvalidMedia("服务器返回了错误的续传位置")
                         if cr and "/" in cr:
                             try:
                                 total = int(cr.rsplit("/", 1)[-1])
@@ -1287,7 +1290,7 @@ def _http_download(url: str, dest: str, headers=None, cancel_flag=None, progress
                     req = urllib.request.Request(url, headers=headers)
                     with urllib.request.urlopen(req, timeout=60) as resp:
                         if done and getattr(resp, "status", 200) == 200:
-                            done = 0
+                            done = total = 0
                             try:
                                 os.remove(tmp)
                             except OSError:
@@ -1299,6 +1302,8 @@ def _http_download(url: str, dest: str, headers=None, cancel_flag=None, progress
                                 "签名可能已过期或被限流"
                             )
                         cr = resp.headers.get("Content-Range")
+                        if cr and not cr.lower().startswith(f"bytes {done}-"):
+                            raise dm.InvalidMedia("服务器返回了错误的续传位置")
                         if cr and "/" in cr:
                             try:
                                 total = int(cr.rsplit("/", 1)[-1])
@@ -1336,7 +1341,7 @@ def _http_download(url: str, dest: str, headers=None, cancel_flag=None, progress
                 continue
 
             actual = _existing_size()
-            if total and actual < total:
+            if total and actual != total:
                 # 服务端提前把连接断了（googlevideo 常见的隐性截断），
                 # 文件表面"下载完"了但字节数不够，必须续传补齐再校验一次
                 last_err = Exception(f"下载不完整：{actual}/{total} 字节")
@@ -1345,6 +1350,9 @@ def _http_download(url: str, dest: str, headers=None, cancel_flag=None, progress
                 continue
             break
 
+        if cancel_flag and cancel_flag[0]:
+            raise InterruptedError("用户取消")
+        dm.check_media(tmp)
         os.replace(tmp, dest)
         return dest
     finally:
@@ -1542,13 +1550,14 @@ class YtDownloadWorker(QThread):
             for i, job in enumerate(self.jobs):
                 if self._cancel[0]:
                     self.err.emit("已取消")
-                    self.finished_clean.emit()
                     return
                 self._job_base = i
                 self._job_count = len(self.jobs)
                 label = job.get("label") or f"任务{i+1}"
                 fmt_str = job.get("format") or _FALLBACK_BEST[1]
                 audio_only = bool(job.get("audio_only"))
+                if self._active_key is not None:
+                    wd.end(self._active_key)
                 self._active_key = f"yt-{i}-{label}"
                 self.log.emit(f"下载「{label}」· format={fmt_str}", "info")
                 self.progress.emit(int(i * 100 / len(self.jobs)), f"开始：{label}")
@@ -1683,17 +1692,26 @@ class YtDownloadWorker(QThread):
                                 def _run_ffmpeg(cmd, label):
                                     try:
                                         import subprocess
-                                        r = subprocess.run(
-                                            cmd, capture_output=True, timeout=300
-                                        )
-                                        if r.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 0:
-                                            return True
+                                        if self._cancel[0]:
+                                            raise InterruptedError("用户取消")
+                                        with dm.staging(out, os.path.splitext(out)[1]) as staged:
+                                            r = subprocess.run(
+                                                cmd[:-1] + [staged], capture_output=True, timeout=300
+                                            )
+                                            if self._cancel[0]:
+                                                raise InterruptedError("用户取消")
+                                            if r.returncode == 0 and _probe_ok(staged):
+                                                dm.check_media(staged, "video")
+                                                os.replace(staged, out)
+                                                return True
                                         err_tail = (r.stderr or b"").decode(
                                             "utf-8", "ignore"
                                         ).strip().splitlines()
                                         err_tail = " | ".join(err_tail[-3:]) if err_tail else f"returncode={r.returncode}"
                                         self.log.emit(f"  {label} 失败：{err_tail[:300]}", "warn")
                                         return False
+                                    except InterruptedError:
+                                        raise
                                     except Exception as e:
                                         self.log.emit(f"  {label} 异常：{e}", "warn")
                                         return False
@@ -1722,7 +1740,7 @@ class YtDownloadWorker(QThread):
                                     [ffmpeg, "-y", "-i", vpath, "-i", apath,
                                      "-c", "copy", "-movflags", "+faststart", out],
                                     "ffmpeg 合并(copy)",
-                                ) and _probe_ok(out)
+                                )
 
                                 # 第二次：copy 失败常见于容器/时间戳不兼容，
                                 # 音轨转码为标准 AAC 再试一次
@@ -1732,7 +1750,7 @@ class YtDownloadWorker(QThread):
                                          "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                                          "-movflags", "+faststart", out],
                                         "ffmpeg 合并(重编码音轨)",
-                                    ) and _probe_ok(out)
+                                    )
 
                                 # 第三次：视频轨本身有问题（比如帧率/时间戳异常），
                                 # 兜底做完整重新编码，保证至少能拿到一个能播的文件
@@ -1743,7 +1761,7 @@ class YtDownloadWorker(QThread):
                                          "-c:a", "aac", "-b:a", "192k",
                                          "-movflags", "+faststart", out],
                                         "ffmpeg 合并(重新编码)",
-                                    ) and _probe_ok(out)
+                                    )
 
                                 if subprocess_ok:
                                     downloaded_path = out
@@ -1812,6 +1830,8 @@ class YtDownloadWorker(QThread):
                 # ── 路径 B：yt-dlp 二次 extract（复用同一策略）──────────────
                 # 仅当缓存无直链（DASH 分片 / 通配符选择器 / 直链失败）时使用。
                 if not path:
+                    if self._cancel[0]:
+                        raise InterruptedError("用户取消")
                     if wd.is_dead(self._active_key):
                         raise StalledDownloadError(stall_msg)
                     ydl_stem = f"{base_name}.audio" if audio_only else base_name
@@ -1895,6 +1915,7 @@ class YtDownloadWorker(QThread):
                                 except Exception:
                                     pass
                             if path and os.path.isfile(path):
+                                dm.check_media(path)
                                 if ydl_renamed:
                                     ext = os.path.splitext(path)[1]
                                     path = self._finalize_dest(
@@ -1972,6 +1993,7 @@ class YtDownloadWorker(QThread):
                                 except Exception:
                                     pass
                             if path and os.path.isfile(path):
+                                dm.check_media(path)
                                 if ydl_renamed:
                                     ext = os.path.splitext(path)[1]
                                     path = self._finalize_dest(
@@ -1994,7 +2016,6 @@ class YtDownloadWorker(QThread):
 
                 if self._cancel[0]:
                     self.err.emit("已取消")
-                    self.finished_clean.emit()
                     return
                 if path and os.path.isfile(path):
                     last_ok_path = path
@@ -2014,6 +2035,8 @@ class YtDownloadWorker(QThread):
             else:
                 self.err.emit(_friendly_ytdlp_error(str(e).strip() or repr(e)))
         finally:
+            if self._active_key is not None:
+                wd.end(self._active_key)
             wd.stop()
             self.finished_clean.emit()
 

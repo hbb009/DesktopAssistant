@@ -1143,24 +1143,16 @@ class PageTextEditor(QWidget):
         tab_bar.setDrawBase(False)
         tab_bar.setExpanding(True)
         tab_bar.setElideMode(Qt.ElideNone)
-        tools = make_card("TextEditorToolCard")
-        tools.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self._func_cards.append(tools)
-        tool_body = QVBoxLayout(tools)
-        tool_body.setContentsMargins(10, 10, 10, 8)
-        tool_body.addWidget(self.tool_tabs)
-        rv.addWidget(tools, 77)
+        rv.addWidget(self.tool_tabs, 77)
         rv.addWidget(card_log, 23)
 
         # —— 2) 文本编辑（整理、替换、加序号、加符号）——
-        edit_panel = QWidget()
-        edit_panel.setObjectName("TextEditorEditZone")
-        edit_panel.setAttribute(Qt.WA_StyledBackground, True)
-        edit_panel.setStyleSheet("#TextEditorEditZone{background:transparent;border:none;}")
+        edit_panel = make_card("TextEditorEditZone")
+        self._func_cards.append(edit_panel)
         edit_panel.setMinimumHeight(0)
         edit_panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
         cve_r = QVBoxLayout(edit_panel)
-        cve_r.setContentsMargins(0, 0, 0, 0)
+        cve_r.setContentsMargins(10, 10, 10, 8)
         cve_r.setSpacing(7)
 
         self.btn_right_margin = apply_medium_button(_TextToolButton("去右边界"))
@@ -1358,8 +1350,7 @@ class PageTextEditor(QWidget):
 
         # —— 3) 文件处理（序列 + 查重）——
         self.seq_dup = SeqDupPanel()
-        self.seq_dup.setProperty("borderless", "1")
-        self.seq_dup.layout().setContentsMargins(0, 0, 0, 0)
+        self.seq_dup.layout().setContentsMargins(10, 10, 10, 8)
         self.seq_dup.refresh_theme()
         self.seq_dup.dup_status_changed.connect(self._log)
         try:

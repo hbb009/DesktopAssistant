@@ -22,7 +22,7 @@ _HEADINGS = {
     "text_edit": {"编辑区":"text", "操作记录":"history"},
     "yun": {"局域网主机":"yun", "本机身份":"options", "写字板":"text",
             "文件箱":"folder", "信息箱":"paste"},
-    "tz_fx": {"世界时钟":"history", "汇率转换器（CNY 基准）":"tz_fx"},
+    "tz_fx": {"基准城市":"options", "世界时钟":"history", "汇率转换器（CNY 基准）":"tz_fx"},
     "sub_usage": {"用量":"sub_usage"},
 }
 

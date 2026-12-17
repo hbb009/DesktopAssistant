@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html as html_mod
 import json
+from utils import download_media as dm
 import os
 import re
 import time
@@ -306,6 +307,15 @@ class DownloadWorker(QThread):
 
     def run(self):
         wd = self._wd = DownloadWatchdog()
+        try:
+            self._run_jobs(wd)
+        except Exception as exc:
+            self._emit(f"下载任务失败：{exc}", "err")
+            self.done.emit(self._save_dir, 0)
+        finally:
+            wd.stop()
+
+    def _run_jobs(self, wd):
         stall_msg = f"{int(wd.stall_seconds)} 秒无响应，已视为无法下载"
         os.makedirs(self._save_dir, exist_ok=True)
         headers = {
@@ -382,66 +392,9 @@ class DownloadWorker(QThread):
         self.progress.emit(max(0, min(99, pct)))
 
     def _fetch(self, url, path, key, headers, wd, stall_msg, job_index: int = 0, job_total: int = 1) -> int:
-        if HAS_REQUESTS:
-            r = req_lib.get(url, headers=headers, stream=True, timeout=60)
-            r.raise_for_status()
-            ctype = (r.headers.get("Content-Type") or "").lower()
-            if ctype and "video" not in ctype and "octet" not in ctype and "mp4" not in ctype:
-                # 仍尝试下载（部分 CDN 返回 application/octet-stream 或空）
-                pass
-            try:
-                total_len = int(r.headers.get("Content-Length") or 0)
-            except Exception:
-                total_len = 0
-            wd.attach_socket(key, find_socket(r))
-            downloaded = 0
-            last_emit = -1
-            with open(path, "wb") as f:
-                for chunk in r.iter_content(65536):
-                    if self._cancel and self._cancel[0]:
-                        raise InterruptedError()
-                    if wd.is_dead(key):
-                        raise StalledDownloadError(stall_msg)
-                    if chunk:
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        # 降频：每约 2% 或未知长度每 512KB 刷一次
-                        step = max(1, total_len // 50) if total_len else 512 * 1024
-                        if downloaded - last_emit >= step or downloaded == total_len:
-                            self._emit_job_progress(job_index, job_total, downloaded, total_len)
-                            last_emit = downloaded
-                    wd.touch(key)
-            return downloaded
-        import urllib.request
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            try:
-                total_len = int(resp.headers.get("Content-Length") or 0)
-            except Exception:
-                total_len = 0
-            wd.attach_socket(key, find_socket(resp))
-            downloaded = 0
-            last_emit = -1
-            with open(path, "wb") as f:
-                while True:
-                    if self._cancel and self._cancel[0]:
-                        raise InterruptedError()
-                    if wd.is_dead(key):
-                        raise StalledDownloadError(stall_msg)
-                    chunk = resp.read(65536)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    step = max(1, total_len // 50) if total_len else 512 * 1024
-                    if downloaded - last_emit >= step or (total_len and downloaded >= total_len):
-                        self._emit_job_progress(job_index, job_total, downloaded, total_len)
-                        last_emit = downloaded
-                    wd.touch(key)
-            return downloaded
+        return dm.fetch_video(self, url, path, key, headers, wd, stall_msg,
+                              job_index, job_total, req_lib if HAS_REQUESTS else None)
 
-
-# ── 主页面 ───────────────────────────────────────────────────────────────────
 
 class PageLiblib(QWidget):
     nav_progress = pyqtSignal(bool, int, str)

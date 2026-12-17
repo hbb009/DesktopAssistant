@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from utils import download_media as dm
 import os
 import subprocess
 import time
@@ -187,6 +188,7 @@ class OtherParseWorker(QThread):
                 value = load_jimeng_value(url, log_cb=self._emit)
                 info, items = build_media_specs(value)
                 info["platform"] = "jimeng"
+                info["page_url"] = url
                 info["referer"] = JIMENG_REFERER
                 self._emit(
                     f"解析成功：{info.get('author')} · {info.get('title')} · {len(items)} 档画质",
@@ -201,6 +203,7 @@ class OtherParseWorker(QThread):
                 body = _fetch_html(url, LIBLIB_REFERER)
                 info, items = parse_liblib_detail(body)
                 info["platform"] = "liblib"
+                info["page_url"] = url
                 info["referer"] = LIBLIB_REFERER
                 self._emit(
                     f"解析成功：{info.get('author')} · {info.get('title')} · {len(items)} 项媒体",
@@ -315,6 +318,15 @@ class OtherDownloadWorker(_JimengDownloadWorker):
         from utils.download_watchdog import DownloadWatchdog
 
         wd = self._wd = DownloadWatchdog()
+        try:
+            self._run_jobs(wd)
+        except Exception as exc:
+            self._emit(f"下载任务失败：{exc}", "err")
+            self.done.emit(self._save_dir, 0)
+        finally:
+            wd.stop()
+
+    def _run_jobs(self, wd):
         stall_msg = f"{int(wd.stall_seconds)} 秒无响应，已视为无法下载"
         self._saved_records = []
         os.makedirs(self._save_dir, exist_ok=True)
@@ -358,7 +370,7 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                 dl_name = filename
                 if extract_audio:
                     base, _ext = os.path.splitext(path)
-                    dl_path = base + ".mp4"
+                    dl_path = _unique_path(base + ".mp4")
                     dl_name = os.path.basename(dl_path)
                 final_path = dl_path
                 if is_hls_url(url) and not extract_audio:
@@ -373,14 +385,14 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                     )
                 if size and size > 0:
                     if extract_audio:
-                        conv, outp = _ffmpeg_extract_audio(dl_path, os.path.splitext(path)[1] or ".mp3")
                         try:
-                            if os.path.isfile(dl_path) and (
-                                not conv or os.path.normcase(dl_path) != os.path.normcase(outp or "")
-                            ):
+                            conv, outp = _ffmpeg_extract_audio(
+                                dl_path, os.path.splitext(path)[1] or ".mp3", path, self._cancel)
+                        finally:
+                            try:
                                 os.remove(dl_path)
-                        except Exception:
-                            pass
+                            except FileNotFoundError:
+                                pass
                         if not conv:
                             self._emit(f"✗ {label} · {outp}", "err")
                         else:
@@ -422,14 +434,26 @@ class OtherDownloadWorker(_JimengDownloadWorker):
 
     # ── 令牌过期重解析 / 直链 / HLS ─────────────────────────────
     # XVideos 和 Pornhub 的直链都带时效令牌（Pornhub 约 2 小时），
-    # 403/410 时回视频页重新解析，拿同一档画质的新地址。
+    # 403/404/410 时回视频页重新解析，拿同一档画质的新地址。
     def _refresh_url(self, job) -> str:
-        """地址过期（403/410）：重新解析视频页，取同一档画质的新地址。"""
+        """地址过期（403/404/410）：重新解析视频页，取同一档画质的新地址。"""
         page_url = (job.get("page_url") or "").strip()
         if not page_url:
-            raise RuntimeError("地址已失效（HTTP 403），无法重新解析")
+            raise RuntimeError("地址已失效（HTTP 403/404/410），无法重新解析")
         plat = (job.get("platform") or "").strip()
         self._emit("地址已过期，正在重新解析视频页…", "warn")
+        if plat in ("jimeng", "liblib"):
+            if plat == "jimeng":
+                _, items = build_media_specs(load_jimeng_value(page_url))
+            else:
+                _, items = parse_liblib_detail(_fetch_html(page_url, LIBLIB_REFERER))
+            quality = (job.get("label") or "").split("·")[0].strip()
+            matches = [it for it in items if it.label.split("·")[0].strip() == quality]
+            if len(matches) != 1:
+                raise RuntimeError("重新解析后找不到原画质")
+            job["url"] = matches[0].url
+            job["_xv_refreshed"] = True
+            return job["url"]
         if plat == "pornhub" or looks_like_pornhub(page_url):
             _info, specs = parse_pornhub(page_url)
         elif plat == "missav" or looks_like_missav(page_url):
@@ -439,7 +463,7 @@ class OtherDownloadWorker(_JimengDownloadWorker):
         elif looks_like_xvideos(page_url):
             _info, specs = parse_xvideos(page_url)
         else:
-            raise RuntimeError("地址已失效（HTTP 403），无法重新解析")
+            raise RuntimeError("地址已失效（HTTP 403/404/410），无法重新解析")
         spec = pick_same_quality(specs, job.get("label") or "")
         if not spec or not spec.get("url"):
             raise RuntimeError("重新解析后找不到同一档画质")
@@ -449,29 +473,43 @@ class OtherDownloadWorker(_JimengDownloadWorker):
 
     def _can_refresh(self, job) -> bool:
         pu = (job.get("page_url") or "").strip()
-        if not pu or job.get("_xv_refreshed"):
+        if (self._cancel and self._cancel[0]) or not pu or job.get("_xv_refreshed"):
             return False
         return (
-            looks_like_xvideos(pu) or looks_like_pornhub(pu)
+            job.get("platform") in ("jimeng", "liblib")
+            or looks_like_xvideos(pu) or looks_like_pornhub(pu)
             or looks_like_missav(pu) or looks_like_xcom(pu)
         )
 
     def _fetch_direct(self, job, url, path, key, headers, wd, stall_msg,
                       job_index: int = 0, job_total: int = 1) -> int:
-        try:
-            return self._fetch(
-                url, path, key, headers, wd, stall_msg,
-                job_index=job_index, job_total=job_total,
-            )
-        except Exception as e:
-            code = getattr(getattr(e, "response", None), "status_code", None)
-            if code in (403, 410) and self._can_refresh(job):
-                url = self._refresh_url(job)
-                return self._fetch(
-                    url, path, key, headers, wd, stall_msg,
-                    job_index=job_index, job_total=job_total,
-                )
-            raise
+        urls = list(dict.fromkeys([url] + list(job.get("url_alts") or [])))
+        for i, candidate in enumerate(urls):
+            if self._cancel and self._cancel[0]:
+                raise InterruptedError()
+            try:
+                return self._fetch(candidate, path, key, headers, wd, stall_msg,
+                                   job_index=job_index, job_total=job_total)
+            except (InterruptedError, StalledDownloadError):
+                raise
+            except Exception as exc:
+                if self._cancel and self._cancel[0]:
+                    raise InterruptedError() from exc
+                code = getattr(getattr(exc, "response", None), "status_code", None)
+                code = code or getattr(exc, "code", None)
+                if code and code not in (403, 404, 408, 410, 500, 502, 503, 504):
+                    raise
+                if isinstance(exc, (PermissionError, FileExistsError, FileNotFoundError)):
+                    raise
+                if i + 1 < len(urls):
+                    self._emit("直链下载失败，尝试备用地址", "warn")
+                    continue
+                if not self._can_refresh(job):
+                    raise
+                fresh = self._refresh_url(job)
+                if fresh in urls:
+                    raise
+                urls.append(fresh)
 
     def _hls_playlist(self, url, headers):
         """→ (分片绝对地址, 是否 fMP4)。fMP4 的分片表首项是 EXT-X-MAP 初始化段。"""
@@ -481,14 +519,16 @@ class OtherDownloadWorker(_JimengDownloadWorker):
             from utils.pornhub import ph_media_playlist
             url = ph_media_playlist(url)
             r = req_lib.get(url, headers=headers, timeout=30)
-        if r.status_code in (403, 410):
+        if r.status_code in (403, 404, 410):
             raise _HlsExpired()
         r.raise_for_status()
         text = r.text or ""
+        if not text.lstrip("\ufeff \t\r\n").startswith("#EXTM3U"):
+            raise _HlsExpired()
         return hls_segments(text, r.url or url), hls_is_fmp4(text)
 
     def _hls_get_segment(self, url, headers, key, wd, stall_msg) -> bytes:
-        """单个分片读入内存；网络错误最多试 3 次。403/410 交给上层重解析。"""
+        """单个分片读入内存；网络错误最多试 3 次。403/404/410 交给上层重解析。"""
         last = None
         for attempt in range(3):
             if self._cancel and self._cancel[0]:
@@ -497,23 +537,31 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                 raise StalledDownloadError(stall_msg)
             try:
                 r = req_lib.get(url, headers=headers, stream=True, timeout=(15, 30))
-                if r.status_code in (403, 410):
-                    r.close()
-                    raise _HlsExpired()
-                r.raise_for_status()
-                wd.attach_socket(key, find_socket(r))
-                buf = bytearray()
-                for chunk in r.iter_content(65536):
-                    if self._cancel and self._cancel[0]:
-                        raise InterruptedError()
-                    if wd.is_dead(key):
-                        raise StalledDownloadError(stall_msg)
-                    if chunk:
-                        buf += chunk
-                        wd.touch(key)
-                if not buf:
-                    raise RuntimeError("空分片")
-                return bytes(buf)
+                with r:
+                    if r.status_code in (403, 404, 410):
+                        raise _HlsExpired()
+                    r.raise_for_status()
+                    wd.attach_socket(key, find_socket(r))
+                    buf = bytearray()
+                    for chunk in r.iter_content(65536):
+                        if self._cancel and self._cancel[0]:
+                            raise InterruptedError()
+                        if wd.is_dead(key):
+                            raise StalledDownloadError(stall_msg)
+                        if chunk:
+                            buf += chunk
+                            wd.touch(key)
+                    if not buf:
+                        raise RuntimeError("空分片")
+                    dm.check_response(r.headers, len(buf))
+                    if not (buf[4:8] in (b"ftyp", b"styp", b"moof", b"sidx", b"emsg",
+                                         b"moov", b"mdat", b"free", b"prft")
+                            or (buf[:1] == b"G" and len(buf) >= 188 and len(buf) % 188 == 0)
+                            or buf.startswith(b"ID3")):
+                        raise dm.InvalidMedia("分片不是有效的 MP4 或 TS 数据")
+                    return bytes(buf)
+            except dm.InvalidMedia as exc:
+                raise _HlsExpired() from exc
             except (InterruptedError, StalledDownloadError, _HlsExpired):
                 raise
             except Exception as e:
@@ -534,21 +582,23 @@ class OtherDownloadWorker(_JimengDownloadWorker):
         """
         if not HAS_REQUESTS:
             raise RuntimeError("缺少 requests 库，无法下载 HLS 视频")
-        tmp = os.path.splitext(out_path)[0] + ".part.ts"
+        tmp = None
         wd.begin(key)
         try:
             try:
                 segs, is_fmp4 = self._hls_playlist(url, headers)
             except _HlsExpired:
                 if not self._can_refresh(job):
-                    raise RuntimeError("地址已失效（HTTP 403）")
+                    raise RuntimeError("地址已失效（HTTP 403/404/410）")
                 url = self._refresh_url(job)
                 try:
                     segs, is_fmp4 = self._hls_playlist(url, headers)
                 except _HlsExpired:
-                    raise RuntimeError("重新解析后地址仍被拒绝（HTTP 403）")
-            if is_fmp4:
-                tmp = os.path.splitext(out_path)[0] + ".part.mp4"
+                    raise RuntimeError("重新解析后地址仍被拒绝（HTTP 403/404/410）")
+            import tempfile
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out_path),
+                                       suffix=".part.mp4" if is_fmp4 else ".part.ts")
+            os.close(fd)
             n = len(segs)
             self._emit(
                 f"HLS 共 {n} 个分片（{'fMP4' if is_fmp4 else 'MPEG-TS'}）"
@@ -565,12 +615,12 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                         data = self._hls_get_segment(segs[k], headers, key, wd, stall_msg)
                     except _HlsExpired:
                         if not self._can_refresh(job):
-                            raise RuntimeError("分片地址已失效（HTTP 403）")
+                            raise RuntimeError("分片地址已失效（HTTP 403/404/410）")
                         url = self._refresh_url(job)
                         try:
                             new_segs, new_fmp4 = self._hls_playlist(url, headers)
                         except _HlsExpired:
-                            raise RuntimeError("重新解析后地址仍被拒绝（HTTP 403）")
+                            raise RuntimeError("重新解析后地址仍被拒绝（HTTP 403/404/410）")
                         if new_fmp4 != is_fmp4:
                             # 同一档画质换了分片格式，继续拼会得到坏文件。
                             # 地址已刷新，重下即可拿到正确格式。
@@ -592,17 +642,19 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                     k += 1
                     wd.touch(key)
                     self._emit_job_progress(job_index, job_total, k, n)
+            if self._cancel and self._cancel[0]:
+                raise InterruptedError()
             if written <= 0:
-                return 0, out_path
+                raise dm.InvalidMedia("分片为空")
             if is_fmp4:
                 final = _unique_path(os.path.splitext(out_path)[0] + ".mp4")
-                os.replace(tmp, final)
-                return written, final
+                dm.check_media(tmp, "video")
+                return written, dm.publish(tmp, final)
             return written, self._hls_finalize(tmp, out_path)
         finally:
             wd.end(key)
             try:
-                if os.path.isfile(tmp):
+                if tmp and os.path.isfile(tmp):
                     os.remove(tmp)
             except Exception:
                 pass
@@ -621,28 +673,27 @@ class OtherDownloadWorker(_JimengDownloadWorker):
             if os.name == "nt":
                 kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             try:
-                p = subprocess.run(
-                    [ff, "-y", "-loglevel", "error", "-i", tmp,
-                     "-c", "copy", "-bsf:a", "aac_adtstoasc", mp4],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    timeout=1800, **kw,
-                )
-                if p.returncode == 0 and os.path.isfile(mp4) and os.path.getsize(mp4) > 0:
-                    return mp4
-                err = (p.stderr or b"").decode("utf-8", "replace").strip()[-300:]
-                self._emit(f"ffmpeg 封装 mp4 失败，保留 .ts：{err or p.returncode}", "warn")
+                with dm.staging(mp4, ".mp4") as staged:
+                    p = subprocess.run(
+                        [ff, "-y", "-loglevel", "error", "-i", tmp,
+                         "-c", "copy", "-bsf:a", "aac_adtstoasc", staged],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=1800, **kw,
+                    )
+                    if self._cancel and self._cancel[0]:
+                        raise InterruptedError()
+                    if p.returncode == 0:
+                        dm.check_media(staged, "video")
+                        return dm.publish(staged, mp4)
+                    self._emit("ffmpeg 封装失败，保留 .ts", "warn")
+            except InterruptedError:
+                raise
             except Exception as e:
-                self._emit(f"ffmpeg 封装 mp4 失败，保留 .ts：{e}", "warn")
-            try:
-                if os.path.isfile(mp4):
-                    os.remove(mp4)
-            except Exception:
-                pass
+                self._emit(f"ffmpeg 封装失败，保留 .ts：{e}", "warn")
         else:
             self._emit("未检测到 ffmpeg，保留为 .ts（播放器可直接播放）", "warn")
         ts = _unique_path(os.path.splitext(out_path)[0] + ".ts")
-        os.replace(tmp, ts)
-        return ts
+        return dm.publish(tmp, ts)
 
 
 _RECORD_SKIP_YELLOW = "#eab308"
@@ -828,6 +879,7 @@ class PageOtherVideo(PageJimeng):
             jobs.append({
                 "label": label,
                 "url": it.url,
+                "url_alts": list(getattr(it, "url_alts", []) or []),
                 "filename": filename,
                 "referer": referer,
                 "extract_audio": bool(getattr(it, "extract_audio", False)),

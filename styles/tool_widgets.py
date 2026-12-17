@@ -36,7 +36,7 @@ class ToolSwitch(QCheckBox):
             p.drawRoundedRect(QRectF(.5, 1, 39, 24), 12, 12)
 
 
-def tool_icon(kind, size=28, outline=False):
+def tool_icon(kind, size=28, outline=False, *, tint=None):
     color, shape = {
         "camera": ("#1686f3", '<path d="M6 12q0-2 2-2h4l2-3h5l2 3h3q2 0 2 2v10q0 2-2 2H8q-2 0-2-2Z"/><circle cx="16" cy="17" r="4"/>'),
         "keyboard": ("#8961df", '<rect x="5" y="8" width="22" height="16" rx="3"/><path d="M10 13h.1m4 0h.1m4 0h.1m4 0h.1M10 17h.1m4 0h.1m4 0h.1m4 0h.1M12 21h8"/>'),
@@ -48,8 +48,7 @@ def tool_icon(kind, size=28, outline=False):
         "preview": ("#5274d9", '<path d="M4 16Q16 0 28 16Q16 32 4 16Z"/><circle cx="16" cy="16" r="4"/>'),
     }[kind]
     stroke = ("#8591aa" if theme.is_dark else "#8594ad") if outline else "white"
-    if outline:
-        color = "none"
+    color = "none" if outline else (tint or color)
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
            f'<rect width="32" height="32" rx="8" fill="{color}"/>'
            f'<g fill="none" stroke="{stroke}" stroke-width="2" stroke-linecap="round" '

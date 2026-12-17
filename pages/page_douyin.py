@@ -17,6 +17,7 @@
 import warnings, urllib3
 warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
 
+from utils import download_media as dm
 import os, re, json, time, threading, uuid, gzip as gzip_mod, subprocess, hashlib
 import ssl, datetime
 from urllib.parse import urlsplit, urlencode, unquote
@@ -1949,7 +1950,7 @@ class ParseWorker(QThread):
                     if not public_id:
                         raise ValueError("公开链接未提供作品 ID")
                     self._log("优先解析公开分享页…")
-                    public_item = None
+                    source = "分享页"
                     try:
                         public_item = line_b_share_page(
                             public_id, public_url, "",
@@ -1960,6 +1961,7 @@ class ParseWorker(QThread):
                     except Exception:
                         self._log("分享页未提供数据，尝试网页详情…")
                         try:
+                            source = "网页详情"
                             public_item = line_s_web_detail(
                                 public_id,
                                 log_cb=lambda msg: self._log(f"[网页详情] {msg}"),
@@ -1971,10 +1973,12 @@ class ParseWorker(QThread):
                                 f"网页详情未成功：{exc_s}；尝试匿名 Mobile 接口…",
                                 "warn",
                             )
+                            source = "Mobile"
                             public_item = line_a_mobile(
                                 public_id, "",
                                 log_cb=lambda msg: self._log(f"[匿名 Mobile] {msg}"),
                             )
+                    public_item["_parsed_via"] = source
                     public_media = parse_media(public_item)
                     n_img = len(public_item.get("images") or [])
                     is_multi = (
@@ -1988,7 +1992,7 @@ class ParseWorker(QThread):
                     if (has_video or has_image) and (
                         has_video or not is_multi or still_done
                     ):
-                        self._log("解析成功 ✓，可直接下载", "ok")
+                        self._log("解析成功 ✓，下载时验证媒体内容", "ok")
                         self.ok.emit(public_item, public_media)
                         return
                     early_item = public_item
@@ -2265,7 +2269,7 @@ class ParseWorker(QThread):
             self.err.emit(str(e))
 
 
-def _ffmpeg_extract_audio(src: str, ext: str):
+def _ffmpeg_extract_audio(src: str, ext: str, destination=None, cancel=None):
     """从已下载视频抽出音频。返回 (ok, path_or_err)。"""
     try:
         from utils.region_recorder import find_ffmpeg
@@ -2275,31 +2279,85 @@ def _ffmpeg_extract_audio(src: str, ext: str):
     if not ff:
         return False, "未检测到 ffmpeg，无法抽出音频"
     ext = ext if str(ext).startswith(".") else f".{ext}"
-    dst = os.path.splitext(src)[0] + ext
+    dst = destination or os.path.splitext(src)[0] + ext
     cmd = [ff, "-y", "-i", src, "-vn"]
     if ext.lower() == ".mp3":
         cmd += ["-acodec", "libmp3lame", "-q:a", "2"]
     else:
         cmd += ["-acodec", "aac", "-b:a", "192k"]
-    cmd.append(dst)
     try:
         kw = dict(
             args=cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
         )
         if os.name == "nt":
             kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        p = subprocess.run(**kw)
-        if p.returncode != 0 or not os.path.isfile(dst) or os.path.getsize(dst) < 32:
+        with dm.staging(dst, ext) as tmp:
+            cmd.append(tmp)
+            p = subprocess.run(**kw)
+            if cancel and cancel[0]:
+                raise InterruptedError()
+            if p.returncode == 0:
+                dm.check_media(tmp, "audio")
+                return True, dm.publish(tmp, dst)
+        if p.returncode != 0:
             err = (p.stderr or b"").decode("utf-8", "replace")[-240:]
             return False, (err or ("ffmpeg 退出码 %s" % p.returncode)).strip()
-        return True, dst
+    except InterruptedError:
+        raise
     except Exception as e:
         return False, "%s: %s" % (type(e).__name__, e)
 
 
 # ── 下载线程 ──────────────────────────────────────────────────────────────────
 
+def _is_single_video(info):
+    return (bool(info.get("video")) and not info.get("images")
+            and not info.get("_video_frames")
+            and str(info.get("aweme_type")) not in ("2", "68"))
+
+
+_SLOW_WINDOW = 5.0
+_SLOW_RATE = 500 * 1024
+
+
+class _SwitchVideoRoute(Exception):
+    """已有同作品的新地址，结束当前临时文件的写入。"""
+
+
+def _retry_video_urls(info, seen, stopped, log, *, web_only=False, skip_web=False):
+    """普通视频的低速切换或失败回退，按需请求同作品的新地址。"""
+    aid = str(info.get("aweme_id") or info.get("awemeId") or "")
+    if not aid.isdigit():
+        return
+    for name, resolve, args in (("网页详情", line_s_web_detail, (aid,)),
+                                ("Mobile", line_a_mobile, (aid, ""))):
+        if stopped():
+            return
+        if (web_only and name != "网页详情") or (skip_web and name == "网页详情"):
+            continue
+        if info.get("_parsed_via") == name:
+            continue
+        if not web_only:
+            log(f"现有视频地址均失败，尝试{name}重新解析…", "warn")
+        try:
+            fresh = resolve(*args)
+            if (not _item_id_match(fresh, aid) or not _is_single_video(fresh)
+                    or str(fresh.get("aweme_id") or fresh.get("awemeId") or aid) != aid):
+                log(f"{name}未返回同一作品的单视频，跳过", "warn")
+                continue
+            urls = [u for u in _all_play_urls(fresh.get("video")) if u not in seen]
+        except DouyinAccessBlocked:
+            raise
+        except Exception as exc:
+            log(f"{name}解析失败：{type(exc).__name__}", "warn")
+            continue
+        log(f"{name}新增 {len(urls)} 个视频地址", "info")
+        seen.update(urls)
+        yield from urls
+
+
 class DownloadWorker(QThread):
+    transfer  = pyqtSignal(int, str)
     progress  = pyqtSignal(int)
     log       = pyqtSignal(str, str)
     done      = pyqtSignal(str, int)   # (save_dir, success_count)
@@ -2327,6 +2385,12 @@ class DownloadWorker(QThread):
         from utils.download_reuse import completed_file, remember_file
 
         wd = self._wd = DownloadWatchdog()
+        try:
+            self._run_jobs(wd, completed_file, remember_file)
+        finally:
+            wd.stop()
+
+    def _run_jobs(self, wd, completed_file, remember_file):
         stall_msg = f"{int(wd.stall_seconds)} 秒无响应，已视为无法下载"
         vi = self._video_info_ref  # 由 __init__ 传入
         aweme_id_for_ref = (vi or {}).get("aweme_id", "")
@@ -2341,46 +2405,64 @@ class DownloadWorker(QThread):
         done_count = [0]
         lock   = threading.Lock()
 
-        def _fetch(url, path, key):
-            """单地址单次尝试，返回 (ok, size_or_err)"""
+        def _fetch(url, path, key, video=False, switch=None):
+            """在实际 GET 上验证 MP4，避免额外预检请求。"""
+            if video:
+                self.transfer.emit(0, "正在连接视频线路…")
             if HAS_REQUESTS:
-                r = req_lib.get(url, headers=hdrs, stream=True,
-                                timeout=30)
-                r.raise_for_status()
-                wd.attach_socket(key, find_socket(r))
-                downloaded = 0
-                with open(path, "wb") as f:
-                    for chunk in r.iter_content(32768):
-                        if self._cancel[0]:
-                            raise InterruptedError()
-                        if wd.is_dead(key):
-                            raise StalledDownloadError(stall_msg)
-                        if chunk:
-                            f.write(chunk)
-                            downloaded += len(chunk)
-                        wd.touch(key)
-                return downloaded
+                response = req_lib.get(url, headers=hdrs, stream=True,
+                                       timeout=(8, 8) if switch else 30)
             else:
                 import urllib.request
                 req = urllib.request.Request(url, headers=hdrs)
-                with urllib.request.urlopen(req, timeout=30, context=CTX) as resp:
-                    wd.attach_socket(key, find_socket(resp))
-                    data = bytearray()
-                    while True:
+                response = urllib.request.urlopen(req, timeout=8 if switch else 30, context=CTX)
+            with response as r:
+                if HAS_REQUESTS:
+                    r.raise_for_status()
+                wd.attach_socket(key, find_socket(r))
+                block_size = 8192 if switch else 32768
+                chunks = r.iter_content(block_size) if HAS_REQUESTS else iter(
+                    lambda: r.read(block_size), b"")
+                length = int(r.headers.get("Content-Length") or 0)
+                window_start = report_start = time.monotonic()
+                window_bytes = report_bytes = 0
+                downloaded = 0
+                with open(path, "wb") as f:
+                    for chunk in chunks:
                         if self._cancel[0]:
                             raise InterruptedError()
                         if wd.is_dead(key):
                             raise StalledDownloadError(stall_msg)
-                        chunk = resp.read(32768)
                         if not chunk:
-                            break
-                        data.extend(chunk)
+                            continue
+                        f.write(chunk)
+                        downloaded += len(chunk)
                         wd.touch(key)
-                with open(path, "wb") as f:
-                    f.write(bytes(data))
-                return len(data)
+                        if not video:
+                            continue
+                        now = time.monotonic()
+                        if now - report_start >= 0.5 or downloaded == length:
+                            speed = (downloaded - report_bytes) / max(0.001, now - report_start)
+                            rate = (f"{speed / 1048576:.1f} MB/s" if speed >= 1048576
+                                    else f"{speed / 1024:.0f} KB/s")
+                            pct = min(99, downloaded * 100 // length) if length else 0
+                            size = f"{downloaded / 1048576:.2f}"
+                            if length:
+                                size = f"{pct}% · {size}/{length / 1048576:.2f}"
+                            self.transfer.emit(pct, f"下载中 {size} MB · {rate}")
+                            report_start, report_bytes = now, downloaded
+                        elapsed = now - window_start
+                        if switch and elapsed >= _SLOW_WINDOW:
+                            avg = (downloaded - window_bytes) / elapsed
+                            window_start, window_bytes = now, downloaded
+                            if avg < _SLOW_RATE and (not length or downloaded < length * 0.9):
+                                if switch(avg, downloaded, length):
+                                    raise _SwitchVideoRoute()
+                                switch = None
+                dm.check_response(r.headers, downloaded)
+                return downloaded
 
-        def _save(urls, label, ext, key, media=None):
+        def _save(urls, label, ext, key, media=None, retry_video=False, scratch=None, source=None):
             """按候选地址依次尝试下载，返回 (ok, path_or_err)。
 
             抖音一条视频会给多个 CDN 域名（365yg / amemv…）和多组码率地址，
@@ -2393,7 +2475,7 @@ class DownloadWorker(QThread):
             if existing:
                 self.log.emit(f"已下载过：{label}", "ok")
                 return True, existing
-            cands = [u for u in urls if u]
+            cands = list(dict.fromkeys(u for u in urls if u))
             if not cands:
                 return False, "没有可用地址"
 
@@ -2401,73 +2483,107 @@ class DownloadWorker(QThread):
                 self._author, self._desc, self._create_time, label, ext
             )
             canonical = os.path.join(self._save_dir, filename)
-            path = canonical
-            base, ext_ = os.path.splitext(path)
-            used_rename = False
-            if self._overwrite:
-                # 覆盖模式：删掉同名再写（抖音主流程已不再走弹窗覆盖）
-                if os.path.exists(path):
-                    try:
-                        os.remove(path)
-                    except Exception:
-                        pass
-            else:
-                n = 1
-                while os.path.exists(path):
-                    used_rename = True
-                    path = f"{base}_{n}{ext_}"
-                    n += 1
-                if used_rename:
-                    self.log.emit(
-                        f"同名已存在 → 改存为 {os.path.basename(path)}",
-                        "blue",
-                    )
+            if scratch:
+                canonical = os.path.join(scratch, "input.mp4")
 
             last = ""
-            for k, url in enumerate(cands):
+
+            seen = set(cands)
+            web_checked = vi.get("_parsed_via") == "网页详情"
+            pending = list(cands)
+
+            def stopped():
+                return self._cancel[0] or wd.is_dead(key)
+
+            def switch_slow(avg, downloaded, length):
+                nonlocal web_checked
+                web_checked = True
+                reason = f"近 {_SLOW_WINDOW:g} 秒均速 {avg / 1024:.0f} KB/s，尝试网页详情…"
+                self.log.emit(reason, "warn")
+                self.transfer.emit(downloaded * 100 // length if length else 0, reason)
+                fresh = list(_retry_video_urls(vi, seen, stopped, self.log.emit, web_only=True))
+                if self._cancel[0]:
+                    raise InterruptedError()
+                if not fresh:
+                    self.log.emit("没有新的网页地址，继续当前下载", "warn")
+                    return False
+                # 不同线路可能对应不同码率，不能将两个文件的字节拼接。
+                pending[:0] = fresh
+                self.log.emit("切换至网页详情线路，重新下载视频", "info")
+                return True
+
+            def candidates():
+                while pending:
+                    yield pending.pop(0)
+                if retry_video:
+                    yield from _retry_video_urls(
+                        vi, seen, stopped, self.log.emit, skip_web=web_checked)
+                elif (source and aweme_id_for_ref and is_qishui_url(vi.get("referer", ""))
+                      and not self._cancel[0] and not wd.is_dead(key)):
+                    self.log.emit("地址失效，重新解析汽水分享页…", "warn")
+                    fresh, tracks = parse_qishui_share(vi["referer"])
+                    if str(fresh.get("aweme_id")) != str(aweme_id_for_ref):
+                        raise ValueError("汽水分享页返回了其他作品")
+                    for track in tracks:
+                        if (track.kind, track.ext, track.extract_audio) == (
+                                source.kind, source.ext, source.extract_audio):
+                            yield from (u for u in [track.url] + track.url_alts if u not in cands)
+                            break
+
+            attempts = 0
+            for k, url in enumerate(candidates()):
+                attempts += 1
                 if self._cancel[0]:
                     return False, "已取消"
                 if wd.is_dead(key):
                     return False, stall_msg
                 try:
-                    size = _fetch(url, path, key)
-                    if size == 0:
-                        last = "服务端返回空内容"
-                    elif size < MIN_FILE_BYTES:
-                        last = f"文件过小（{size}B）"
-                    else:
-                        if k > 0:
-                            self.log.emit(
-                                f"↻ {label}：前 {k} 个地址失败，改用 "
-                                f"{url.split('/')[2]} 成功", "warn")
-                        # 加序号另存后：按大小判定是否与已有同名文件真重复
-                        written = path
-                        if used_rename and not self._overwrite:
-                            path = _douyin_dedupe_by_size_after_rename(
-                                canonical,
-                                path,
-                                log_emit=self.log.emit,
-                            )
-                        if path == written:
-                            remember_file(self._save_dir, media, path)
-                        return True, path
-                except StalledDownloadError:
-                    last = stall_msg
-                    if os.path.exists(path):
-                        try:
-                            os.remove(path)
-                        except Exception:
-                            pass
-                    return False, stall_msg
+                    with dm.staging(canonical) as tmp:
+                        monitor = (retry_video and not web_checked and url in cands
+                                   and str(aweme_id_for_ref).isdigit())
+                        size = _fetch(url, tmp, key, retry_video, switch_slow if monitor else None)
+                        if self._cancel[0]:
+                            raise InterruptedError()
+                        kind = ("video" if ext == ".mp4" else
+                                "image" if ext in (".jpg", ".jpeg", ".png", ".webp", ".heic") else "audio")
+                        dm.check_media(tmp, kind)
+                        if size < MIN_FILE_BYTES and kind != "image":
+                            raise dm.InvalidMedia(f"文件过小（{size}B）")
+                        path = dm.publish(tmp, canonical, self._overwrite)
+                        used_rename = path != canonical
+                        if used_rename:
+                            self.log.emit(f"同名已存在 → 改存为 {os.path.basename(path)}", "blue")
+                    if k > 0:
+                        self.log.emit(
+                            f"↻ {label}：第 {k + 1} 次尝试，改用 "
+                            f"{url.split('/')[2]} 成功", "warn")
+                    # 加序号另存后：按大小判定是否与已有同名文件真重复
+                    written = path
+                    if used_rename and not self._overwrite:
+                        path = _douyin_dedupe_by_size_after_rename(
+                            canonical,
+                            path,
+                            log_emit=self.log.emit,
+                        )
+                    if path == written:
+                        remember_file(self._save_dir, media, path)
+                    return True, path
+                except _SwitchVideoRoute:
+                    continue
+                except (StalledDownloadError, DouyinAccessBlocked) as exc:
+                    return False, str(exc) or stall_msg
                 except InterruptedError:
-                    if os.path.exists(path): os.remove(path)
                     return False, "已取消"
                 except Exception as e:
-                    last = f"{type(e).__name__}: {str(e)[:70]}"
-                if os.path.exists(path):
-                    os.remove(path)          # 清掉半截文件再换下一个地址
+                    status = getattr(getattr(e, "response", None), "status_code", None)
+                    status = status or getattr(e, "code", None)
+                    last = f"HTTP {status}" if status else f"{type(e).__name__}: {str(e)[:70]}"
+                if retry_video:
+                    self.log.emit(f"视频地址 {k + 1} 失败：{last}", "warn")
 
-            return False, f"{len(cands)} 个地址全部失败，最后一个：{last}"
+            if self._cancel[0]:
+                return False, "已取消"
+            return False, f"{attempts} 个地址全部失败，最后一个：{last}"
 
         def _bump():
             with lock:
@@ -2490,22 +2606,21 @@ class DownloadWorker(QThread):
                         ok = True
                         self.log.emit(f"已下载过：{item.label}", "ok")
                     else:
-                        ok, info = _save([item.url] + item.url_alts, item.label, ".mp4", key)
-                        if ok:
-                            converted, outp = _ffmpeg_extract_audio(info, item.ext)
-                            if converted:
-                                try:
-                                    if os.path.normcase(info) != os.path.normcase(outp):
-                                        os.remove(info)
-                                except OSError:
-                                    pass
-                                info = outp
-                                remember_file(self._save_dir, media, info)
-                            else:
-                                ok, info = False, outp or "ffmpeg 抽出音频失败"
+                        import tempfile
+                        target = os.path.join(self._save_dir, make_filename(
+                            self._author, self._desc, self._create_time, item.label, item.ext))
+                        with tempfile.TemporaryDirectory(dir=self._save_dir) as scratch:
+                            ok, info = _save([item.url] + item.url_alts, item.label, ".mp4",
+                                             key, scratch=scratch, source=item)
+                            if ok:
+                                ok, info = _ffmpeg_extract_audio(info, item.ext, target, self._cancel)
+                                if ok:
+                                    remember_file(self._save_dir, media, info)
                 else:
                     ok, info = _save(
-                        [item.url] + item.url_alts, item.label, item.ext, key, media
+                        [item.url] + item.url_alts, item.label, item.ext, key, media, source=item,
+                        retry_video=(item.kind == "video" and item.ext == ".mp4"
+                                     and not item._record_name and _is_single_video(vi)),
                     )
 
                 # 实况图：静图之外再落一个 mp4，两者同属一项
@@ -2525,6 +2640,10 @@ class DownloadWorker(QThread):
                     if rec_name:
                         self._saved_records.append(rec_name)
                 return ok, item, info
+            except InterruptedError:
+                return False, item, "已取消"
+            except Exception as exc:
+                return False, item, str(exc)
             finally:
                 wd.end(key)
 
@@ -2550,7 +2669,6 @@ class DownloadWorker(QThread):
         else:
             self.progress.emit(100)
             self.done.emit(self._save_dir, success_count)
-        wd.stop()
 
 
 # ── 媒体卡片 ──────────────────────────────────────────────────────────────────
@@ -3480,10 +3598,19 @@ class PageDouyin(QWidget):
         )
         tag_batch_worker(self, self._dl_worker)
         self._dl_worker.progress.connect(self._on_dl_progress)
+        self._dl_worker.transfer.connect(self._on_transfer)
         self._dl_worker.log.connect(self._log)
         self._dl_worker.done.connect(self._on_dl_done)
         self._dl_worker.cancelled.connect(self._on_dl_cancel)
         self._dl_worker.start()
+
+    def _on_transfer(self, pct: int, text: str):
+        if self.sender() is not self._dl_worker or self._cancel_flag[0]:
+            return
+        # 多项并发时保留原来的总进度，状态行显示当前视频。
+        if self._dl_total == 1:
+            self.progress.setValue(pct)
+        self._set_status(text, self._progress_gradient_color(pct))
 
     def _on_dl_progress(self, pct: int):
         """下载进度 → 进度条 + 状态行渐变色（红→黄→绿）。"""

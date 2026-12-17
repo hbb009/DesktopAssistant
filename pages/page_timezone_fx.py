@@ -1,20 +1,16 @@
 # pages/page_timezone_fx.py
 # 「时区汇率」页面：
-#   无整页滚动；同一张卡片内左右 70% / 30%
-#   左 70%：世界时钟——多城市中文模拟时钟，可增删；城市列表写入 user.txt
-#            模拟时间：日历选日期 + 时/分/秒上下按钮；含一键还原时间
-#   右 30%：汇率转换器——由「比例计算」页迁移而来
+#   基准时间、世界时钟和汇率转换器独立显示，仅城市列表滚动。
 
 import json, os
 from datetime import datetime, timedelta, timezone
 
 from styles.style_all import (
-    PAGE_COLUMN_GAP, PAGE_ROW_GAP, add_page_divider,
+    PAGE_COLUMN_GAP, PAGE_ROW_GAP, restyle_card_frame, restyle_card_title,
     theme, tk, install_card_title, make_card, _card_colors,
     CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
     COMBO_RADIUS, _combo_chevron_url,
 )
-from utils.flow_layout import FlowLayout
 
 from PyQt5.QtCore import Qt, QEvent, QTimer, QUrl, QRectF, QPointF, QPoint, QDate, QTime, QSize
 from PyQt5.QtGui import QPainter, QColor, QPen, QBrush, QFont, QFontMetrics, QPalette
@@ -403,7 +399,6 @@ class CityClock(QWidget):
 # ══════════════════════════ 页面主体 ══════════════════════════
 class PageTimezoneFx(QWidget):
     # ===== 窗口高度 BUG 防护（与截图/速存/游戏辅助页同一套路）=====
-    # 本页工具行用了 FlowLayout，默认 hasHeightForWidth()=True。
     # Qt 会按当前窗口宽度把「推荐高度」一路抬到主窗口，拖一下就变高且缩不回去。
     # 切断整页 HFW；内部滚动/换行照常，只是不再绑架窗口高度。
     def hasHeightForWidth(self):
@@ -434,38 +429,29 @@ class PageTimezoneFx(QWidget):
         self._cities = []          # list[CityClock]
         self._updating_edit = False
 
-        # 无整页滚动条：一张卡片内左右 70% / 30%
-        # 世界时钟区内用标准竖向滚动条上下浏览
-        # 与系统总览一致：ContentRoot 已有左右内边距，页面不再叠第二层
-        root = QVBoxLayout(self)
+        root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setSpacing(PAGE_COLUMN_GAP)
+        clocks = QVBoxLayout()
+        clocks.setSpacing(PAGE_ROW_GAP)
+        root.addLayout(clocks, 7)
+        self._cards = []
+        self._titles = []
 
-        card = make_card("CardTzPage")
-        card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        body = QHBoxLayout(card)
-        body.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        body.setSpacing(0)
+        def area(name, layout, stretch):
+            card = make_card(name)
+            self._cards.append(card)
+            box = QVBoxLayout(card)
+            box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
+            layout.addWidget(card, stretch)
+            return box
 
-        left = make_card("CardTzWorldClock", borderless=True)
-        left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        left_box = QVBoxLayout(left)
-        left_box.setContentsMargins(0, 0, 0, 0)
-        left_box.setSpacing(PAGE_ROW_GAP)
-        install_card_title(left, left_box, "世界时钟")
-
-        right = make_card("CardTzFx", borderless=True)
-        right.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        fx_box = QVBoxLayout(right)
-        fx_box.setContentsMargins(0, 0, 0, 0)
-        install_card_title(right, fx_box, "汇率转换器（CNY 基准）")
-
-        body.addWidget(left, 7)
-        add_page_divider(body, self._vsep(), PAGE_COLUMN_GAP)
-        body.addWidget(right, 3)
-        root.addWidget(card, 1)
-
-        self._build_world_clock(left_box)
+        base_box = area("CardTzBase", clocks, 0)
+        cities_box = area("CardTzWorldClock", clocks, 1)
+        cities_box.setSpacing(PAGE_ROW_GAP)
+        fx_box = area("CardTzFx", root, 3)
+        self._titles.append(install_card_title(fx_box.parentWidget(), fx_box, "汇率转换器（CNY 基准）"))
+        self._build_world_clock(base_box, cities_box)
         self._build_fx(fx_box)
         self._apply_tz_ctrl_qss()
 
@@ -486,15 +472,6 @@ class PageTimezoneFx(QWidget):
         self._timer.timeout.connect(self._tick)
         self._timer.start(1000)
         self._tick()
-
-    # 竖向分隔线（卡片内左右分区）
-    def _vsep(self):
-        f = QFrame()
-        f.setObjectName("TzVSep")
-        f.setStyleSheet(f"QFrame{{color:{tk('border')}; background:{tk('border')}; border:none; max-width:1px;}}")
-        f.setFixedWidth(1)
-        f.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-        return f
 
     def _fit_page_btn(self, btn: QPushButton):
         """高度对齐城市下拉：钉死 32px，去掉全局 4px 垂直 padding。"""
@@ -517,7 +494,7 @@ class PageTimezoneFx(QWidget):
         )
 
     # ────────────────── 世界时钟区（左 70%，高度占满） ──────────────────
-    def _build_world_clock(self, box):
+    def _build_world_clock(self, base_box, box):
         # —— 第一行：左 50% 基准城市+时钟 ｜ 右 50% 日期+时分秒+还原 ——
         row1 = QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
@@ -529,15 +506,13 @@ class PageTimezoneFx(QWidget):
         left_col.setContentsMargins(0, 0, 0, 0)
         left_col.setSpacing(8)
         base_row = QHBoxLayout(); base_row.setSpacing(8)
-        lbl_base = QLabel("基准城市："); self._typo(lbl_base, "body")
+        self._titles.append(install_card_title(base_box.parentWidget(), base_row, "基准城市", gap=0))
         self.cb_base = QComboBox(); self.cb_base.setObjectName("TzCityCombo")
         self.cb_base.setFixedHeight(_TZ_CTRL_H); self.cb_base.setMinimumWidth(0)
         self.cb_base.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.cb_base.currentIndexChanged.connect(lambda _=None: self._on_base_changed())
-        base_row.addWidget(lbl_base); base_row.addWidget(self.cb_base, 1)
+        base_row.addWidget(self.cb_base, 1)
         left_col.addLayout(base_row)
-        lbl_kind = QLabel("时钟"); self._typo(lbl_kind, "body")
-        left_col.addWidget(lbl_kind)
         flag0, key0, off0 = CITY_PRESETS["上海"]
         self.hero = CityClock(
             "上海", flag0, make_tz(key0, off0),
@@ -589,19 +564,12 @@ class PageTimezoneFx(QWidget):
         right_col.addWidget(btn_wrap, 0, Qt.AlignHCenter)
         right_col.addStretch(1)
         row1.addWidget(right_wrap, 1)
-        box.addLayout(row1)
+        base_box.addLayout(row1)
 
-        # —— 白色分隔线（城市区域之上） ——
-        wline = self._wline = QFrame(); wline.setFrameShape(QFrame.HLine)
-        wline.setFixedHeight(2)
-        wline.setObjectName("TzHLine")
-        wline.setStyleSheet(
-            f"QFrame{{background:{tk('text')}; color:{tk('text')}; border:none; max-height:2px;}}")
-        box.addWidget(wline)
-
-        # —— 第二行：添加城市 ——
-        row2 = FlowLayout(h_spacing=8, v_spacing=8)
-        lbl_add = QLabel("添加城市："); self._typo(lbl_add, "body")
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
+        self._titles.append(install_card_title(box.parentWidget(), row2, "世界时钟", gap=0))
+        row2.addStretch(1)
         self.cb_add = QComboBox(); self.cb_add.setObjectName("TzCityCombo")
         self.cb_add.setFixedHeight(_TZ_CTRL_H); self.cb_add.setMinimumWidth(0)
         self.cb_add.setSizeAdjustPolicy(QComboBox.AdjustToContents)
@@ -609,7 +577,8 @@ class PageTimezoneFx(QWidget):
         self.btn_add.setProperty("role", "nav")
         self._fit_page_btn(self.btn_add)
         self.btn_add.clicked.connect(self._on_add_clicked)
-        row2.addWidget(lbl_add); row2.addWidget(self.cb_add); row2.addWidget(self.btn_add)
+        row2.addWidget(self.cb_add)
+        row2.addWidget(self.btn_add)
 
         self.btn_reset = QPushButton("↺ 复位")
         self.btn_reset.setProperty("role", "nav")
@@ -1074,10 +1043,9 @@ class PageTimezoneFx(QWidget):
             color = tk("text")
         except Exception:
             color = "#d7def7"
-        # body 约 13px，两次各加 4 → 21px，撑满时分秒上方一行
         lbl.setStyleSheet(
             f"background:transparent;color:{color};"
-            "font-size:21px;font-weight:600;"
+            "font-size:18px;font-weight:600;"
         )
 
     def _format_date_label(self, d: QDate) -> str:
@@ -1191,15 +1159,12 @@ class PageTimezoneFx(QWidget):
         for cc in self.findChildren(CityClock):
             cc.refresh_theme()
         for f in self.findChildren(QFrame):
-            if f.objectName() == "TzVSep":
-                f.setStyleSheet(
-                    f"QFrame{{color:{tk('border')}; background:{tk('border')}; border:none; max-width:1px;}}")
-            elif f.objectName() == "FxAmtUnderline":
+            if f.objectName() == "FxAmtUnderline":
                 f.setStyleSheet(f"QFrame#FxAmtUnderline{{background:{tk('border')};border:none;max-height:1px;}}")
-            elif f.objectName() == "TzHLine":
-                f.setStyleSheet(
-                    f"QFrame{{background:{tk('text')}; color:{tk('text')}; "
-                    "border:none; max-height:2px;}")
+        for card in self._cards:
+            restyle_card_frame(card)
+        for title in self._titles:
+            restyle_card_title(title)
 
     def on_enter(self):
         self._sync_base_edit()

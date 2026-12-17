@@ -470,7 +470,8 @@ class PageOverview(QWidget):
             ("系统状态", "history"), ("工具设置", "options"), ("保存下载", "folder"),
             ("模型组件", "text"),
         )):
-            btn = SegmentButton(QIcon(tool_icon(icon, 16)), name)
+            tint = "#2785ed" if icon == "options" else None
+            btn = SegmentButton(QIcon(tool_icon(icon, 16, tint=tint)), name)
             btn.setAccessibleName(name)
             btn.setCheckable(True)
             btn.setCursor(Qt.PointingHandCursor)

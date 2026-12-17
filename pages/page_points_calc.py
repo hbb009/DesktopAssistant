@@ -12,7 +12,7 @@ from styles.style_all import (
     PAGE_COLUMN_GAP, PAGE_ROW_GAP, restyle_card_frame,
     CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP,
     install_card_title, theme, apply_btn_download, make_card,
-    apply_mini_button, tk, TabCorner, button_tab_qss, SegmentButton,
+    apply_mini_button, tk, TabCorner, button_tab_qss,
 )
 
 from PyQt5.QtCore import (
@@ -544,6 +544,25 @@ class _DragContainer(QWidget):
 
 # ── 主页面 ───────────────────────────────────────────────────────────────────
 
+class _SecondsButton(QPushButton):
+    """按按钮圆心绘制加减号，避开字体基线及上下留白。"""
+    def __init__(self, increment):
+        super().__init__()
+        self.increment = increment
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.translate(self.width() / 2, self.height() / 2)
+        color = QColor("white") if self.isDown() else self.palette().buttonText().color()
+        p.setPen(QPen(color, 2, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(-4, 0, 4, 0)
+        if self.increment:
+            p.drawLine(0, -4, 0, 4)
+        p.end()
+
+
 class _SecsSlider(QWidget):
     """视频时长，支持点击定位、拖动和键盘逐秒调整。"""
 
@@ -1062,7 +1081,7 @@ class PagePointsCalc(QWidget):
 
         # 积分用量和视频时长
         def _stepper_btn(symbol, hint):
-            b = SegmentButton(symbol)
+            b = _SecondsButton(increment=symbol == "+")
             b.setFixedSize(26, 26)
             b.setCursor(Qt.PointingHandCursor)
             b.setAutoRepeat(True)
@@ -1071,7 +1090,7 @@ class PagePointsCalc(QWidget):
             b.setAccessibleName(hint)
             b.setStyleSheet("""
                 QPushButton {border:none;border-radius:13px;padding:0;
-                    background:rgba(135,145,165,38);font:600 17px 'Segoe UI';}
+                    background:rgba(135,145,165,38);}
                 QPushButton:hover {background:rgba(65,149,255,65);}
                 QPushButton:pressed {background:#087bee;color:white;}
                 QPushButton:disabled {background:rgba(135,145,165,18);}

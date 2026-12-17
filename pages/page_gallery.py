@@ -3,6 +3,7 @@
 # 优先支持：e-hentai / exhentai 图库；其它站点走通用 HTML 抽图
 
 import json
+from utils import download_media as dm
 import os
 import queue
 import re
@@ -2691,69 +2692,71 @@ def download_one_image(
             if cancel_flag and cancel_flag[0]:
                 raise Exception("用户取消")
             target = url if attempt == 0 else url.replace("i.pximg.net", "i.pixiv.re", 1)
-            try:
-                import subprocess
-                import shutil
-                curl_exe = shutil.which("curl") or shutil.which("curl.exe") or "curl"
-                max_time = _curl_max_time(deadline, 40)
-                # curl 参数：-L 跟随重定向 -o 输出文件 -H 自定义头 -sS 静默但显示错误
-                # -w 把最终 HTTP 状态码打印到 stdout，用来判断 403/404 等错误
-                # （curl 默认即使收到 403/404 也会把错误页正文写进 -o 的文件、
-                # 且退出码仍是 0，不加这个判断会把错误页当成图片保存下来）
-                tmp_path = dest_base + ".part"
-                cmd = [curl_exe, "-L", "-o", tmp_path,
-                       "-H", f"User-Agent: {_UA}",
-                       "-H", f"Referer: {referer}",
-                       "-H", "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-                       "--connect-timeout", "15", "--max-time", str(max_time),
-                       "-w", "\n%{http_code}", "-sS"]
-                if proxy_url:
-                    cmd += ["-x", proxy_url]
-                cmd.append(target)
-                proc = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=max_time + 15,
-                    creationflags=subprocess.CREATE_NO_WINDOW
-                )
-                http_code = ""
-                if proc.stdout:
-                    lines = proc.stdout.strip().splitlines()
-                    if lines:
-                        http_code = lines[-1].strip()
-                if proc.returncode != 0 or not os.path.isfile(tmp_path):
-                    stderr = (proc.stderr or "").strip()
-                    hint = ""
-                    if proc.returncode == 7:
-                        hint = "（无法连接，若当前网络访问 pixiv 需要代理，请确认系统代理已开启）"
-                    elif proc.returncode in (28, 35):
-                        hint = "（连接超时，可能需要代理才能访问 pixiv）"
-                    if stderr:
-                        raise RuntimeError(f"curl 返回 {proc.returncode}: {stderr[:200]}{hint}")
-                    raise RuntimeError(f"curl 返回 {proc.returncode}，文件未创建{hint}")
-                if http_code and http_code.isdigit() and int(http_code) >= 400:
-                    if os.path.isfile(tmp_path):
+            with dm.staging(dest_base) as staged:
+                try:
+                    import subprocess
+                    import shutil
+                    curl_exe = shutil.which("curl") or shutil.which("curl.exe") or "curl"
+                    max_time = _curl_max_time(deadline, 40)
+                    # curl 参数：-L 跟随重定向 -o 输出文件 -H 自定义头 -sS 静默但显示错误
+                    # -w 把最终 HTTP 状态码打印到 stdout，用来判断 403/404 等错误
+                    # （curl 默认即使收到 403/404 也会把错误页正文写进 -o 的文件、
+                    # 且退出码仍是 0，不加这个判断会把错误页当成图片保存下来）
+                    tmp_path = staged
+                    cmd = [curl_exe, "-L", "-o", tmp_path,
+                           "-H", f"User-Agent: {_UA}",
+                           "-H", f"Referer: {referer}",
+                           "-H", "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                           "--connect-timeout", "15", "--max-time", str(max_time),
+                           "-w", "\n%{http_code}", "-sS"]
+                    if proxy_url:
+                        cmd += ["-x", proxy_url]
+                    cmd.append(target)
+                    proc = subprocess.run(
+                        cmd, capture_output=True, text=True, timeout=max_time + 15,
+                        creationflags=subprocess.CREATE_NO_WINDOW
+                    )
+                    http_code = ""
+                    if proc.stdout:
+                        lines = proc.stdout.strip().splitlines()
+                        if lines:
+                            http_code = lines[-1].strip()
+                    if proc.returncode != 0 or not os.path.isfile(tmp_path):
+                        stderr = (proc.stderr or "").strip()
+                        hint = ""
+                        if proc.returncode == 7:
+                            hint = "（无法连接，若当前网络访问 pixiv 需要代理，请确认系统代理已开启）"
+                        elif proc.returncode in (28, 35):
+                            hint = "（连接超时，可能需要代理才能访问 pixiv）"
+                        if stderr:
+                            raise RuntimeError(f"curl 返回 {proc.returncode}: {stderr[:200]}{hint}")
+                        raise RuntimeError(f"curl 返回 {proc.returncode}，文件未创建{hint}")
+                    if http_code and http_code.isdigit() and int(http_code) >= 400:
+                        if os.path.isfile(tmp_path):
+                            os.remove(tmp_path)
+                        if int(http_code) in (403, 404) and attempt == 0:
+                            continue  # 被拦截/过期 → 试镜像
+                        raise RuntimeError(f"服务器返回 HTTP {http_code}")
+                    if os.path.getsize(tmp_path) < 64:
+                        with open(tmp_path, "rb") as _f:
+                            head = _f.read(200)
                         os.remove(tmp_path)
-                    if int(http_code) in (403, 404) and attempt == 0:
-                        continue  # 被拦截/过期 → 试镜像
-                    raise RuntimeError(f"服务器返回 HTTP {http_code}")
-                if os.path.getsize(tmp_path) < 64:
-                    with open(tmp_path, "rb") as _f:
-                        head = _f.read(200)
-                    os.remove(tmp_path)
-                    if b"cloudflare" in head.lower() or b"<html" in head.lower() or b"<!DOCTYPE" in head:
-                        continue  # 被 Cloudflare/403 拦截 → 下一方案
-                    raise RuntimeError("文件过小，可能不是图片")
-                # 确定扩展名
-                real_ext = _guess_ext_from_file(tmp_path)
-                if not real_ext:
-                    real_ext = _guess_ext(url, "")
-                dest = f"{dest_base}.{real_ext}"
-                os.replace(tmp_path, dest)
-                return dest
-            except Exception as e:
-                if attempt == 0:
-                    continue  # 直连失败 → 试镜像
-                extra = "\n（提示：若当前网络访问 pixiv 需要代理/VPN，请确认代理软件已开启系统代理或设置了 HTTPS_PROXY 环境变量）" if not proxy_url else ""
-                raise RuntimeError(f"下载失败：{e}\nURL: {url}{extra}")
+                        if b"cloudflare" in head.lower() or b"<html" in head.lower() or b"<!DOCTYPE" in head:
+                            continue  # 被 Cloudflare/403 拦截 → 下一方案
+                        raise RuntimeError("文件过小，可能不是图片")
+                    if cancel_flag and cancel_flag[0]:
+                        raise InterruptedError("用户取消")
+                    real_ext = dm.check_media(tmp_path, "image")
+                    dest = f"{dest_base}.{real_ext}"
+                    os.replace(tmp_path, dest)
+                    return dest
+                except InterruptedError:
+                    raise
+                except Exception as e:
+                    if attempt == 0:
+                        continue  # 直连失败 → 试镜像
+                    extra = "\n（提示：若当前网络访问 pixiv 需要代理/VPN，请确认代理软件已开启系统代理或设置了 HTTPS_PROXY 环境变量）" if not proxy_url else ""
+                    raise RuntimeError(f"下载失败：{e}\nURL: {url}{extra}")
 
     # 通用下载（e-hentai / hath 等）
     headers = {"Referer": referer} if referer else {}
@@ -2767,11 +2770,7 @@ def download_one_image(
             target_url, headers=headers, stream=True, timeout=timeout
         ) as resp:
             resp.raise_for_status()
-            ct = resp.headers.get("Content-Type", "")
-            real_ext = _guess_ext(target_url, ct)
-            dest = f"{dest_base}.{real_ext}"
-            tmp = dest + ".part"
-            try:
+            with dm.staging(dest_base) as tmp:
                 with open(tmp, "wb") as f:
                     for chunk in resp.iter_content(256 * 1024):
                         if cancel_flag and cancel_flag[0]:
@@ -2780,21 +2779,13 @@ def download_one_image(
                             raise RuntimeError("单张超时")
                         if chunk:
                             f.write(chunk)
-                if os.path.getsize(tmp) < 64:
-                    raise RuntimeError("文件过小，可能不是图片")
-                # 拒绝 HTML 错误页
-                with open(tmp, "rb") as rf:
-                    head = rf.read(200)
-                if b"<html" in head.lower() or b"<!doctype" in head.lower():
-                    raise RuntimeError("服务器返回 HTML，不是图片")
+                if cancel_flag and cancel_flag[0]:
+                    raise InterruptedError("用户取消")
+                dm.check_response(resp.headers, os.path.getsize(tmp))
+                real_ext = dm.check_media(tmp, "image")
+                dest = f"{dest_base}.{real_ext}"
                 os.replace(tmp, dest)
                 return dest
-            finally:
-                if os.path.isfile(tmp):
-                    try:
-                        os.remove(tmp)
-                    except Exception:
-                        pass
 
     def _save_via_curl(target_url: str) -> str:
         """hath SSL 异常时用系统 curl 兜底（部分 Windows OpenSSL 与节点不对付）。"""
@@ -2802,53 +2793,47 @@ def download_one_image(
         import shutil as _shutil
 
         curl_exe = _shutil.which("curl") or _shutil.which("curl.exe") or "curl"
-        real_ext = _guess_ext(target_url, "")
-        dest = f"{dest_base}.{real_ext}"
-        tmp = dest + ".part"
-        max_time = _curl_max_time(deadline, 40)
-        cmd = [
-            curl_exe, "-L", "-o", tmp,
-            "-H", f"User-Agent: {_UA}",
-            "-H", f"Referer: {referer or 'https://e-hentai.org/'}",
-            "-H", "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            "--connect-timeout", "15", "--max-time", str(max_time),
-            "-w", "\n%{http_code}", "-sS",
-            target_url,
-        ]
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=max_time + 15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        http_code = ""
-        if proc.stdout:
-            lines = proc.stdout.strip().splitlines()
-            if lines:
-                http_code = lines[-1].strip()
-        if proc.returncode != 0 or not os.path.isfile(tmp):
-            err = (proc.stderr or "").strip()[:200]
-            raise RuntimeError(f"curl 失败 code={proc.returncode} {err}")
-        if http_code.isdigit() and int(http_code) >= 400:
-            try:
-                os.remove(tmp)
-            except Exception:
-                pass
-            raise RuntimeError(f"curl HTTP {http_code}")
-        if os.path.getsize(tmp) < 64:
-            try:
-                os.remove(tmp)
-            except Exception:
-                pass
-            raise RuntimeError("curl 文件过小")
-        # 按内容修正扩展名
-        real_ext2 = _guess_ext_from_file(tmp) or real_ext
-        dest2 = f"{dest_base}.{real_ext2}"
-        if dest2 != dest and os.path.isfile(dest):
-            try:
-                os.remove(dest)
-            except Exception:
-                pass
-        os.replace(tmp, dest2)
-        return dest2
+        with dm.staging(dest_base) as tmp:
+            max_time = _curl_max_time(deadline, 40)
+            cmd = [
+                curl_exe, "-L", "-o", tmp,
+                "-H", f"User-Agent: {_UA}",
+                "-H", f"Referer: {referer or 'https://e-hentai.org/'}",
+                "-H", "Accept: image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                "--connect-timeout", "15", "--max-time", str(max_time),
+                "-w", "\n%{http_code}", "-sS",
+                target_url,
+            ]
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=max_time + 15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            http_code = ""
+            if proc.stdout:
+                lines = proc.stdout.strip().splitlines()
+                if lines:
+                    http_code = lines[-1].strip()
+            if proc.returncode != 0 or not os.path.isfile(tmp):
+                err = (proc.stderr or "").strip()[:200]
+                raise RuntimeError(f"curl 失败 code={proc.returncode} {err}")
+            if http_code.isdigit() and int(http_code) >= 400:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+                raise RuntimeError(f"curl HTTP {http_code}")
+            if os.path.getsize(tmp) < 64:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+                raise RuntimeError("curl 文件过小")
+            if cancel_flag and cancel_flag[0]:
+                raise InterruptedError("用户取消")
+            real_ext2 = dm.check_media(tmp, "image")
+            dest2 = f"{dest_base}.{real_ext2}"
+            os.replace(tmp, dest2)
+            return dest2
 
     is_hath = "hath.network" in (url or "").lower()
     if is_hath and quick_node_attempt:
@@ -3804,16 +3789,12 @@ class GalleryDownloadWorker(QThread):
                     continue
 
                 dest_base = os.path.join(folder, name)
-                # 强制重下：先清掉同序号旧文件，避免 .webp/.jpg 残留多份
+                # 旧图保留到新文件通过校验并成功提交之后。
+                old_images = []
                 if not self.skip_existing and _stem_hit(stems, name):
-                    for e in ("webp", "jpg", "jpeg", "png", "gif", "avif", "bmp"):
-                        p = dest_base + "." + e
-                        try:
-                            if os.path.isfile(p):
-                                os.remove(p)
-                        except Exception:
-                            pass
-                    _forget_stem(stems, name)
+                    old_images = [dest_base + "." + ext
+                                  for ext in ("webp", "jpg", "jpeg", "png", "gif", "avif", "bmp")
+                                  if os.path.isfile(dest_base + "." + ext)]
                 last_err = None
                 saved = ""
                 # 补全模式多给几次机会（hath SSL 断连很常见），但整张仍受截止时间限制
@@ -3951,16 +3932,6 @@ class GalleryDownloadWorker(QThread):
                             self.err.emit("已取消")
                             self.finished_clean.emit()
                             return
-                        # 清掉半成品 .part
-                        try:
-                            import glob as _glob
-                            for p in _glob.glob(dest_base + "*.part"):
-                                try:
-                                    os.remove(p)
-                                except Exception:
-                                    pass
-                        except Exception:
-                            pass
                         if attempt >= max_try:
                             break
                         # 间歇性 SSL：换新 Session 避免坏连接复用
@@ -3972,6 +3943,12 @@ class GalleryDownloadWorker(QThread):
                             pass
 
                 if last_err is None and saved:
+                    for old in old_images:
+                        if os.path.normcase(old) != os.path.normcase(saved):
+                            try:
+                                os.remove(old)
+                            except OSError:
+                                pass
                     ok_n += 1
                     _remember_stem(stems, name)
                     try:
