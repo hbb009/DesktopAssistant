@@ -2,7 +2,7 @@
 from functools import partial
 from html import escape
 
-from PyQt5.QtCore import Qt, QMimeData, QUrl, QTimer
+from PyQt5.QtCore import pyqtSignal, Qt, QMimeData, QUrl, QTimer
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
@@ -38,14 +38,16 @@ def _button(text, fn, role="plain"):
 
 
 class FailedDownloads(QWidget):
-    PAGE_SIZE = 20
+    count_changed = pyqtSignal(int)
+    BATCH = 40
 
     def __init__(self):
         super().__init__()
         self.setObjectName("Failures")
         self._completed = set()
         self._display_order = []
-        self.index = 0
+        self._shown = 0
+        self._filtered = []
         self.signature = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 10, 16, 8)
@@ -55,7 +57,7 @@ class FailedDownloads(QWidget):
         warning = QLabel("⚠")
         warning.setStyleSheet("color:#e3ae60;font-size:18px;")
         top.addWidget(warning)
-        title = QLabel("无法处理")
+        title = QLabel("失败记录")
         title.setObjectName("Heading")
         top.addWidget(title)
         self.count = QLabel()
@@ -104,11 +106,7 @@ class FailedDownloads(QWidget):
         self.feedback.hide()
         self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         bottom.addWidget(self.feedback, 1)
-        self.prev = _button("上一页", lambda: self._turn(-1))
-        self.page = QLabel()
-        self.next = _button("下一页", lambda: self._turn(1))
-        for w in (self.prev, self.page, self.next):
-            bottom.addWidget(w)
+        self.scroller.verticalScrollBar().valueChanged.connect(self._load_more)
         layout.addLayout(bottom)
         self.message_timer = QTimer(self, singleShot=True, interval=4200)
         self.message_timer.timeout.connect(self.feedback.hide)
@@ -165,12 +163,25 @@ class FailedDownloads(QWidget):
         menu.deleteLater()
 
     def _filter(self):
-        self.index = 0
         self.refresh()
 
-    def _turn(self, delta):
-        self.index += delta
-        self.refresh()
+    def _load_more(self, value):
+        scroll = self.scroller.verticalScrollBar()
+        if self._shown >= len(self._filtered) or value < scroll.maximum() - 120:
+            return
+        content = self.scroller.widget()
+        if content is None or not self.isVisible():
+            return
+        # 保留已显示的行，接近底部再追加，避免一开始创建几千个按钮。
+        layout = content.layout()
+        win = self.window()
+        retry = getattr(win, "_failed_retry_url", "")
+        start = self._shown
+        self._shown = min(start + self.BATCH, len(self._filtered))
+        for line in self._filtered[start:self._shown]:
+            layout.insertWidget(layout.count() - 1, self._row(win, line, retry))
+        layout.activate()
+        content.adjustSize()
 
     def reload(self):
         store = getattr(self.window(), "_pre_dl_store", None)
@@ -292,21 +303,17 @@ class FailedDownloads(QWidget):
         rows = [s for s in self._display_order if query in s.casefold()]
         total = len(self._display_order)
         n = len(rows)
-        pages = max(1, (n + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
-        self.index = max(0, min(self.index, pages - 1))
-        start = self.index * self.PAGE_SIZE
-        visible = rows[start:start + self.PAGE_SIZE]
-        key = (tuple(visible), self.index, n, total, retry, query, frozenset(self._completed))
+        self.count_changed.emit(len(store.failed))
+        key = (tuple(rows), total, retry, query, frozenset(self._completed))
         if self.signature == key:
             return
         self.signature = key
         self.count.setText(f"{n} / {total}" if query else str(n))
         self._can_clear = bool(store.failed) and not retry and not query
-        self.page.setText(f"{self.index + 1} / {pages}")
-        self.prev.setEnabled(self.index > 0)
-        self.next.setEnabled(self.index + 1 < pages)
-        for control in (self.page, self.prev, self.next):
-            control.setVisible(pages > 1)
+        same_view = getattr(self, "_previous_view", None) == query
+        self._filtered = rows
+        self._shown = min(n, max(self.BATCH, self._shown if same_view else 0))
+        visible = rows[:self._shown]
         content = QWidget()
         content.setObjectName("Rows")
         layout = QVBoxLayout(content)
@@ -322,9 +329,9 @@ class FailedDownloads(QWidget):
                 layout.addWidget(self._row(win, line, retry))
             layout.addStretch()
         scroll = self.scroller.verticalScrollBar()
-        old_y = scroll.value() if getattr(self, "_previous_view", None) == (self.index, query) else 0
+        old_y = scroll.value() if same_view else 0
         prev = self.scroller.takeWidget()
-        self._previous_view = self.index, query
+        self._previous_view = query
         self.scroller.setWidget(content)
         content.setAutoFillBackground(False)
         if prev is not None:

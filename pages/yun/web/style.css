@@ -70,7 +70,7 @@ input::placeholder,textarea::placeholder {color:var(--muted);opacity:.92}
 .filter {font-size:13px;font-weight:550;min-height:40px;flex:1;position:relative;color:var(--muted);border-radius:10px}
 .filter[aria-pressed=true] {color:var(--blue);background:var(--highlight)}
 [data-category=music] {--tint:#e84a73}
-[data-category=image] {--tint:#f39225}
+[data-category=image] {--tint:#f5c400}
 [data-category=video] {--tint:#8c68eb}
 [data-category=document] {--tint:#2585ee}
 [data-category=data] {--tint:#17aa84}

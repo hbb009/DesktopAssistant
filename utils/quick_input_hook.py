@@ -1,7 +1,7 @@
 """急速输入法（直接模式）：全局低级键盘钩子 + 光标检测 + 候选窗，结果用 SendInput 直接打到当前程序。
 
 开启后：前台程序有闪烁光标或可编辑输入框时，拦截字母组成拼音，弹出候选，
-空格/数字选词，回车上屏原字母，Esc 取消，退格修改；没有输入框时按键原样放行。
+空格/数字选词，回车或 Esc 取消组字，退格修改；没有输入框时按键原样放行。
 """
 import ctypes
 import os
@@ -247,8 +247,8 @@ def _uia_prop(element, prop):
         oleaut32.VariantClear(ctypes.byref(out))
 
 
-def uia_focus(pid):
-    """UIA 当前焦点元素：返回 (可编辑?, 密码框?, 屏幕矩形, 控件类型)；不属于 pid 时返回 None。"""
+def uia_focus(pid, focus_pid=None):
+    """UIA 当前焦点元素：返回 (可编辑?, 密码框?, 屏幕矩形, 控件类型, 禁止输入?)；非目标进程返回 None。"""
     client = _uia_client()
     if not client:
         return None
@@ -260,31 +260,41 @@ def uia_focus(pid):
         return None
     try:
         e = element.value
-        if _uia_prop(e, 30002) != pid:  # ProcessId
+        # 宿主窗口与获得键盘焦点的子窗口可能属于两个进程。
+        owner = _uia_prop(e, 30002)
+        if not owner or owner not in (pid, focus_pid):
             return None
         kind = _uia_prop(e, 30003)
         focused = _uia_prop(e, 30008)
         password = bool(_uia_prop(e, 30019))
         has_value = _uia_prop(e, 30043)
         readonly = _uia_prop(e, 30046) if has_value else None
-        has_text = _uia_prop(e, 30040)
+        # 常见 Edit 控件不必再跨进程查询 TextPattern。
+        has_text = kind != UIA_EDIT and _uia_prop(e, 30040)
         enabled = _uia_prop(e, 30010) is not False
         if kind == UIA_EDIT:
             editable = not readonly
         elif kind == UIA_COMBOBOX:
             editable = bool(has_value) and readonly is False
-        elif kind == UIA_DOCUMENT:
-            editable = bool(has_value) and readonly is False
-        elif kind in (UIA_GROUP, UIA_CUSTOM, UIA_PANE) or has_text:
+        elif kind in (UIA_DOCUMENT, UIA_PANE, UIA_CUSTOM, UIA_GROUP):
+            # 仅有 TextPattern 的网页正文也能被选中，不应据此当作可编辑框。
+            writable = bool(has_value) and readonly is False
+            text_edit = focused is True and readonly is not True and _uia_prop(e, 30149)
+            editable = writable or bool(text_edit) or (
+                kind in (UIA_GROUP, UIA_CUSTOM) and has_text and focused is True and readonly is not True)
+        elif has_text:
             # contenteditable（QQ 的 ProseMirror 编辑器等）：有焦点 + 文本模式，且没被标成只读
             editable = bool(has_text) and focused is not False and readonly is not True and kind != UIA_PANE
         else:
             editable = False
-        box = _uia_prop(e, 30001)
+        box = _uia_prop(e, 30001) if editable and enabled and not password else None
         rect = None
         if box and box[2] > 0 and box[3] > 0:
             rect = (int(box[0]), int(box[1]), int(box[0] + box[2]), int(box[1] + box[3]))
-        return editable and enabled, password, rect, kind
+        # 明确的只读、禁用状态不交给旧式辅助接口再次猜测。
+        if not enabled or readonly is True:
+            return False, password, None, kind, True
+        return bool(editable and not password), password, rect, kind, False
     finally:
         _release(element.value)
 
@@ -317,27 +327,33 @@ def probe_caret(hwnd=None, *, native_only=False):
         style = user32.GetWindowLongW(focus, -16)
         if style & (0x20 | 0x800 | 0x08000000):  # ES_PASSWORD / ES_READONLY / WS_DISABLED
             return {**result, "editable": False, "password": bool(style & 0x20)}
-        if result["editable"]:
+        if result["editable"] or style & 0x10000000:  # WS_VISIBLE
+            # 原生可写 Edit 在光标尚未创建时也可以输入；保留密码、只读和禁用检查。
+            result.update(editable=True, source=result["source"] or "edit")
             return result
     if native_only:
         return None  # 仍需 UIA/MSAA 确认的控件交给工作线程。
     if not result["editable"]:
         try:
-            found = uia_focus(pid.value)
+            focus_pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(focus, ctypes.byref(focus_pid))
+            found = uia_focus(pid.value, focus_pid.value)
         except Exception:
             found = None
         if found:
-            editable, password, rect, kind = found
+            editable, password, rect, kind, blocked = found
             result["password"] = password
             result["role"] = f"uia{kind}"
+            if blocked or password:
+                return result
             if editable:
                 result["editable"] = True
                 result["source"] = "uia"
                 if rect:
                     # 多行编辑框：候选放在框的下沿附近
                     result["rect"] = (rect[0], max(rect[1], rect[3] - 28), rect[2], rect[3])
-        if result["editable"] or result["password"]:
-            return result if not result["password"] else {**result, "editable": False}
+            if editable or kind in (UIA_EDIT, UIA_COMBOBOX):
+                return result
     # Chromium 的顶层窗口只给出 client；网页内容在 Chrome_RenderWidgetHostHWND 子窗口里。
     render = user32.FindWindowExW(focus, None, "Chrome_RenderWidgetHostHWND", None)
     if render and found is not None:
@@ -620,6 +636,9 @@ class KeyboardComposer(QObject):
         self._paint_pending = False
         self._focus_worker = None
         self._focus_timeout = False
+        self._pending_commit = None
+        self._retry_timer = QTimer(self, singleShot=True, interval=65)
+        self._retry_timer.timeout.connect(self._retry_commit)
         self._learning = []
         self._learn_timer = QTimer(self, singleShot=True, interval=0)
         self._learn_timer.timeout.connect(self._flush_learning)
@@ -733,7 +752,7 @@ class KeyboardComposer(QObject):
         # 未确认焦点时不接管首键。上屏前始终重新验证，慢应用不阻塞后续按键。
         result = probe_caret(place[0], native_only=True)
         if result is None:
-            result = self._focus_worker.query(place[0], 0.035 if self.code else 0.018)
+            result = self._focus_worker.query(place[0], 0.065 if self.code else 0.045)
         if result is None:
             self._focus_timeout = True
             return False
@@ -767,21 +786,43 @@ class KeyboardComposer(QObject):
         elif self.page.direct_preview is not None:
             self.page.preview_composition()
 
+    def _drop_retry(self):
+        self._retry_timer.stop()
+        self._pending_commit = None
+
+    def _retry_commit(self):
+        pending = self._pending_commit
+        self._drop_retry()
+        if pending is None:
+            return
+        code, anchor, text, word, tail = pending
+        if code == self.code and anchor == self.anchor:
+            try:
+                self._commit(text, word, tail, retry=False)
+            except Exception:
+                self._cancel()
+                logging.exception("急速输入法重新检查焦点失败")
+
     def _cancel(self):
+        self._drop_retry()
         if self.code:
             self.window.hide()
             self._render()
         self.code, self.words, self.offset = "", [], 0
         self.anchor = None
 
-    def _commit(self, text, learn_word=None, tail=""):
+    def _commit(self, text, learn_word=None, tail="", *, retry=True):
+        self._drop_retry()
         code, anchor = self.code, self.anchor
         if not self._same_place():
             self._cancel()
             return
         if self._editable() != anchor or self.anchor != anchor:
-            if self._focus_timeout and code and self._same_place():
-                return  # 目标程序暂时无响应，保留候选供再次确认，不向未知目标发送。
+            if retry and self._focus_timeout and code and self._same_place():
+                # 不复用晚到的检测结果。新按键、鼠标、焦点变更或停用都会取消这次复查。
+                self._pending_commit = (code, anchor, text, learn_word, tail)
+                self._retry_timer.start()
+                return
             self._cancel()
             return
         self._cancel()
@@ -821,6 +862,7 @@ class KeyboardComposer(QObject):
         self._choose(slot)
 
     def _click_turn(self, forward):
+        self._drop_retry()
         if forward and self.offset + 9 < len(self.words):
             self.offset += 9
         elif not forward:
@@ -857,6 +899,7 @@ class KeyboardComposer(QObject):
                 self.swallowed.discard(vk)
                 return True
             return False
+        self._drop_retry()
         self.right_tap = False
         down = lambda v: user32.GetAsyncKeyState(v) & 0x8000
         if message != WM_KEYDOWN or any(down(v) for v in (VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN)):
@@ -864,6 +907,12 @@ class KeyboardComposer(QObject):
             if vk in (VK_SPACE, VK_RETURN):
                 self.english_at = None
             return False
+        if vk in (VK_ESCAPE, VK_RETURN) and (self.code or vk in self.swallowed):
+            # 候选存在时先取消；同时吃掉长按产生的重复回车，避免误发送消息。
+            self._cancel()
+            self.english_at = None
+            self.swallowed.add(vk)
+            return True
         if vk in (VK_SHIFT, 0xA0, 0xA1):
             self.right_tap = vk == 0xA1 and not down(0xA0)
             return False
@@ -919,10 +968,6 @@ class KeyboardComposer(QObject):
                 self._commit(self.code)
         elif 0x31 <= vk <= 0x39 and not shift:
             self._choose(vk - 0x31)
-        elif vk == VK_RETURN:
-            self._commit(self.code)
-        elif vk == VK_ESCAPE:
-            self._cancel()
         elif vk == VK_BACK:
             if len(self.code) == 1:
                 self._cancel()

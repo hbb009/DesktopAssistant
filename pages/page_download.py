@@ -124,8 +124,8 @@ class PageDownload(ThemedTabPage):
         self.tabs.setObjectName("VideoTabWidget")
         self.tabs.setIconSize(QSize(20, 20))
         try:
-            from ui_main import install_tight_pre_dl_tab_bar
-            install_tight_pre_dl_tab_bar(self.tabs)
+            from ui_main import DownloadMainTabBar
+            self.tabs.setTabBar(DownloadMainTabBar())
         except Exception:
             log.exception("安装下载助手页签条失败")
         self.home = DownloadHome()

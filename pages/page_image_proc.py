@@ -6,7 +6,7 @@ page_image_proc.py  —  图片处理
 
 布局（比例锁定，随窗口缩放，分区不可拖拽改）：
   · 上 60% / 下 40%
-  · 上：左 70%（拖放 / 粘贴 / 选图 / OCR / 预览） / 右 30%（缩小 · 放大 · 切割 · 抠图 · 更多修改；点中激活，其余冻结；底栏格式+保存）
+  · 上：左 70%（拖放 / 粘贴 / 选图 / OCR / 预览） / 右 30%（缩小 · 放大 · 切割 · 抠图 · 更多修改；未点开只显示标题，点开才展开；底栏格式+保存）
   · 下：全宽「输出预览」——纵向滚动图片卡（文件名 / 分辨率·大小同行），单击在图片预览区查看
 
 输出目录：公共保存根下 ImageProc；偏好：records/user.txt → image_proc 段。
@@ -1631,6 +1631,9 @@ class _OpGlass(QWidget):
         self._fit_parent()
 
     def paintEvent(self, _e):
+        # 折叠成标题时只负责接收点击，不盖灰，标题保持可读。
+        if not getattr(self, "_dim", True):
+            return
         w, h = self.width(), self.height()
         if w <= 2 or h <= 2:
             return
@@ -2156,6 +2159,7 @@ class PageImageProc(QWidget):
         self._matting_ignore = False
         self._op_cards = {}
         self._active_op = "scale"
+        self._open_op = ""
         self._output_preview_pending = False
         self._output_worker = None
         self._output_workers = set()
@@ -2188,7 +2192,6 @@ class PageImageProc(QWidget):
         root.setSpacing(0)
 
         left = self._build_left()
-        self._preview_column = left.layout()
         right = self._build_right()
         top = _RatioRow(_LAYOUT_LEFT_FRAC, PAGE_COLUMN_GAP)
         top.setObjectName("ImgProcTop")
@@ -2227,7 +2230,8 @@ class PageImageProc(QWidget):
 
     # ── 布局：左 ────────────────────────────────────────────
     def attach_color_picker(self, card):
-        self._preview_column.addWidget(card)
+        card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+        self._operation_column.insertWidget(0, card, 0, Qt.AlignTop)
         card.show()
 
     def _build_left(self) -> QWidget:
@@ -2347,6 +2351,7 @@ class PageImageProc(QWidget):
                 pass
             box.setAlignment(Qt.AlignTop)
 
+        self._operation_column = lay
         # ① 图片缩小
         card_scale = make_card("CardImgProcScale")
         self._theme_frames.append(card_scale)
@@ -2521,6 +2526,7 @@ class PageImageProc(QWidget):
 
         scroll = _QuietScroll()
         scroll.setObjectName("ImgProcRightScroll")
+        self._right_scroll = scroll
         try:
             scroll.viewport().setAutoFillBackground(False)
             scroll.viewport().setStyleSheet("background:transparent;")
@@ -2995,8 +3001,35 @@ class PageImageProc(QWidget):
             info.setText(f"·  {res}  ·  {size_s}")
             info.show()
 
+    def _wrap_op_body(self, card: QFrame) -> None:
+        """标题留在卡片上，其余控件收进一块，没点开时整块隐藏。"""
+        lay = card.layout()
+        if lay is None or lay.count() <= 1 or getattr(card, "_op_body", None) is not None:
+            return
+        body = QWidget(card)
+        body.setObjectName("ImgProcOpBody")
+        body.setAttribute(Qt.WA_StyledBackground, True)
+        body.setStyleSheet("#ImgProcOpBody{background:transparent;border:none;}")
+        box = QVBoxLayout(body)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(max(0, lay.spacing()))
+        while lay.count() > 1:
+            item = lay.takeAt(1)
+            widget = item.widget()
+            sub = item.layout()
+            if widget is not None:
+                box.addWidget(widget)
+            elif sub is not None:
+                sub.setParent(None)
+                box.addLayout(sub)
+        lay.addWidget(body)
+        body.hide()
+        card._op_body = body
+
     def _install_op_card(self, key: str, card: QFrame) -> None:
+        self._wrap_op_body(card)
         glass = _OpGlass(card)
+        glass._dim = False
         glass.clicked.connect(lambda _=False, k=key: self._set_active_op(k))
         card._op_glass = glass
         ring = _CardRing(card)
@@ -3005,13 +3038,30 @@ class PageImageProc(QWidget):
         glass.hide()
         ring.hide()
 
+    def _sync_right_scroll(self) -> None:
+        scroll = getattr(self, "_right_scroll", None)
+        if scroll is not None:
+            QTimer.singleShot(0, scroll._sync)
+
     def _set_active_op(self, key: str) -> None:
         if key not in _OP_KEYS:
             return
-        if not (self._src_path and os.path.isfile(self._src_path)):
+        self._open_op = key
+        has_src = bool(self._src_path and os.path.isfile(self._src_path))
+        if not has_src:
+            self._active_op = key
+            if key == "matting":
+                r = getattr(self, "radio_save_png", None)
+                if r is not None and not r.isChecked():
+                    r.setChecked(True)
+            elif getattr(self, "_clip_jpg_after_matting", False):
+                self._clip_jpg_after_matting = False
+                self._check_clip_jpg()
+            self._update_actions_enabled()
             self._set_op_status("请先选择图片")
             return
         if getattr(self, "_active_op", "") == key:
+            self._update_actions_enabled()
             return
         self._active_op = key
         if key == "matting":
@@ -3029,10 +3079,15 @@ class PageImageProc(QWidget):
         ok = bool(self._src_path and os.path.isfile(self._src_path))
         busy = bool(self._upscale_busy or self._matting_busy)
         active = getattr(self, "_active_op", "") or ""
+        opened = getattr(self, "_open_op", "") or ""
         cards = getattr(self, "_op_cards", None) or {}
 
         for key, card in cards.items():
-            on = bool(ok) and key == active
+            is_open = key == opened
+            body = getattr(card, "_op_body", None)
+            if body is not None and body.isVisible() != is_open:
+                body.setVisible(is_open)
+            on = bool(ok) and is_open
             ring = getattr(card, "_op_ring", None)
             if ring is not None:
                 if on:
@@ -3043,8 +3098,9 @@ class PageImageProc(QWidget):
                     ring.hide()
             glass = getattr(card, "_op_glass", None)
             if glass is not None:
-                glass.setVisible(not on)
-                if not on:
+                glass._dim = False
+                glass.setVisible(not is_open)
+                if not is_open:
                     glass._fit_parent()
             # 已载入图片后，当前激活操作卡背景提亮（描边由 _CardRing 叠加，不占布局）
             want_active = "1" if (ok and on) else "0"
@@ -3054,6 +3110,7 @@ class PageImageProc(QWidget):
                     restyle_card_frame(card)
             except Exception:
                 pass
+        self._sync_right_scroll()
 
         def _en(w, want):
             if w is None:
@@ -4189,6 +4246,7 @@ class PageImageProc(QWidget):
         self._set_upscale_bar(0, hide=True)
         self._set_matting_ui(mode="idle")
         self._active_op = "scale"
+        self._open_op = ""
         self._release_clip_jpg()
         self._refresh_meta()
         self._update_actions_enabled()

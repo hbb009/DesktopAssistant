@@ -406,7 +406,7 @@ QScrollBar:vertical {
 QScrollBar::handle:vertical {
   background: #f0a542;
   border-radius: 3px;
-  min-height: 24px;
+  min-height: 28px;
 }
 QScrollBar::handle:vertical:hover {
   background: #f7bb64;

@@ -238,7 +238,7 @@ class _EqualWidthRow(QWidget):
 
 # 资源监控进度条：已达段颜色 / 未达轨道（浅色）
 _BAR_CHUNK = {
-    "BarVram": "#3aa0ff",
+    "BarDisk": "#ff9f30",
     "BarTemp": "#f07f3c",
     "BarPower": "#9b59b6",
 }
@@ -489,13 +489,6 @@ class PageOverview(QWidget):
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        scroll.verticalScrollBar().setStyleSheet("""
-            QScrollBar:vertical {background:transparent;width:5px;margin:0;}
-            QScrollBar::handle:vertical {background:rgba(145,150,165,126);border-radius:2px;min-height:28px;}
-            QScrollBar::handle:vertical:hover {background:rgba(145,150,165,210);}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background:transparent;}
-        """)
         scroll.setAttribute(Qt.WA_StyledBackground, True)
         scroll.setStyleSheet(
             "QScrollArea#OverviewScroll{background:transparent;border:none;}"
@@ -573,7 +566,7 @@ class PageOverview(QWidget):
         self.bar_cpu, self.txt_cpu = gauge("CPU", "#3395ff")
         self.bar_mem, self.txt_mem = gauge("内存", "#ac79f5")
         self.bar_gpu, self.txt_gpu = gauge("GPU", "#27c78a")
-        self.bar_disk, self.txt_disk = gauge("系统盘", "#ff9f30")
+        self.bar_vram, self.txt_vram = gauge("显存使用", "#3aa0ff")
 
         status, guide = columns()
         tools, photos = columns()
@@ -683,7 +676,7 @@ class PageOverview(QWidget):
             self._meter_bars.append((bar, _BAR_CHUNK[name]))
             return bar, number
 
-        self.bar_vram, self.txt_vram = metric("显存使用", "BarVram")
+        self.bar_disk, self.txt_disk = metric("系统盘", "BarDisk")
         self.bar_temp, self.txt_temp = metric("温度", "BarTemp")
         self.bar_power, self.txt_power = metric("功耗", "BarPower")
 
@@ -738,7 +731,6 @@ class PageOverview(QWidget):
         self.btn_color_pick = apply_mini_button(QPushButton("取色"))
         self.btn_color_pick.setMinimumWidth(0)
         self.btn_color_pick.clicked.connect(self._toggle_color_pick)
-        pick_title_row.addWidget(self.btn_color_pick, 0, Qt.AlignVCenter)
         pick_box.addLayout(pick_title_row)
 
         def _mk_swatch(oid: str, size: int = 16) -> QFrame:
@@ -751,7 +743,7 @@ class PageOverview(QWidget):
         self._color_text_labels = []
         line = QHBoxLayout()
         line.setContentsMargins(0, 0, 0, 0)
-        line.setSpacing(4)
+        line.setSpacing(2)
         rgb_pre = QLabel("RGB(")
         self._color_text_labels.append(rgb_pre)
         line.addWidget(rgb_pre, 0, Qt.AlignVCenter)
@@ -774,14 +766,20 @@ class PageOverview(QWidget):
         self._color_text_labels.append(rgb_post)
         line.addWidget(rgb_post, 0, Qt.AlignVCenter)
         line.addStretch(1)
+        pick_box.addLayout(line)
+        # 右侧窄列中让十六进制色值和取色按钮独占一行。
+        action = QHBoxLayout()
+        action.setSpacing(6)
         self._color_value = QLabel("尚未取色")
         self._color_value.setMinimumWidth(0)
         self._color_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self._color_text_labels.append(self._color_value)
         self._color_swatch = _mk_swatch("ColorPickSwatch", 18)
-        line.addWidget(self._color_value, 0, Qt.AlignVCenter)
-        line.addWidget(self._color_swatch, 0, Qt.AlignVCenter)
-        pick_box.addLayout(line)
+        action.addWidget(self._color_swatch, 0, Qt.AlignVCenter)
+        action.addWidget(self._color_value, 0, Qt.AlignVCenter)
+        action.addStretch(1)
+        action.addWidget(self.btn_color_pick, 0, Qt.AlignVCenter)
+        pick_box.addLayout(action)
         theme.changed.connect(self._refresh_picker_theme)
         self._refresh_picker_theme()
         self._color_hotkey_ok = False

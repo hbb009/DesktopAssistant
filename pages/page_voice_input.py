@@ -12,7 +12,7 @@ import os
 from collections import deque
 from html import escape
 
-from PyQt5.QtCore import Qt, QTimer, QSize, QRectF, QUrl, QEvent, pyqtSignal
+from PyQt5.QtCore import QObject, QRunnable, QThreadPool, Qt, QTimer, QSize, QRectF, QUrl, QEvent, pyqtSignal
 from PyQt5.QtGui import (
     QIcon, QPixmap, QPainter, QColor, QBrush, QPainterPath, QDesktopServices, QPen,
 )
@@ -464,6 +464,37 @@ class _AudioDropButton(QPushButton):
             event.ignore()
 
 
+class _ScanSignals(QObject):
+    ready = pyqtSignal(int, object, str)
+
+
+class _VoiceScan(QRunnable):
+    """只做文件及依赖探测。Qt 控件只在页面线程中操作。"""
+    def __init__(self, generation, fn, callback, *args):
+        super().__init__()
+        self.generation = generation
+        self.fn, self.args = fn, args
+        self.signals = _ScanSignals()
+        self.signals.ready.connect(callback, Qt.QueuedConnection)
+
+    def run(self):
+        try:
+            result = self.fn(*self.args)
+        except Exception as exc:
+            self.signals.ready.emit(self.generation, None, str(exc) or type(exc).__name__)
+        else:
+            self.signals.ready.emit(self.generation, result, "")
+
+
+def _inspect_voice_models(requested):
+    local = scan_local_models()
+    model = requested or (ASR if ASR in local or not local else local[0])
+    capture = voice_deps_ok(model)
+    # 缺少麦克风库时，上传文件仍可能可用。
+    upload = capture if capture[0] else voice_deps_ok(model, recording=False)
+    return model, local, capture, upload
+
+
 class PageVoiceInput(QWidget):
     """说话 → 本地转写 → 记录卡（编辑/复制）→ 送到文本编辑页整理。"""
 
@@ -484,6 +515,15 @@ class PageVoiceInput(QWidget):
 
         self._state = "idle"  # idle | recording | transcribing
         self._capture_deps_ready = False
+        self._file_deps = None
+        self._deps_generation = 0
+        self._records_generation = 0
+        self._model_chosen = False
+        self._record_queue = deque()
+        self._record_timer = QTimer(self, singleShot=True, interval=10)
+        self._record_timer.timeout.connect(self._insert_record_batch)
+        self._deps_timer = QTimer(self, singleShot=True, interval=0)
+        self._deps_timer.timeout.connect(self._check_dependencies)
         self._active_mode = None
         self._live = None
         self._preview_enabled = False
@@ -514,7 +554,6 @@ class PageVoiceInput(QWidget):
         self.combo_model.currentIndexChanged.connect(self.refresh_deps)
         theme.changed.connect(self.refresh_theme)
         self._refresh_record_btn()
-        self._reload_records_from_disk(force=True)
         self._update_empty_hint()
 
     def minimumSizeHint(self):
@@ -565,7 +604,9 @@ class PageVoiceInput(QWidget):
         self.combo_model = QComboBox()
         self.combo_model.setMinimumWidth(0)
         self.combo_model.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._populate_models()
+        for key, label in MODEL_CHOICES:
+            self.combo_model.addItem(label, key)
+        self.combo_model.setCurrentIndex(self.combo_model.findData(ASR))
         hm.addWidget(self.combo_model, 1)
 
         cl.addLayout(hm)
@@ -772,13 +813,13 @@ class PageVoiceInput(QWidget):
         if "model" in data:
             key = str(data.get("model") or "")
             idx = self.combo_model.findData(key)
-            if idx < 0:
-                idx = self.combo_model.findData(pick_default_model())
             if idx >= 0:
+                self._model_chosen = True
                 self.combo_model.blockSignals(True)
                 self.combo_model.setCurrentIndex(idx)
                 self.combo_model.blockSignals(False)
-                self.refresh_deps()
+                if self.isVisible():
+                    self.refresh_deps()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -819,9 +860,42 @@ class PageVoiceInput(QWidget):
             w = w.parentWidget()
         return obj in (vp, scroll, host)
 
-    def refresh_deps(self):
-        """仅检查当前模型的本地文件与模块位置，不加载推理库。"""
-        self._show_deps(voice_deps_ok(self.combo_model.currentData()))
+    def refresh_deps(self, index=None):
+        if self._closing:
+            return
+        if index is not None:
+            self._model_chosen = True
+        self._deps_generation += 1
+        self._file_deps = None
+        self._capture_deps_ready = False
+        self._refresh_record_btn()
+        # 合并显示页面、恢复偏好和连续切换模型引起的重复刷新。
+        self._deps_timer.start()
+
+    def _check_dependencies(self):
+        model = self.combo_model.currentData() if self._model_chosen else None
+        QThreadPool.globalInstance().start(_VoiceScan(
+            self._deps_generation, _inspect_voice_models, self._dependencies_ready, model))
+
+    def _dependencies_ready(self, generation, result, error):
+        if self._closing or generation != self._deps_generation:
+            return
+        if error:
+            self._file_deps = (False, [error])
+            self._show_deps(self._file_deps)
+            return
+        model, local, capture, self._file_deps = result
+        combo = self.combo_model
+        blocked = combo.blockSignals(True)
+        try:
+            for i, (key, label) in enumerate(MODEL_CHOICES):
+                tag = "本地" if key in local else "需下载"
+                combo.setItemText(i, f"{label}  [{tag}]")
+            combo.setCurrentIndex(combo.findData(model))
+        finally:
+            combo.blockSignals(blocked)
+        self._model_chosen = True
+        self._show_deps(capture)
 
     def _show_deps(self, result):
         ok, missing = result
@@ -906,25 +980,6 @@ class PageVoiceInput(QWidget):
             card._elide_text()
 
     # ── 模型 ──────────────────────────────────────────────────────────
-    def _populate_models(self):
-        local = set(scan_local_models())
-        prefer = pick_default_model()
-        keep = self.combo_model.currentData() if self.combo_model.count() else None
-        self.combo_model.blockSignals(True)
-        self.combo_model.clear()
-        prefer_idx = 0
-        for i, (key, label) in enumerate(MODEL_CHOICES):
-            tag = "本地" if key in local else "需下载"
-            self.combo_model.addItem(f"{label}  [{tag}]", key)
-            if key == prefer:
-                prefer_idx = i
-        if keep is not None:
-            ri = self.combo_model.findData(keep)
-            self.combo_model.setCurrentIndex(ri if ri >= 0 else prefer_idx)
-        else:
-            self.combo_model.setCurrentIndex(prefer_idx)
-        self.combo_model.blockSignals(False)
-
     # ── 日志 ──────────────────────────────────────────────────────────
     @staticmethod
     def _card_label(card) -> str:
@@ -952,7 +1007,7 @@ class PageVoiceInput(QWidget):
         idle = self._state == "idle"
         recording = self._state == "recording"
         self.combo_model.setEnabled(idle)
-        self.btn_file.setEnabled(idle)
+        self.btn_file.setEnabled(idle and self._file_deps is not None)
         for mode, button in self.record_buttons.items():
             active = recording and mode == self._active_mode
             button.setEnabled((idle and self._capture_deps_ready) or active)
@@ -960,7 +1015,7 @@ class PageVoiceInput(QWidget):
             self.lbl_status.setText(f"● 录音中  {self._elapsed // 60:02d}:{self._elapsed % 60:02d}")
             color = "err"
         elif idle:
-            self.lbl_status.setText("就绪")
+            self.lbl_status.setText("正在检查模型…" if self._file_deps is None else "就绪")
             color = "text_mut"
         else:
             self.lbl_status.setText("识别中…")
@@ -976,9 +1031,7 @@ class PageVoiceInput(QWidget):
     def _start_recording(self, mode):
         if self._state != "idle" or self._closing:
             return
-        ok, missing = voice_deps_ok(self.combo_model.currentData())
-        if not ok:
-            self._log("缺少：" + "、".join(missing), level="warn")
+        if not self._capture_deps_ready:
             return
         self._active_mode = mode
         self._preview_enabled = self.combo_model.currentData() == ASR
@@ -1117,7 +1170,9 @@ class PageVoiceInput(QWidget):
         path = (path or "").strip()
         if self._state != "idle":
             return
-        ok, missing = voice_deps_ok(self.combo_model.currentData(), recording=False)
+        if self._file_deps is None or self._closing:
+            return
+        ok, missing = self._file_deps
         if not ok:
             self._log("缺少：" + "、".join(missing), level="warn")
             return
@@ -1172,11 +1227,7 @@ class PageVoiceInput(QWidget):
         self._reset_idle()
         self._reload_records_from_disk(force=True)
         want = "file" if from_upload else "rec"
-        tag = ""
-        for card in reversed(self._record_cards):
-            if getattr(card, "kind", "rec") == want:
-                tag = self._card_label(card)
-                break
+        tag = _record_title(want, self._rec_seq + 1, audio_path, txt_path)
         if text:
             self._log(f"识别完成 · {tag}" if tag else "识别完成", level="ok")
         else:
@@ -1193,9 +1244,7 @@ class PageVoiceInput(QWidget):
         if hint is not None:
             hint.setVisible(False)
 
-    def _records_disk_sig(self, rows=None):
-        if rows is None:
-            rows = list_voice_edit_records()
+    def _records_disk_sig(self, rows):
         return tuple(
             (
                 str(r.get("audio_path") or ""),
@@ -1236,15 +1285,24 @@ class PageVoiceInput(QWidget):
         """转写结果以 VoiceEdit 目录为准：开机、切回本页、识别完都从这里重建。"""
         if self._playing_card is not None and not force:
             return
-        try:
-            rows = list_voice_edit_records()
-        except Exception:
-            rows = []
+        if self._closing:
+            return
+        self._records_generation += 1
+        if force:
+            self._records_sig = None
+        QThreadPool.globalInstance().start(_VoiceScan(
+            self._records_generation, list_voice_edit_records, self._records_ready))
+
+    def _records_ready(self, generation, rows, error):
+        if self._closing or generation != self._records_generation:
+            return
+        if error:
+            self._log("读取转写记录失败：" + error, level="warn")
+            return
         sig = self._records_disk_sig(rows)
-        if force or sig != getattr(self, "_records_sig", None):
+        if sig != getattr(self, "_records_sig", None):
             self._records_sig = sig
             self._rebuild_record_cards(rows)
-        QTimer.singleShot(0, self._scroll_records_to_bottom)
 
     def _rebuild_record_cards(self, rows):
         self._stop_record_player()
@@ -1257,15 +1315,26 @@ class PageVoiceInput(QWidget):
         self._record_cards.clear()
         self._rec_seq = 0
         self._file_seq = 0
-        for rec in rows:
+        self._record_timer.stop()
+        self._record_queue = deque(rows)
+        self._insert_record_batch()
+
+    def _insert_record_batch(self):
+        if self._closing:
+            return
+        for _ in range(min(4, len(self._record_queue))):
+            rec = self._record_queue.popleft()
             self._add_record(
                 rec.get("text") or "",
                 audio_path=rec.get("audio_path") or "",
                 duration_sec=rec.get("duration") or 0,
                 txt_path=rec.get("txt_path") or "",
             )
-        self._update_empty_hint()
-        self._sync_rec_play_sel()
+        if self._record_queue:
+            self._record_timer.start()
+        else:
+            self._update_empty_hint()
+            QTimer.singleShot(0, self._scroll_records_to_bottom)
 
     def _add_record(self, text: str, audio_path: str = "", duration_sec: float = 0.0, txt_path: str = ""):
         """追加一张记录卡（录音 / 文传各自从 01 编号）。"""
@@ -1442,6 +1511,9 @@ class PageVoiceInput(QWidget):
 
     def shutdown(self):
         self._closing = True
+        self._deps_timer.stop()
+        self._record_timer.stop()
+        self._record_queue.clear()
         self._close_preview()
         try:
             self._elapsed_timer.stop()

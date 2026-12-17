@@ -73,7 +73,7 @@ _COLORS = {
     "file_meta": ("#263049", "#535f72"),
     "file_btn": ("rgba(255,255,255,68)", "rgba(60,77,111,12)"),
     "music": ("#ba9aff", "rgba(149,92,239,35)"),
-    "image": ("#ffbc54", "rgba(255,175,44,45)"),
+    "image": ("#ffe14a", "rgba(255,204,0,72)"),
     "video": ("#ff849b", "rgba(248,78,109,35)"),
     "document": ("#75baff", "rgba(35,136,246,35)"),
     "data": ("#53d6ad", "rgba(28,181,130,34)"),
@@ -107,7 +107,7 @@ def _heading(text):
 
 
 _INK = "@ink"
-_DOTS = {"music": "#af82ff", "image": "#ffad32", "video": "#ff637e",
+_DOTS = {"music": "#af82ff", "image": "#f5c400", "video": "#ff637e",
          "document": "#409cff", "data": "#30c58d"}
 _CATEGORIES = (
     ("all", "全部"),
@@ -396,8 +396,9 @@ def _link_css() -> str:
 def _inbox_scroll_css() -> str:
     return (
         "QScrollArea{background:transparent;border:none;}"
-        "QScrollBar:vertical{width:8px;background:transparent;margin:0;border-radius:4px;}"
-        "QScrollBar::handle:vertical{background:@scroll;border-radius:4px;min-height:24px;}"
+        "QScrollBar:vertical{width:6px;background:transparent;margin:2px 0;}"
+        "QScrollBar::handle:vertical{background:#f0a542;border-radius:3px;min-height:28px;}"
+        "QScrollBar::handle:vertical:hover{background:#f7bb64;}"
         "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;width:0;}"
         "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}"
     )

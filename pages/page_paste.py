@@ -932,6 +932,8 @@ class CircleFilterSwatch(QAbstractButton):
 class ColorPickerBar(QWidget):
     """七色圆点，单选。边长约为旧圆点一半 × 1.5。"""
 
+    colorChanged = pyqtSignal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         _transparent_bg(self)
@@ -961,6 +963,7 @@ class ColorPickerBar(QWidget):
 
     def _on_clicked(self, btn):
         self._color = btn.property("swatch") or DEFAULT_COLOR
+        self.colorChanged.emit(self._color)
         # 圆点自绘，勾选态在 paintEvent 里读 isChecked()
         for b in self._group.buttons():
             b.update()
@@ -1166,6 +1169,14 @@ class _CardTitle(QWidget):
         p.end()
 
 
+def _card_surface(color: str) -> str:
+    tint = QColor(color)
+    if not tint.isValid():
+        tint = QColor(DEFAULT_COLOR)
+    h, sat, v, _ = tint.getHsv()
+    return QColor.fromHsv(h, round(sat * .88), round(v * .91)).name()
+
+
 class ThemeCard(QFrame):
     """
     仓库卡片：只显示主题文字。
@@ -1231,11 +1242,7 @@ class ThemeCard(QFrame):
         self._apply_style(self._record.get("color") or DEFAULT_COLOR, selected=selected)
 
     def _apply_style(self, color: str, selected: bool = False):
-        # Keep stored tag colors intact. Soften the tile surface only.
-        tint = QColor(color)
-        if tint.isValid():
-            h, sat, v, _ = tint.getHsv()
-            color = QColor.fromHsv(h, round(sat*.88), round(v*.91)).name()
+        color = _card_surface(color)
         hover = _lighten(color, 0.10)
         # 边框始终同宽，只改颜色——选中时若宽度切换，流式排布会抖一下
         if selected:
@@ -1642,7 +1649,7 @@ class _AssistWatchButton(QAbstractButton):
 
 # ── 主页面 ───────────────────────────────────────────────────────────────────
 class _StatusLine(QLabel):
-    """主题上方的一行提示。高度固定，文字再长也只在这一行里省略。"""
+    """剪贴板与下方两栏之间的一行提示。高度固定，文字再长也只在这一行里省略。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1668,7 +1675,7 @@ class _StatusLine(QLabel):
 
     def _refit(self):
         shown = QFontMetrics(self.font()).elidedText(
-            self._full, Qt.ElideRight, max(0, self.width() - 2)
+            self._full, Qt.ElideRight, max(0, self.contentsRect().width() - 2)
         )
         if self.text() != shown:
             self.setText(shown)
@@ -1880,9 +1887,16 @@ class PagePaste(QWidget):
         page = QVBoxLayout(self)
         # 与系统总览一致：ContentRoot 已有左右内边距，页面不再叠第二层
         page.setContentsMargins(0, 0, 0, 0)
-        page.setSpacing(PAGE_ROW_GAP)
+        page.setSpacing(PAGE_ROW_GAP // 2)
         self.clipboard_panel = self._build_clipboard_panel()
         page.addWidget(self.clipboard_panel)
+        # 状态提示单独一行，高度固定。没有新内容时也显示一句说明，避免忽隐忽现把画面顶下去。
+        self.entry_status = _StatusLine()
+        self.entry_status.setObjectName("PasteFormHint")
+        self.entry_status.setTextFormat(Qt.PlainText)
+        self.entry_status.setContentsMargins(12, 0, 12, 0)
+        page.addWidget(self.entry_status)
+
         columns = QHBoxLayout()
         columns.setSpacing(PAGE_COLUMN_GAP)
         entry = self._build_entry_panel()
@@ -1974,12 +1988,6 @@ class PagePaste(QWidget):
         form.setContentsMargins(12, 9, 12, 10)
         form.setSpacing(8)
 
-        # 状态提示单独一行，高度固定。没有新内容时也显示一句说明，避免忽隐忽现把画面顶下去。
-        self.entry_status = _StatusLine()
-        self.entry_status.setObjectName("PasteFormHint")
-        self.entry_status.setTextFormat(Qt.PlainText)
-        form.addWidget(self.entry_status)
-
         self.inp_theme = QLineEdit()
         self.inp_theme.setObjectName("PasteThemeInput")
         self.inp_theme.setProperty("pasteEntry", "1")
@@ -1987,7 +1995,10 @@ class PagePaste(QWidget):
         self.inp_theme.setFixedHeight(32)
         self.inp_theme.setTextMargins(0, 0, 0, 0)
         self.inp_theme.textChanged.connect(self._on_theme_edited)
-        form.addWidget(self.inp_theme)
+        editor = QVBoxLayout()
+        editor.setContentsMargins(0, 0, 0, 0)
+        editor.setSpacing(0)
+        editor.addWidget(self.inp_theme)
 
         self.inp_content = QTextEdit()
         self.inp_content.setObjectName("PasteContentEdit")
@@ -2013,10 +2024,12 @@ class PagePaste(QWidget):
         self.inp_content.setLineWrapMode(QTextEdit.NoWrap)
         self.inp_content.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.inp_content.textChanged.connect(self._on_content_edited)
-        form.addWidget(self.inp_content, 1)
+        editor.addWidget(self.inp_content, 1)
+        form.addLayout(editor, 1)
 
         self.color_bar = ColorPickerBar()
         self.color_bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.color_bar.colorChanged.connect(self._apply_entry_frame)
         form.addWidget(self.color_bar)
 
         self._row_btn_h = 28
@@ -2621,7 +2634,7 @@ class PagePaste(QWidget):
             self._set_entry_status("录入", "idle")
 
     def _set_theme_mode(self, mode: str, color: str = "", theme_text=None):
-        """clip=外部复制（主题可写、先留空）；card=点了卡片（外框用卡片色）；draft=可填主题。"""
+        """clip=外部复制（主题可写、先留空）；card=点了卡片（标题和竖线用卡片色）；draft=可填主题。"""
         inp = getattr(self, "inp_theme", None)
         if inp is None:
             return
@@ -2653,7 +2666,7 @@ class PagePaste(QWidget):
         self._apply_entry_frame("")
 
     def _apply_entry_frame(self, color: str = ""):
-        """点卡片时把主题/内容下划线改成卡片色；复制/空白则恢复默认。"""
+        """标题底色和内容左边线同步使用卡片色。"""
         self._entry_frame_color = (color or "").strip()
         self._refresh_entry_frame()
 
@@ -2662,24 +2675,18 @@ class PagePaste(QWidget):
         content_w = getattr(self, "inp_content", None)
         if theme_w is None:
             return
-        color = getattr(self, "_entry_frame_color", "") or ""
-        # 用分隔线标示输入位置及所选卡片颜色，避免在录入卡内重复画框。
-        edge = color or tk("border")
-        focus = color or tk("accent")
-        common = (
-            f"background:transparent;border:none;border-bottom:1px solid {edge};border-radius:0;"
-            f"padding:4px 1px;color:{tk('text')};font-size:14px;"
-        )
+        color = self._entry_frame_color or self.color_bar.color()
+        edge = _card_surface(color)
         theme_w.setStyleSheet(
-            f"QLineEdit#PasteThemeInput{{{common}}}"
-            f"QLineEdit#PasteThemeInput:focus{{border-bottom-color:{focus};}}"
-            f"QLineEdit#PasteThemeInput:read-only{{{common}}}"
+            f"QLineEdit#PasteThemeInput{{background-color:{edge};color:#ffffff;"
+            "border:none;border-radius:5px;border-bottom-left-radius:0;padding:4px 10px;font-size:14px;font-weight:600;}"
         )
         if content_w is None:
             return
         content_w.setStyleSheet(
-            f"QTextEdit#PasteContentEdit{{{common}}}"
-            f"QTextEdit#PasteContentEdit:focus{{border-bottom-color:{focus};}}"
+            f"QTextEdit#PasteContentEdit{{background:transparent;border:none;"
+            f"border-left:1px solid {edge};border-radius:0;padding:4px 9px;"
+            f"color:{tk('text')};font-size:14px;}}"
             "QTextEdit#PasteContentEdit QScrollBar:horizontal{background:transparent;height:7px;margin:0;}"
             "QTextEdit#PasteContentEdit QScrollBar::handle:horizontal{background:#8994a6;border-radius:3px;min-width:26px;}"
             "QTextEdit#PasteContentEdit QScrollBar::add-line:horizontal,"

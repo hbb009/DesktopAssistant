@@ -1237,6 +1237,19 @@ def _mix_hex(a: str, b: str, t: float) -> str:
     return QColor(r, g, bl).name()
 
 
+def _surface() -> str:
+    return "#2c2c2e" if theme.is_dark else "#ffffff"
+
+
+def _hairline() -> str:
+    return "#454548" if theme.is_dark else "#dcdce1"
+
+
+def _ink(accent: str) -> str:
+    """分类色用作小字时提高与面板的对比度。"""
+    return _mix_hex(accent, "#ffffff", 0.48) if theme.is_dark else _mix_hex(accent, "#101018", 0.49)
+
+
 def _fade_toward() -> str:
     if theme.is_dark:
         try:
@@ -1617,11 +1630,9 @@ def _is_full_prompt_key(key: str) -> bool:
 
 
 def _full_col_bg(tint: str, empty: bool) -> str:
-    """完整提示词双栏底：相对标题栏 #202020 再压暗，左蓝右绿。"""
-    # 标题五字条背景作参照，先压暗再掺入蓝/绿边色
-    darkened = _mix_hex("#202020", "#000000", 0.55)
-    accent = "#2f8f55" if tint == "green" else "#3b82f6"
-    return _mix_hex(darkened, accent, 0.08 if empty else 0.15)
+    accent = "#30b465" if tint == "green" else "#007aff"
+    return _mix_hex(_surface(), accent, 0.035 if empty else 0.065)
+
 
 class _GrowEdit(QPlainTextEdit):
     """最少 1 行正文 + 底下空 1 行；按内容长高。左右成对时取较高一侧，文字顶对齐。"""
@@ -1708,7 +1719,8 @@ class _GrowEdit(QPlainTextEdit):
         if self._fitting:
             return
         self._fit_width = self.viewport().width()
-        self._sync_pair()
+        if not _is_full_prompt_key(self.property("promptKey")):
+            self._sync_pair()
         cb = getattr(self, "_after_fit", None)
         if callable(cb):
             cb()
@@ -1882,7 +1894,12 @@ class _OrderCard(QFrame):
         )
         extra = (_TITLE_ACT + 4) if acts_vis else 0
         max_lines = max(1, (_ORDER_CARD_H - 8 - extra) // max(1, fm.lineSpacing()))
-        self._lab.setText(_fit_card_text(self._raw_title, fm, inner_w, max_lines))
+        title = self._raw_title
+        if (len(title) == 4 and max_lines >= 2 and all("一" <= ch <= "鿿" for ch in title)
+                and fm.horizontalAdvance(title) > inner_w):
+            self._lab.setText(title[:2] + "\n" + title[2:])
+        else:
+            self._lab.setText(_fit_card_text(title, fm, inner_w, max_lines))
 
     def set_title(self, title: str):
         self._raw_title = title
@@ -2977,6 +2994,8 @@ class _PromptSheet(QWidget):
 
     def _add_section_widget(self, key: str, title: str, placeholder: str) -> QWidget:
         wrap = _PromptSection(self, key)
+        # 允许父布局收窄后在 resizeEvent 中重新分配正文和预设宽度。
+        wrap.setMinimumWidth(1)
         wrap.setObjectName(f"PromptSection_{key}")
         wrap.setAttribute(Qt.WA_StyledBackground, True)
         wrap.setStyleSheet("background:transparent;border:none;")
@@ -3514,7 +3533,7 @@ class _PromptSheet(QWidget):
         btn.setCheckable(False)
         btn.setStyleSheet(
             "QPushButton{"
-            f"min-height:24px;max-height:24px;padding:0 10px;border-radius:6px;"
+            f"min-height:24px;max-height:24px;padding:0 8px;border-radius:12px;"
             f"border:1px solid {bd};background:{bg};color:{fg};"
             f"font-size:12px;font-weight:700;}}"
             "QPushButton:hover{"
@@ -3984,21 +4003,15 @@ class _PromptSheet(QWidget):
     def _style_chip(self, btn: QPushButton):
         h = self._hot_colors()
         custom = bool(btn.property("chipCustom"))
-        if theme.is_dark:
-            bd, bg, fg = "#3b5f9a", "#1a2c4e", tk("text")
-            on_bd, on_bg, on_fg = "#16a34a", "#14532d", "#dcfce7"
-            if custom:
-                bd = "#2f8f55"
-        else:
-            bd, bg, fg = "#93c5fd", "#e8f1ff", tk("text")
-            on_bd, on_bg, on_fg = "#15803d", "#dcfce7", "#14532d"
-            if custom:
-                bd = "#22c55e"
+        bg, fg = _surface(), tk("text")
+        bd = ("#429a72" if theme.is_dark else "#80caa5") if custom else _hairline()
+        on_bd = on_bg = "#096bd9" if theme.is_dark else "#006cdb"
+        on_fg = "#ffffff"
         btn.setStyleSheet(
             f"QPushButton{{"
-            f"min-height:24px;max-height:24px;padding:0 10px;border-radius:6px;"
+            f"min-height:24px;max-height:24px;padding:0 8px;border-radius:12px;"
             f"border:1px solid {bd};background:{bg};color:{fg};"
-            f"font-size:12px;font-weight:600;}}"
+            f"font-size:12px;font-weight:400;}}"
             f"QPushButton:hover{{"
             f"background:{h['hover_bg']};border-color:{h['hover_bd']};color:{h['hover_fg']};}}"
             f"QPushButton:pressed{{"
@@ -4661,7 +4674,7 @@ class _PromptSheet(QWidget):
         return bar, title
 
     def _style_full_title_bar(self):
-        bg, fg = "#202020", "#e4e4e7"
+        bg, fg = _surface(), tk("text")
         bars = list(getattr(self, "_full_prompt_bars", None) or [])
         if not bars:
             one = getattr(self, "_full_prompt_bar", None)
@@ -4712,27 +4725,19 @@ class _PromptSheet(QWidget):
             return
         self._syncing_full = True
         try:
-            total = max(1, int(wrap.width()))
-            gap = PAGE_COLUMN_GAP
-            col_w = max(1, (total - gap) // 2)
-            for ed in (edit_zh, edit_en):
-                if ed.minimumWidth() != col_w or ed.maximumWidth() != col_w:
-                    ed.setFixedWidth(col_w)
-            # 宽度落定后再读 viewport；仍不可靠则用列宽减 chrome
-            vw = int(edit_zh.viewport().width())
-            if vw <= 8:
-                vw = max(1, col_w - 2 * int(edit_zh.frameWidth()) - 2 * _EDIT_PAD_H)
-            parts_zh = self._preview_parts_for_lang("zh")
-            parts_en = self._preview_parts_for_lang("en")
-            metrics = tuple((edit.font().toString(), edit._chrome()) for edit in (edit_zh, edit_en))
-            signature = (vw, metrics, tuple(parts_zh), tuple(parts_en))
+            # 两列由等权布局分配宽度，避免固定宽度反过来撑住滚动区。
+            signature = tuple(
+                (ed.viewport().width(), ed.document().revision(), ed.font().toString(),
+                 ed.height() - ed.viewport().height(), ed.document().documentMargin())
+                for ed in (edit_zh, edit_en)
+            )
             cached = getattr(self, "_full_height_cache", None)
             if cached is not None and cached[0] == signature:
                 h = cached[1]
             else:
                 h = max(
-                    self._full_prompt_needed_h(edit_zh, vw, parts_zh),
-                    self._full_prompt_needed_h(edit_en, vw, parts_en),
+                    self._full_prompt_needed_h(edit_zh),
+                    self._full_prompt_needed_h(edit_en),
                 )
                 self._full_height_cache = (signature, h)
             edit_zh.apply_height(h)
@@ -4752,7 +4757,6 @@ class _PromptSheet(QWidget):
                 getattr(self, "_full_col_en", None),
             ):
                 if col is not None:
-                    col.setFixedWidth(col_w)
                     col.setMinimumHeight(block_h)
                     col.setFixedHeight(block_h)
             # 整段最小高度就是双列（标题已在列内）。勿 adjustSize，会把 scroll host 缩矮
@@ -4799,111 +4803,23 @@ class _PromptSheet(QWidget):
         """分类间距目标像素（约 1/4 正文行高 ≈6–8px；相对旧半行再减半）。
 
         QPlainTextEdit 常忽略 FixedHeight；用更小字号的 NBSP 分隔块逼近半行距视觉高度。
-        测高按 gap 块 ≈ 0.5×默认 lineSpacing。
+        测高以实际分隔块为准。
         """
         return max(6, int(self._full_line_px(edit) * 0.25 + 0.5))
 
-    def _full_prompt_needed_h(
-        self,
-        edit: QPlainTextEdit,
-        text_width: int = 0,
-        parts: List[Tuple[str, str]] = None,
-    ) -> int:
-        """完整提示词编辑区高度：用独立 QTextDocument 测高（勿信 live PTE layout）。
-
-        根因：QPlainTextEdit 使用 QPlainTextDocumentLayout，在控件偏矮时
-        documentSize / blockBoundingRect 常≈当前视口高（约十余行），若以此
-        为唯一依据再 setFixedHeight，会把双列锁死在短视口，主页滚不到全文。
-
-        规则（与 _GrowEdit._content_h 一致）：
-        1) 用 parts 填入离线 QTextDocument（默认 QTextDocumentLayout）+ setTextWidth
-        2) measured = documentSize / size
-        3) measured 有效则用之；否则 formula / 行数兜底
-        4) h = measured + ~1.25×ls 底垫 + chrome
-        """
-        vw = int(text_width) if text_width > 0 else int(edit.viewport().width())
-        if vw <= 0:
-            return edit._min_h()
-        if parts is None:
-            parts = self._preview_parts_for_lang("zh")
-        ls = float(edit.fontMetrics().lineSpacing())
-        line_px = float(self._full_line_px(edit))
-        gap_px = float(self._full_section_gap_px(edit))
-        fm = edit.fontMetrics()
-        chrome = float(edit._chrome())
-        bottom_pad = max(10.0, ls * 1.25)
-
-        def _measure_standalone(doc: QTextDocument) -> float:
-            if doc is None:
-                return 0.0
-            try:
-                doc.setTextWidth(float(max(1, vw)))
-            except Exception:
-                pass
-            try:
-                lay = doc.documentLayout()
-                if lay is not None:
-                    h = float(lay.documentSize().height())
-                    if h > 1.0:
-                        return h
-            except Exception:
-                pass
-            try:
-                h = float(doc.size().height())
-                return h if h > 1.0 else 0.0
-            except Exception:
-                return 0.0
-
-        def _formula_h(doc: QTextDocument) -> float:
-            if doc is None:
-                return 0.0
-            total = 0.0
-            b = doc.begin()
-            w = max(1.0, float(vw))
-            while b.isValid():
-                txt = b.text()
-                if (not txt) or txt == "\u00a0":
-                    total += gap_px  # 与半行视觉 gap 对齐，避免公式虚高
-                else:
-                    try:
-                        fw = float(fm.horizontalAdvance(txt))
-                    except Exception:
-                        fw = float(fm.width(txt))
-                    wraps = max(1, int(fw / w + 0.999))
-                    total += wraps * line_px
-                b = b.next()
-            return total
-
-        # 永远用离线文档测高；绝不读 live QPlainTextDocumentLayout
-        meas = QTextDocument()
-        meas.setDefaultFont(edit.font())
-        meas.setDocumentMargin(0)
-        if parts:
-            self._fill_full_prompt_doc(meas, parts, edit)
-        else:
-            plain = (edit.toPlainText() or "").strip()
-            if plain:
-                meas.setPlainText(plain)
-            else:
-                return edit._min_h()
-
-        measured = _measure_standalone(meas)
-        # 独立文档实测为准（与屏幕 FixedHeight 一致）；公式仅当实测失败
-        # 勿 max(measured, formula)：手工折行常虚高，会再现大片空白
-        h_content = measured
-        if h_content <= 1.0:
-            h_content = _formula_h(meas)
-        if h_content <= 1.0 and parts:
-            n = 0
-            for _k, t in parts:
-                n += max(1, str(t).count("\n") + 1)
-            n += max(0, len(parts) - 1)
-            h_content = float(n) * line_px
-        if h_content <= 1.0:
-            return edit._min_h()
-
-        h = int(h_content + bottom_pad + chrome + 0.5)
-        return max(edit._min_h(), h)
+    @staticmethod
+    def _full_prompt_needed_h(edit: QPlainTextEdit) -> int:
+        """逐段触发实际折行，计入视口外的段落和分类间隔。"""
+        doc = edit.document()
+        layout = doc.documentLayout()
+        block = doc.begin()
+        height = 0.0
+        while block.isValid():
+            height += layout.blockBoundingRect(block).height()
+            block = block.next()
+        # 视口差已包含样式表的内边距、边框，不再额外叠加行距。
+        frame = max(0, edit.height() - edit.viewport().height())
+        return frame + max(edit.fontMetrics().lineSpacing() * 2, int(height + 0.999)) + 6
 
     def _fill_full_prompt_doc(
         self, doc: QTextDocument, parts: List[Tuple[str, str]], edit: QPlainTextEdit
@@ -4958,7 +4874,7 @@ class _PromptSheet(QWidget):
                 cursor.insertBlock(gap_fmt)
                 cursor.insertText("\u00a0", gap_char)
             fmt = QTextCharFormat()
-            fmt.setForeground(QColor(_field_accent(key)))
+            fmt.setForeground(QColor(_ink(_field_accent(key))))
             chunks = str(text).split("\n")
             for ci, chunk in enumerate(chunks):
                 if si == 0 and ci == 0:
@@ -5299,8 +5215,8 @@ class _PromptSheet(QWidget):
         self._ensure_dual_translates(src_parts)
         parts_zh = self._preview_parts_for_lang("zh")
         parts_en = self._preview_parts_for_lang("en")
-        sig_zh = ("zh", tuple(k for k, _t in parts_zh), self._plain_from_parts(parts_zh))
-        sig_en = ("en", tuple(k for k, _t in parts_en), self._plain_from_parts(parts_en))
+        sig_zh = ("zh", theme.is_dark, tuple(k for k, _t in parts_zh), self._plain_from_parts(parts_zh))
+        sig_en = ("en", theme.is_dark, tuple(k for k, _t in parts_en), self._plain_from_parts(parts_en))
         if getattr(self, "_full_parts_sig_zh", None) != sig_zh:
             self._apply_full_prompt_document(edit_zh, parts_zh)
             self._full_parts_sig_zh = sig_zh
@@ -5667,11 +5583,11 @@ class _PromptSheet(QWidget):
         btn.setFixedHeight(bh)
         btn.setFixedWidth(max(need, 132))
         name = btn.objectName() or "PromptFullAct_jump"
-        bg, bd, fg = "#2563eb", "#1d4ed8", "#ffffff"
+        bg, bd, fg = "#006cdb", "#006cdb", "#ffffff"
         btn.setStyleSheet(
             f"QPushButton#{name}{{"
             f"min-height:{bh}px;max-height:{bh}px;"
-            f"padding:0 12px;border-radius:6px;"
+            f"padding:0 12px;border-radius:9px;"
             f"border:1px solid {bd};"
             f"background:{bg};color:{fg};"
             f"font-size:13px;font-weight:700;text-align:center;}}"
@@ -6080,15 +5996,15 @@ class _PromptSheet(QWidget):
             f"QPushButton{{"
             f"min-width:{_COPY_H}px;max-width:{_COPY_H}px;"
             f"min-height:{_COPY_H}px;max-height:{_COPY_H}px;"
-            f"padding:0;margin:0;border-radius:6px;"
-            f"border:1px solid {tk('border')};"
-            f"background:{tk('input_bg')};}}"
+            f"padding:0;margin:0;border-radius:8px;"
+            f"border:1px solid {_hairline()};"
+            f"background:{_surface()};}}"
             f"QPushButton:hover{{"
             f"background:{h['hover_bg']};border-color:{h['hover_bd']};}}"
             f"QPushButton:pressed{{"
             f"background:{h['press_bg']};border-color:{h['press_bd']};}}"
             f"QPushButton:disabled{{"
-            f"background:{tk('accent_dis')};border-color:{tk('border')};}}"
+            f"background:transparent;border-color:{_hairline()};}}"
         )
 
     @staticmethod
@@ -6156,40 +6072,35 @@ class _PromptSheet(QWidget):
         return (
             f"QPushButton{{"
             f"min-height:{_COPY_H}px;max-height:{_COPY_H}px;padding:0 12px;border-radius:8px;"
-            f"border:1px solid {tk('border')};"
-            f"background:{tk('input_bg')};color:{tk('text')};"
-            f"font-size:13px;font-weight:700;}}"
+            f"border:1px solid {_hairline()};"
+            f"background:{_surface()};color:{tk('text')};"
+            f"font-size:13px;font-weight:500;}}"
             f"QPushButton:hover{{"
             f"background:{h['hover_bg']};border-color:{h['hover_bd']};color:{h['hover_fg']};}}"
             f"QPushButton:pressed{{"
             f"background:{h['press_bg']};border-color:{h['press_bd']};color:{h['press_fg']};}}"
             f"QPushButton:disabled{{"
-            f"background:{tk('accent_dis')};border-color:{tk('border')};"
+            f"background:transparent;border-color:{_hairline()};"
             f"color:{tk('text_dim')};}}"
         )
 
     def _style_order_card(self, card: _OrderCard, selected: bool = False, refresh_title: bool = True):
         frozen = card._key in getattr(self, "_frozen_keys", set())
         accent = _field_accent(card._key)
-        border_w = _ORDER_CARD_BD + (2 if selected else 0)
+        border_w = _ORDER_CARD_BD
+        bg, bd, fg = _surface(), _hairline(), tk("text")
         if frozen:
-            bg = "#111111" if selected else "#080808"
-            bd = "#ffffff" if selected else "#3f3f46"
-            fg = "#f8fafc"
-        else:
-            bg = accent
-            if selected:
-                bg = _mix_hex(bg, "#fde68a", 0.18)
-                bd = "#ffffff"
-            else:
-                bd = _mix_hex(accent, "#1e293b", 0.22)
-            fg = _contrast_fg(bg)
+            accent, fg = tk("text_dim"), tk("text_mut")
+        if selected:
+            bg, bd, fg = "#006cdb", "#006cdb", "#ffffff"
+            accent = "#9dd1ff"
         card.setAutoFillBackground(False)
         card.setAttribute(Qt.WA_StyledBackground, True)
         card.setFixedSize(_order_card_w(), _ORDER_CARD_H)
         card.setStyleSheet(
             f"QFrame#PromptOrderCard{{"
-            f"background-color:{bg};border:{border_w}px solid {bd};border-radius:6px;}}"
+            f"background-color:{bg};border:{border_w}px solid {bd};"
+            f"border-top:3px solid {accent};border-radius:9px;}}"
             f"QFrame#PromptOrderCard QLabel{{"
             f"background:transparent;border:none;color:{fg};"
             f"font-size:11px;font-weight:600;}}"
@@ -6217,7 +6128,7 @@ class _PromptSheet(QWidget):
                     hover_bg, hover_bd = hov["hover_bg"], hov["hover_bd"]
                     press_bg, press_bd = hov["press_bg"], hov["press_bd"]
                 else:
-                    bbd, bbg, ico = bd, bg, fg
+                    bbd, bbg, ico = bg, bg, fg if selected else tk("text_mut")
                     hover_bg = _mix_hex(bg, fg, 0.16)
                     hover_bd = fg
                     press_bg = _mix_hex(bg, fg, 0.28)
@@ -6230,7 +6141,7 @@ class _PromptSheet(QWidget):
                     hover_bg, hover_bd = hov["hover_bg"], hov["hover_bd"]
                     press_bg, press_bd = hov["press_bg"], hov["press_bd"]
                 else:
-                    bbd, bbg, ico = bd, bg, fg
+                    bbd, bbg, ico = bg, bg, fg if selected else tk("text_mut")
                     hover_bg = _mix_hex(bg, fg, 0.16)
                     hover_bd = fg
                     press_bg = _mix_hex(bg, fg, 0.28)
@@ -6281,12 +6192,11 @@ class _PromptSheet(QWidget):
         key = str(bar.property("fieldKey") or "")
         frozen = key in getattr(self, "_frozen_keys", set())
         accent = _field_accent(key)
-        bg = _mix_hex(accent, "#1e293b", 0.22) if frozen else accent
-        fg = _contrast_fg(bg)
-        # 必须用 #id：全站末尾有 QLabel{background:transparent}，同特异性会盖掉
+        bg = _surface() if frozen else _mix_hex(_surface(), accent, 0.20 if theme.is_dark else 0.14)
+        fg = tk("text_mut") if frozen else _ink(accent)
         bar.setStyleSheet(
             f"QFrame#PromptFieldBar{{"
-            f"background:{bg};border:none;border-radius:4px;}}"
+            f"background:{bg};border:none;border-radius:9px;}}"
         )
         lab.set_color(fg)
         inner = _title_inner_width()
@@ -6306,16 +6216,13 @@ class _PromptSheet(QWidget):
         key = str(edit.property("promptKey") or "")
         empty = not (edit.toPlainText() or "").strip()
         if _is_full_prompt_key(key):
-            # 左蓝右绿；相对「完整提示词」标题条 #202020 再压暗
             use_tint = "green" if (key == "full_en" or tint == "green") else "blue"
             bg = _full_col_bg(use_tint, empty)
             # 有正文时不在样式里写死 color，让各段 QTextCharFormat 分类色生效
-            fg = "#8a8a8a" if empty else "#e4e4e7"
-            ph = QColor("#6b6b6b")
+            fg = tk("text")
+            ph = QColor(tk("text_dim"))
         elif key:
-            accent = _field_accent(key)
-            toward = _fade_toward()
-            bg = _mix_hex(accent, toward, 0.90) if empty else _fade80(accent)
+            bg = _surface()
             fg = tk("text")
             ph = QColor(tk("text_dim"))
         else:
@@ -6328,7 +6235,7 @@ class _PromptSheet(QWidget):
         edit.setStyleSheet(
             f"QPlainTextEdit#{name}{{"
             f"background:{bg};{color_css}"
-            f"border:1px solid transparent;border-radius:8px;"
+            f"border:1px solid {_hairline()};border-radius:10px;"
             f"padding:{max(0, _EDIT_PAD_V-1)}px {max(0, _EDIT_PAD_H-1)}px;font-size:13px;}}"
             f"QPlainTextEdit#{name}:focus{{border-color:#0a84ff;}}"
             f"QPlainTextEdit#{name} QScrollBar:vertical,"
@@ -7687,6 +7594,7 @@ class PagePromptEditor(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("PageRoot")
+        self.setProperty("promptEditor", True)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self._loading = False
         self._prefs_dirty_cb = None
@@ -7704,7 +7612,7 @@ class PagePromptEditor(QWidget):
         self._last_applied_pages = []  # guard against empty export after failed restore
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(10, 8, 10, 10)
         root.setSpacing(PAGE_ROW_GAP)
 
         self.tabs = QTabWidget()
@@ -7757,7 +7665,23 @@ class PagePromptEditor(QWidget):
 
     @staticmethod
     def _tab_qss() -> str:
-        return button_tab_qss()
+        canvas = "#1c1c1e" if theme.is_dark else "#f2f2f7"
+        rail = "#363638" if theme.is_dark else "#e3e3e8"
+        active = "#626266" if theme.is_dark else "#ffffff"
+        return button_tab_qss() + f"""
+        QWidget#PageRoot[promptEditor="true"] {{
+            background:{canvas}; border-radius:14px;
+        }}
+        QTabWidget#VideoTabWidget > QTabBar {{
+            background:{rail}; border-radius:10px;
+        }}
+        QTabWidget#VideoTabWidget > QTabBar::tab {{
+            border-radius:8px; margin:3px; padding:4px 17px;
+        }}
+        QTabWidget#VideoTabWidget > QTabBar::tab:selected {{
+            background:{active}; color:{tk('text_strong')};
+        }}
+        """
 
     _PAGE_CORNER_BTN = 24
 
@@ -7779,15 +7703,15 @@ class PagePromptEditor(QWidget):
             "QPushButton{"
             f"min-width:{inner}px;max-width:{inner}px;min-height:{inner}px;max-height:{inner}px;"
             "padding:0;border-radius:6px;"
-            f"border:1px solid {tk('border')};"
-            f"background:{tk('input_bg')};color:{tk('text')};"
-            "font-size:15px;font-weight:700;}"
+            f"border:1px solid {_hairline()};"
+            f"background:{_surface()};color:{tk('text')};"
+            "font-size:15px;font-weight:500;}"
             "QPushButton:hover{"
             f"background:{h['hover_bg']};border-color:{h['hover_bd']};color:{h['hover_fg']};}}"
             "QPushButton:pressed{"
             f"background:{h['press_bg']};border-color:{h['press_bd']};color:{h['press_fg']};}}"
             "QPushButton:disabled{"
-            f"background:{tk('accent_dis')};border-color:{tk('border')};"
+            f"background:transparent;border-color:{_hairline()};"
             f"color:{tk('text_dim')};}}"
         )
         for btn in (

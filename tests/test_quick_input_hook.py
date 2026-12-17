@@ -129,10 +129,75 @@ class ComposerTests(unittest.TestCase):
         self.assertFalse(self.c.code)
         self.send.assert_not_called()
 
-    def test_return(self):
+    def test_return_cancels_without_leaking_to_target(self):
         self.ni()
+        self.assertTrue(self.press(h.VK_RETURN))
+        self.assertTrue(self.press(h.VK_RETURN))  # 长按
+        self.assertTrue(self.press(h.VK_RETURN, msg=h.WM_KEYUP))
+        self.assertFalse(self.c.code)
+        self.assertFalse(self.c.words)
+        self.send.assert_not_called()
+        self.assertFalse(self.press(h.VK_RETURN))
+
+    def test_timeout_retry_checks_focus_again(self):
+        self.ni()
+        self.c._focus_timeout = True
+        self.c._editable.side_effect = [False, self.c._place()]
+        self.press(h.VK_SPACE)
+        self.assertTrue(self.c._retry_timer.isActive())
+        self.c._retry_commit()
+        self.send.assert_called_once_with("你")
+        self.assertFalse(self.c.code)
+
+    def test_timeout_then_enter_never_sends(self):
+        self.ni()
+        self.c._focus_timeout = True
+        self.c._editable.side_effect = [False]
+        self.press(h.VK_SPACE)
         self.press(h.VK_RETURN)
-        self.send.assert_called_once_with("ni")
+        self.c._retry_commit()
+        self.send.assert_not_called()
+        self.assertFalse(self.c.code)
+
+    def test_retry_timeout_does_not_leave_stuck_candidates(self):
+        self.ni()
+        self.c._focus_timeout = True
+        self.c._editable.side_effect = [False, False]
+        self.press(h.VK_SPACE)
+        self.c._retry_commit()
+        self.assertFalse(self.c.code)
+        self.assertFalse(self.c._retry_timer.isActive())
+        self.send.assert_not_called()
+
+    def test_native_edit_without_caret(self):
+        def info(tid, out):
+            out._obj.hwndFocus = 42
+            return True
+        def name(hwnd, dest, n):
+            dest.value = "Edit"
+            return 4
+        self.api.GetGUIThreadInfo.side_effect = info
+        self.api.GetClassNameW.side_effect = name
+        for style in (0, 0x20, 0x800, 0x08000000):
+            self.api.GetWindowLongW.return_value = 0x50000000 | style
+            result = h.probe_caret(42, native_only=True)
+            self.assertEqual(result["editable"], not style)
+            self.assertEqual(result["password"], style == 0x20)
+
+    def test_document_focus_in_child_process(self):
+        def focus(client, out):
+            out._obj.value = 123
+            return 0
+        props = {30002: 2, 30003: h.UIA_DOCUMENT, 30008: True, 30040: True, 30149: True}
+        with patch.object(h, "_uia_client", return_value=1), patch.object(
+                h, "_method", return_value=focus), patch.object(h, "_release"), patch.object(
+                h, "_uia_prop", side_effect=lambda element, prop: props.get(prop)):
+            self.assertTrue(h.uia_focus(1, 2)[0])
+            self.assertIsNone(h.uia_focus(1, 3))
+            props[30149] = False
+            self.assertFalse(h.uia_focus(1, 2)[0])
+            props.update({30149: True, 30043: True, 30046: True})
+            self.assertFalse(h.uia_focus(1, 2)[0])
 
     def test_punctuation(self):
         self.ni()

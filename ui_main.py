@@ -1135,6 +1135,33 @@ class TightPreDlTabBar(QTabBar):
         p.restore()
 
 
+class DownloadMainTabBar(TightPreDlTabBar):
+    """下载助手四个主标签。首页无角标，预下载只显示数字，批处理保留标识。"""
+
+    def _badge_font(self):
+        font = QFont(self.font())
+        font.setPixelSize(13)
+        font.setWeight(QFont.Normal)
+        return font
+
+    def _active_count(self, index):
+        if index == 0:
+            return "", 0
+        batch = self._batch_at(index)
+        return ("批", batch) if batch else ("", self._count_at(index))
+
+    def _info_slot_w(self, index=-1):
+        if index <= 0:
+            return 0
+        prefix, n = self._active_count(index)
+        fm = QFontMetrics(self._badge_font())
+        digit = max(fm.horizontalAdvance(ch) for ch in "0123456789")
+        return fm.horizontalAdvance(prefix) + digit * self._count_digit_slots(n) + 1
+
+    def _digit_slot_sig(self):
+        return tuple(self._info_slot_w(i) for i in range(self.count()))
+
+
 def install_tight_pre_dl_tab_bar(tabs):
     """在 addTab 之前换上收紧页签条。"""
     bar = TightPreDlTabBar()

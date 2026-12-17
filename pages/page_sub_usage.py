@@ -1,17 +1,18 @@
 # pages/page_sub_usage.py
 # 订阅用量：积分月池、月付、包年。
 # 每条按自己的方向记录：正向 100% 是还剩，反向 100% 是已经用完。
-# 页面可以把所有色条统一显示成正向或反向。到点回到「还没开始用」。
+# 卡片和编辑区共用显示方向，切换时保留原始计量数据。
 
 import calendar
 from datetime import datetime, timedelta
 
-from PyQt5.QtCore import Qt, QEvent, QTimer, QSize, QRectF, QPoint, QPointF, pyqtSignal
-from PyQt5.QtGui import QPainter, QColor, QFont, QFontMetrics, QPen, QPixmap
+from PyQt5.QtCore import Qt, QEvent, QTimer, QSize, QRectF, QPoint, pyqtSignal
+from PyQt5.QtGui import QPainter, QColor, QFont, QFontMetrics, QPen, QPixmap, QIcon
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QLineEdit, QPushButton, QRadioButton, QButtonGroup, QCheckBox, QScrollArea,
     QSizePolicy, QMessageBox, QFrame, QDialog, QComboBox, QFormLayout,
+    QStackedLayout,
 )
 
 from styles.style_all import (
@@ -23,7 +24,6 @@ from utils.logger import get_logger
 
 log = get_logger(__name__)
 
-_DIR_LABEL = {"forward": "正向", "reverse": "反向"}
 
 
 def record_dir(item):
@@ -390,7 +390,7 @@ def _points_pace_parts(item, now):
     if days < 1:
         days = 1
     pace = int(left / days + 0.5)
-    return f"{left}积分", f"建议 {pace}/天"
+    return f"剩余 {left} 积分", f"建议 {pace}/天"
 
 
 def _due_hex(days, span):
@@ -429,10 +429,11 @@ def blank_item(name, kind):
     }
 
 
-_LINE_H = 22
-_BAR_T = 4
+_CARD_COLS = 3
+_RING = 92  # 百分比和名字都放在环里，所以比资源监控的环再大一圈
 _EDIT_H = 29  # 与 kind=medium「添加」一致：内容 27px，加上下 1px 边框
-_FROZEN_INK = "#4a5568"  # 日重置关掉后，这一段文字的深灰
+
+
 def _progress_edit_qss(color=None):
     return (
         "QLineEdit{background:%s;color:%s;border:1px solid %s;"
@@ -467,14 +468,39 @@ def _compose_month_day(month, day, hour, minute, existing, now):
     return None
 
 
+def _card_colors():
+    dark = theme.is_dark
+    return {
+        "card": tk("panel"),
+        "card_on": "#29394A" if dark else "#EFF6EF",
+        "line": tk("border"),
+        "line_on": tk("accent"),
+        "title": tk("text_strong"),
+        "text": tk("text"),
+        "muted": tk("text_mut"),
+        "direction": "#91C4FA" if dark else "#32629A",
+        "err": tk("err"),
+    }
+
+
+def _break_at_dot(text):
+    """按间隔号换行。「12月23日」留在同一行，不从月和日中间断开。"""
+    raw = (text or "").replace("・", "·").replace("•", "·")
+    parts = [part.strip() for part in raw.split("·")]
+    return "\n".join(part for part in parts if part)
+
+
 def _state_color(value):
-    """100% 绿，中间黄，0% 红。"""
     value = _clamp_pct(value)
+    try:
+        dark = bool(theme.is_dark)
+    except Exception:
+        dark = True
     if value >= 67:
-        return QColor("#22C55E")
+        return QColor("#6AC6AE" if dark else "#28765F")
     if value >= 34:
-        return QColor("#F59E0B")
-    return QColor("#EF4444")
+        return QColor("#E6B775" if dark else "#996016")
+    return QColor("#EE9395" if dark else "#B7484E")
 
 
 class _DragPreview(QWidget):
@@ -512,21 +538,25 @@ class _DropGuide(QWidget):
         pen.setDashPattern([3, 3])
         pen.setCapStyle(Qt.FlatCap)
         painter.setPen(pen)
-        y = self.height() // 2
-        painter.drawLine(6, y, max(6, self.width() - 6), y)
+        if self.height() > self.width():
+            x = self.width() // 2
+            painter.drawLine(x, 6, x, max(6, self.height() - 6))
+        else:
+            y = self.height() // 2
+            painter.drawLine(6, y, max(6, self.width() - 6), y)
         painter.end()
 
 
 class _RemainBar(QWidget):
-    """4px 圆角色条，拉满所在行，垂直居中。只显示，不改数值。"""
+    """圆形用量，画法和系统总览的资源环一致。圆心是百分比，只显示，不改数值。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._value = 100
-        self.setFixedHeight(_LINE_H)
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._remaining = self._value = 100
+        self._caption = ""
+        self.setFixedSize(_RING, _RING)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         try:
             theme.changed.connect(self.update)
         except Exception:
@@ -535,55 +565,78 @@ class _RemainBar(QWidget):
     def value(self):
         return self._value
 
-    def setValue(self, value):
-        self._value = _clamp_pct(value)
-        self.update()
+    def setValue(self, value, remaining=None):
+        value = _clamp_pct(value)
+        remaining = value if remaining is None else _clamp_pct(remaining)
+        if (value, remaining) != (self._value, self._remaining):
+            self._value, self._remaining = value, remaining
+            self.update()
 
-    def _percent_font(self):
-        font = QFont(self.font())
-        font.setPixelSize(12)
-        return font
-
-    def _percent_text(self):
-        return f"{self._value}%"
-
-    def _percent_slot_width(self):
-        """固定按 100% 占位。两位数字右边空出一位，色条长度不再跟着变。"""
-        fm = QFontMetrics(self._percent_font())
-        digit = max(fm.horizontalAdvance(str(n)) for n in range(10))
-        return digit * 3 + fm.horizontalAdvance("%")
-
-    def _track_width(self):
-        return max(1.0, float(self.width()) - self._percent_slot_width() - 8.0)
+    def setCaption(self, text):
+        text = text or ""
+        if text != self._caption:
+            self._caption = text
+            self.update()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
         try:
             dark = bool(theme.is_dark)
         except Exception:
             dark = True
-        track = QColor(255, 255, 255, 36) if dark else QColor(15, 23, 42, 28)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(track)
-        top = (self.height() - _BAR_T) / 2.0
-        radius = _BAR_T / 2.0
-        track_w = self._track_width()
-        bar = QRectF(0, top, track_w, _BAR_T)
-        painter.drawRoundedRect(bar, radius, radius)
-        width = track_w * (self._value / 100.0)
-        if width > 0.5:
-            painter.setBrush(_state_color(self._value))
-            # 宽度是浮点。必须走 QRectF，整型重载会让 SIP 写坏栈。
-            painter.drawRoundedRect(QRectF(0, top, width, _BAR_T), radius, radius)
-        text = self._percent_text()
-        font = self._percent_font()
-        fm = QFontMetrics(font)
-        baseline = (self.height() + fm.ascent() - fm.descent()) / 2.0
-        painter.setPen(_state_color(self._value))
-        painter.setFont(font)
-        painter.drawText(QPointF(track_w + 8.0, baseline), text)
+        color = _state_color(self._remaining)
+        # 线宽 6，内缩 7。用 QRectF，避免浮点尺寸撞上整型重载。
+        rect = QRectF(7, 7, self.width() - 14, self.height() - 14)
+        track = QColor(color)
+        track.setAlpha(49 if dark else 35)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(track, 6))
+        painter.drawEllipse(rect)
+        if self._value >= 100:
+            painter.setPen(QPen(color, 6))
+            painter.drawEllipse(rect)
+        elif self._value > 0:
+            painter.setPen(QPen(color, 6, Qt.SolidLine, Qt.RoundCap))
+            painter.drawArc(rect, 90 * 16, -round(self._value * 57.6))
+        self._paint_center(painter)
         painter.end()
+
+    def _paint_center(self, painter):
+        """百分比在上，名字在下，都在环心里。"""
+        ink = _card_colors()
+        percent = f"{self._value}%"
+        num_font = QFont("Segoe UI")
+        num_font.setPixelSize(18)
+        num_font.setWeight(QFont.DemiBold)
+        num_fm = QFontMetrics(num_font)
+        caption = self._caption
+        if not caption:
+            painter.setFont(num_font)
+            painter.setPen(QColor(ink["text"]))
+            painter.drawText(QRectF(self.rect()), Qt.AlignCenter, percent)
+            return
+        cap_font = QFont(self.font())
+        cap_font.setPixelSize(12)
+        cap_fm = QFontMetrics(cap_font)
+        gap = 2
+        block = num_fm.height() + gap + cap_fm.height()
+        top = (self.height() - block) / 2.0
+        painter.setFont(num_font)
+        painter.setPen(QColor(ink["text"]))
+        painter.drawText(
+            QRectF(4, top, self.width() - 8, num_fm.height()),
+            Qt.AlignHCenter | Qt.AlignVCenter,
+            percent,
+        )
+        painter.setFont(cap_font)
+        painter.setPen(QColor(ink["muted"]))
+        painter.drawText(
+            QRectF(4, top + num_fm.height() + gap, self.width() - 8, cap_fm.height()),
+            Qt.AlignHCenter | Qt.AlignVCenter,
+            caption,
+        )
 
 
 def _edit_button(text):
@@ -599,15 +652,50 @@ def _edit_field(width, placeholder=""):
     edit.setObjectName("CalcInput")
     edit.setFixedHeight(_EDIT_H)
     edit.setFixedWidth(width)
+    edit.setAlignment(Qt.AlignCenter)
     if placeholder:
         edit.setPlaceholderText(placeholder)
     return edit
 
 
+def _set_direction_icon(button, used):
+    current, target = ("已用", "剩余") if used else ("剩余", "已用")
+    tip = f"当前显示{current}，点击切换为{target}"
+    button.setToolTip(tip)
+    button.setAccessibleName(tip)
+    # 向上累计已用，向下表示余额递减。
+    icon = QPixmap(36, 36)
+    icon.setDevicePixelRatio(2)
+    icon.fill(Qt.transparent)
+    painter = QPainter(icon)
+    painter.setRenderHint(QPainter.Antialiasing)
+    color = _card_colors()["direction"] if used else _state_color(100).name()
+    painter.setPen(QPen(QColor(color), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.drawEllipse(QRectF(1.5, 1.5, 15, 15))
+    if not used:
+        painter.translate(0, 18)
+        painter.scale(1, -1)
+    painter.drawLine(9, 13, 9, 5)
+    painter.drawPolyline(QPoint(6, 8), QPoint(9, 5), QPoint(12, 8))
+    painter.end()
+    button.setIcon(QIcon(icon))
+    return color
+
+
+
+class _CardTitle(QLabel):
+    """完整名称用于提示，绘制时按可用宽度省略。"""
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(QColor(tk("text_strong")))
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width())
+        painter.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, text)
+
+
 class _RecordRow(QFrame):
     """单条订阅。外观对齐语音录入的转写记录卡。按住卡片可拖动排序。"""
 
-    changed = pyqtSignal()
+    direction_requested = pyqtSignal(object)
     remove_requested = pyqtSignal(object)
     picked = pyqtSignal(object)
     reorder_started = pyqtSignal(object, QPoint)
@@ -625,6 +713,7 @@ class _RecordRow(QFrame):
         self.setFrameShape(QFrame.NoFrame)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.OpenHandCursor)
+        self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self._apply_selected_style()
         try:
@@ -633,46 +722,49 @@ class _RecordRow(QFrame):
             pass
 
         form = QVBoxLayout(self)
-        form.setContentsMargins(10, 6, 10, 6)
-        form.setSpacing(2)
-        self.lbl_title = QLabel()
+        form.setContentsMargins(8, 8, 8, 8)
+        form.setSpacing(4)
+        self.lbl_title = _CardTitle()
         self.lbl_title.setObjectName("SubTitle")
-        self.lbl_title.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        self.btn_plus = self._dir_button("+", "SubPlus")
-        self.btn_minus = self._dir_button("-", "SubMinus")
-        self.btn_plus.clicked.connect(lambda: self._choose_dir("forward"))
-        self.btn_minus.clicked.connect(lambda: self._choose_dir("reverse"))
-        self.btn_del = QPushButton("✕")
+        self.lbl_title.setTextFormat(Qt.PlainText)
+        self.lbl_title.setFixedHeight(22)
+        self.lbl_title.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.lbl_title.setMinimumWidth(0)
+        self.lbl_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.btn_direction = QPushButton()
+        self.btn_direction.setObjectName("SubDirection")
+        self.btn_direction.setFixedSize(24, 22)
+        self.btn_direction.setIconSize(QSize(18, 18))
+        self.btn_direction.setCursor(Qt.PointingHandCursor)
+        self.btn_direction.setFocusPolicy(Qt.NoFocus)
+        self.btn_direction.clicked.connect(lambda: self.direction_requested.emit(self))
+        self.btn_del = QPushButton("×")
         self.btn_del.setObjectName("SubDel")
         self.btn_del.setCursor(Qt.PointingHandCursor)
         self.btn_del.setFocusPolicy(Qt.NoFocus)
         self.btn_del.setFixedSize(22, 22)
         self.bar_window = _RemainBar()
-        self.lbl_window = QLabel()
-        self.lbl_window.setObjectName("SubHint")
-        self.lbl_window.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        self.lbl_window = self._wrap_note()
         self.bar_week = _RemainBar()
+        self.lbl_now = QLabel("剩余", self)
+        self.lbl_now.hide()
+        self.lbl_span = QLabel("本周", self)
+        self.lbl_span.hide()
         self.lbl_month_value = QLabel()
-        self.lbl_month_value.setObjectName("SubMeter")
-        self.lbl_month_value.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        self.lbl_week = QLabel()
-        self.lbl_week.setObjectName("SubHint")
-        self.lbl_week.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
-        self.lbl_suggest = QLabel()
-        self.lbl_suggest.setObjectName("SubHint")
-        self.lbl_suggest.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        self.lbl_month_value.setObjectName("SubTotal")
+        self.lbl_month_value.setAlignment(Qt.AlignCenter)
+        self.lbl_month_value.setTextFormat(Qt.RichText)
+        self.lbl_month_value.setFixedHeight(24)
+        self.lbl_month_value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.lbl_week = self._wrap_note()
+        self.lbl_suggest = self._wrap_note()
         self.lbl_suggest.hide()
         form.addWidget(self._title_line())
-        _line_now, self.lbl_now = self._meter_line("剩余", self.bar_window)
-        form.addWidget(_line_now)
-        self._row_span, self.lbl_span = self._meter_line("本周", self.bar_week, self.lbl_month_value)
-        self._row_span.layout().insertWidget(0, self.lbl_suggest, 0)
-        self._row_foot = self._foot_line()
-        form.addWidget(self._row_span)
-        form.addWidget(self._row_foot)
+        form.addWidget(self._rings_line())
+        form.addWidget(self._note_line(self.lbl_window, self.lbl_suggest, self.lbl_week))
         for lab in (
             self.lbl_title, self.lbl_window, self.lbl_week,
-            self.lbl_month_value, self.lbl_suggest,
+            self.lbl_month_value, self.lbl_suggest, self.lbl_now, self.lbl_span,
         ):
             lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
 
@@ -680,53 +772,16 @@ class _RecordRow(QFrame):
         self._arm_drag()
         self.sync_from_item()
 
-    def _dir_button(self, text, name):
-        btn = QPushButton(text)
-        btn.setObjectName(name)
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setFocusPolicy(Qt.NoFocus)
-        btn.setFlat(True)
-        btn.setFixedSize(22, 22)
-        btn.setStyleSheet(self._dir_button_qss("#94a3b8"))
-        return btn
-
-    def _dir_button_qss(self, color):
-        """无外框。选中是蓝色，没选中是灰色。"""
-        return (
-            "QPushButton{background:transparent;border:none;padding:0;"
-            f"color:{color};font-size:16px;font-weight:700;}}"
-            "QPushButton:hover{background:transparent;border:none;}"
-            "QPushButton:pressed{background:transparent;border:none;}"
-        )
-
-    def _paint_dir_buttons(self):
-        if getattr(self, "btn_plus", None) is None:
+    def _paint_direction(self):
+        if not hasattr(self, "btn_direction"):
             return
-        direction = record_dir(getattr(self, "item", None) or {})
-        blue, gray = "#3a8ee0", "#94a3b8"
-        self.btn_plus.setStyleSheet(
-            self._dir_button_qss(blue if direction == "forward" else gray)
-        )
-        self.btn_minus.setStyleSheet(
-            self._dir_button_qss(blue if direction == "reverse" else gray)
-        )
-
-    def _choose_dir(self, direction):
-        """「+」正向、「-」反向，二选一。切换时对调已存百分比，画面上的剩余不变。"""
-        self.picked.emit(self)
-        if direction not in ("forward", "reverse") or record_dir(self.item) == direction:
-            return
-        old = record_dir(self.item)
-        for key in ("window_remain", "week_remain", "points_remain"):
-            self.item[key] = 100 - _clamp_pct(self.item.get(key, full_mark(old)))
-        self.item["record_dir"] = direction
-        self.sync_from_item()
-        self.changed.emit()
+        used = editor_dir(self.item, self.display_dir) == "forward"
+        _set_direction_icon(self.btn_direction, used)
 
     def _arm_drag(self):
-        """方向和删除单独点。色条不接收鼠标，按住卡片其它地方拖动排序。"""
+        """方向和删除单独点。圆环不接收鼠标，按住卡片其它地方拖动排序。"""
         self.installEventFilter(self)
-        skip = {self.btn_del, self.btn_plus, self.btn_minus}
+        skip = {self.btn_del, self.btn_direction}
         for child in self.findChildren(QWidget):
             if child in skip:
                 continue
@@ -737,8 +792,6 @@ class _RecordRow(QFrame):
         if et == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
             self._press_gpos = event.globalPos()
             self._dragging = False
-            if obj is not self:
-                self.picked.emit(self)
             return False
         if (
             et == QEvent.MouseMove
@@ -766,44 +819,53 @@ class _RecordRow(QFrame):
             return False
         return False
 
-    def _host_line(self, row):
-        row.setContentsMargins(0, 0, 0, 0)
-        host = QWidget()
-        host.setObjectName("SubLine")
-        host.setAttribute(Qt.WA_StyledBackground, True)
-        host.setFixedHeight(_LINE_H)
-        host.setLayout(row)
-        return host
+    def _wrap_note(self):
+        """说明只在「·」处换行，不把日期从中间拆开。"""
+        label = QLabel()
+        label.setObjectName("SubHint")
+        label.setWordWrap(False)
+        label.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+        label.setMinimumWidth(0)
+        label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        return label
 
     def _title_line(self):
         row = QHBoxLayout()
         row.setSpacing(4)
-        row.addWidget(self.lbl_title, 1)
-        row.addWidget(self.btn_plus, 0)
-        row.addWidget(self.btn_minus, 0)
-        row.addWidget(self.btn_del, 0)
-        return self._host_line(row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.lbl_title, 1, Qt.AlignTop)
+        row.addWidget(self.btn_direction, 0, Qt.AlignTop)
+        row.addWidget(self.btn_del, 0, Qt.AlignTop)
+        host = QWidget()
+        host.setObjectName("SubLine")
+        host.setAttribute(Qt.WA_StyledBackground, True)
+        host.setLayout(row)
+        return host
 
-    def _meter_line(self, title, bar, extra=None):
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        name = QLabel(title)
-        name.setObjectName("SubMeter")
-        name.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        name.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        row.addWidget(name, 0)
-        row.addWidget(bar, 1)
-        if extra is not None:
-            row.addWidget(extra, 1)
-        return self._host_line(row), name
+    def _rings_line(self):
+        host = QWidget()
+        host.setObjectName("SubLine")
+        col = QVBoxLayout(host)
+        col.setContentsMargins(0, 4, 0, 2)
+        col.setSpacing(8)
+        col.addWidget(self.bar_window, 0, Qt.AlignHCenter)
+        col.addWidget(self.bar_week, 0, Qt.AlignHCenter)
+        col.addWidget(self.lbl_month_value)
+        host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        return host
 
-    def _foot_line(self):
-        """原第三行靠左，原第五行靠右，合成最后一行。"""
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        row.addWidget(self.lbl_window, 1)
-        row.addWidget(self.lbl_week, 0)
-        return self._host_line(row)
+    def _note_line(self, *labels):
+        """说明上下排开，放不下就换行。"""
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        host = QWidget()
+        host.setObjectName("SubLine")
+        host.setAttribute(Qt.WA_StyledBackground, True)
+        for label in labels:
+            col.addWidget(label)
+        host.setLayout(col)
+        return host
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -813,110 +875,110 @@ class _RecordRow(QFrame):
         super().mousePressEvent(event)
 
     def set_selected(self, on):
-        self._selected = bool(on)
-        self._apply_selected_style()
+        if self._selected != bool(on):
+            self._selected = bool(on)
+            self.update()
+
+    def paintEvent(self, event):
+        # 选中时只重绘底色和描边，不触发子控件重新排版。
+        ink = _card_colors()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setBrush(QColor(ink["card_on" if self._selected else "card"]))
+        painter.setPen(QPen(QColor(ink["line_on" if self._selected else "line"]), 1))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 12, 12)
+        painter.end()
 
     def _apply_selected_style(self, *_args):
-        try:
-            accent = tk("accent")
-            border = tk("border")
-            row_bg = tk("row_bg")
-            text = tk("text")
-            muted = tk("text_mut")
-            err = tk("err")
-        except Exception:
-            accent, border, row_bg = "#60a5fa", "#2a3965", "#141b33"
-            text, muted, err = "#e8eaf0", "#94a3b8", "#ef4444"
-        bd = accent if self._selected else border
+        ink = _card_colors()
         self.setStyleSheet(
-            f"#SubUsageCard{{background:{row_bg};border:2px solid {bd};"
-            f"border-radius:8px;}}"
+            "#SubUsageCard{background:transparent;border:1px solid transparent;}"
+            "QPushButton#SubDirection{background:transparent;border:none;padding:0;border-radius:5px;}"
+            f"QPushButton#SubDirection:hover{{background:{tk('border_soft')};}}"
             f"#SubLine{{background:transparent;border:none;}}"
-            f"QLabel#SubTitle{{background:transparent;color:{accent};"
-            f"font-size:12px;font-weight:700;border:none;}}"
-            f"QLabel#SubMeter{{background:transparent;color:{text};"
+            f"QLabel#SubTitle{{background:transparent;color:{ink['title']};"
+            f"font-size:13px;font-weight:700;border:none;}}"
+            f"QLabel#SubMeter{{background:transparent;color:{ink['text']};"
             f"font-size:12px;border:none;}}"
-            f"QLabel#SubHint{{background:transparent;color:{muted};"
+            f"QLabel#SubHint{{background:transparent;color:{ink['muted']};"
             f"font-size:12px;border:none;}}"
-            f"QPushButton#SubDel{{background:transparent;color:{muted};"
+            f"QPushButton#SubDel{{background:transparent;color:{ink['muted']};"
             f"border:none;border-radius:5px;padding:0;font-size:12px;}}"
-            f"QPushButton#SubDel:hover{{color:{err};}}"
+            f"QPushButton#SubDel:hover{{color:{ink['err']};}}"
         )
-        self._paint_dir_buttons()
+        self._paint_direction()
         self._paint_due_line(datetime.now())
-        self._paint_points_emphasis(text, muted)
+        self._paint_points_emphasis(ink["text"], ink["muted"])
+        if hasattr(self, "lbl_window"):
+            self._size_notes()
 
     def _paint_meter(self, bar, key):
         direction = record_dir(self.item)
         stored = _clamp_pct(self.item.get(key, full_mark(direction)))
-        # 左边始终按「还剩多少」画。正向/反向只改右边编辑区。
-        bar.setValue(as_display(stored, direction, "forward"))
+        remaining = as_display(stored, direction, "forward")
+        if key == "points_remain" and _points_total(self.item) > 0:
+            remaining = _clamp_pct(round(_points_left(self.item) * 100 / _points_total(self.item)))
+        used = editor_dir(self.item, self.display_dir) == "forward"
+        bar.setValue(100 - remaining if used else remaining, remaining)
 
     def sync_from_item(self):
         now = datetime.now()
         roll_item(self.item, now)
-        self.lbl_title.setText((self.item.get("name") or "").strip() or "未命名")
+        title = (self.item.get("name") or "").strip() or "未命名"
+        self.lbl_title.setText(" ".join(title.splitlines()))
+        self.lbl_title.parentWidget().setToolTip(title)
         points = meter_of(self.item) == "points"
-        self.lbl_now.setText("积分" if points else "剩余")
+        now_name = _usage_word(editor_dir(self.item, self.display_dir))
+        self.lbl_now.setText(now_name)
+        self.bar_window.setCaption(now_name)
         self.lbl_span.setText("总分" if points else "本周")
+        self.bar_week.setCaption("本周" + now_name)
         self.bar_week.setVisible(not points)
         self.lbl_month_value.setVisible(points)
         if points:
-            self.bar_window.setVisible(True)
-            total = _points_total(self.item)
-            self.lbl_month_value.setText(str(total) if total else "未设")
             self._paint_meter(self.bar_window, "points_remain")
         else:
-            self.bar_window.setVisible(True)
             if window_on(self.item):
                 self._paint_meter(self.bar_window, "window_remain")
             else:
-                # 日重置关掉时，当前这条只显示空条和 0，不改已存的数。
+                # 日重置关掉时，当前这条只显示空环和 0，不改已存的数。
                 self.bar_window.setValue(0)
             self._paint_meter(self.bar_week, "week_remain")
-        self._order_tail_rows(points)
-        self._place_due_label(points)
         self.refresh_captions(now)
         self._apply_selected_style()
-
-    def _order_tail_rows(self, points):
-        """积分时第三行在上、总分那行在下。进度仍是本周在上、提示在下。"""
-        form = self.layout()
-        top = self._row_foot if points else self._row_span
-        bottom = self._row_span if points else self._row_foot
-        if form.indexOf(bottom) == form.indexOf(top) + 1:
-            return
-        form.removeWidget(self._row_span)
-        form.removeWidget(self._row_foot)
-        form.addWidget(top)
-        form.addWidget(bottom)
-
-    def _place_due_label(self, points):
-        """积分时重置说明跟到第四行右边。进度时它回到最后一行右边。"""
-        foot = self._row_foot.layout()
-        span = self._row_span.layout()
-        home = span if points else foot
-        if self.lbl_week.parentWidget() is home:
-            return
-        (foot if points else span).removeWidget(self.lbl_week)
-        home.addWidget(self.lbl_week, 0)
 
     def refresh_captions(self, now):
         if meter_of(self.item) == "points":
             left, suggest = _points_pace_parts(self.item, now)
-            self.lbl_window.setText(left)
-            self.lbl_suggest.setText(suggest)
+            self._show_label(self.lbl_window, left)
+            self._show_label(self.lbl_suggest, suggest)
             self.lbl_suggest.setVisible(bool(suggest))
-            self.lbl_week.setText(_points_due_line(self.item, now))
+            self._show_label(self.lbl_week, _points_due_line(self.item, now))
             self._paint_due_line(now)
             return
         self.lbl_suggest.hide()
         if not window_on(self.item):
-            self.lbl_window.setText("无单日重置")
+            self._show_label(self.lbl_window, "无单日重置")
         else:
-            self.lbl_window.setText(window_caption(_parse_dt(self.item.get("window_reset")), now))
-        self.lbl_week.setText(week_caption(_parse_dt(self.item.get("week_reset")), now))
+            self._show_label(
+                self.lbl_window,
+                window_caption(_parse_dt(self.item.get("window_reset")), now),
+            )
+        self._show_label(self.lbl_week, week_caption(_parse_dt(self.item.get("week_reset")), now))
         self._paint_due_line(now)
+
+    def _show_label(self, label, text):
+        label.setText(_break_at_dot(text))
+
+    def _size_notes(self):
+        # 进度卡的两个重置说明各留两行，关闭日重置也不改变卡高。
+        points = meter_of(self.item) == "points"
+        for label in (self.lbl_window, self.lbl_suggest, self.lbl_week):
+            label.ensurePolished()
+            fm = label.fontMetrics()
+            lines = 2 if label is self.lbl_week or not points else 1
+            label.setFixedHeight(lines * max(fm.height(), fm.lineSpacing()))
+            label.setAlignment(Qt.AlignCenter)
 
     def _paint_due_line(self, now):
         """重置说明：离重置还早是绿，过了三分之一是黄，过了三分之二是红。"""
@@ -952,16 +1014,18 @@ class _RecordRow(QFrame):
                 "QLabel#SubHint{background:transparent;color:%s;"
                 "font-size:12px;border:none;}" % text
             )
-            dim = (
-                "QLabel#SubMeter{background:transparent;color:%s;"
-                "font-size:12px;border:none;}" % muted
-            )
-            span.setStyleSheet(dim)
-            month.setStyleSheet(dim)
+            self._paint_total_face(text, muted)
             return
         window.setStyleSheet("")
-        span.setStyleSheet("")
-        month.setStyleSheet("")
+        month.setText("")
+
+    def _paint_total_face(self, text, muted):
+        total = _points_total(self.item)
+        shown = str(total) if total else "未设"
+        self.lbl_month_value.setText(
+            f"<span style='font-size:12px;color:{muted}'>总分</span> "
+            f"<span style='font-size:15px;font-weight:600;color:{text}'>{shown}</span>"
+        )
 
 
 class PageSubUsage(QWidget):
@@ -1026,17 +1090,30 @@ class PageSubUsage(QWidget):
         self._host = QWidget()
         self._host.setObjectName("SubUsageHost")
         self._host.setAttribute(Qt.WA_StyledBackground, True)
+        self._host.setMinimumWidth(0)
+        self._host.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._host.setStyleSheet("#SubUsageHost{background:transparent;border:none;}")
-        self._list = QVBoxLayout(self._host)
+        self._list = QHBoxLayout(self._host)
         self._list.setContentsMargins(0, 0, 0, 0)
         self._list.setSpacing(PAGE_ROW_GAP)
-        self._list.setAlignment(Qt.AlignTop)
-        self._list.addStretch(1)
+        self._columns = []
+        for _col in range(_CARD_COLS):
+            column = QWidget()
+            column.setObjectName("SubLine")
+            column.setAttribute(Qt.WA_StyledBackground, True)
+            column.setMinimumWidth(0)
+            column.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            lay = QVBoxLayout(column)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(PAGE_ROW_GAP)
+            lay.addStretch(1)
+            self._columns.append(lay)
+            self._list.addWidget(column, 1)
         self._scroll.setWidget(self._host)
-        self._usage_panel = make_card("UsageSummary")
+        self._usage_panel = make_card("UsageSummary", borderless=True)
         self._usage_panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         summary = QVBoxLayout(self._usage_panel)
-        summary.setContentsMargins(12, 10, 12, 12)
+        summary.setContentsMargins(0, 0, 0, 0)
         self._usage_count = QLabel()
         self._usage_count.setProperty("role", "card-title")
         restyle_card_title(self._usage_count)
@@ -1060,7 +1137,9 @@ class PageSubUsage(QWidget):
         self._update_usage_summary()
 
         self._editor = make_card("SubUsageEditor")
+        # 不让首次显示的隐藏表单重新计算左右栏的宽度比例。
         self._editor.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self._editor.setMinimumWidth(226)
         side = QVBoxLayout(self._editor)
         side.setContentsMargins(12, 10, 12, 12)
         side.setSpacing(8)
@@ -1070,7 +1149,12 @@ class PageSubUsage(QWidget):
         self._editor_title = QLabel("用量")
         self._editor_title.setProperty("role", "card-title")
         restyle_card_title(self._editor_title)
-        self.btn_display = _edit_button("正向")
+        self.btn_display = QPushButton("已用")
+        self.btn_display.setFocusPolicy(Qt.NoFocus)
+        self.btn_display.setCursor(Qt.PointingHandCursor)
+        self.btn_display.setFixedHeight(_EDIT_H)
+        self.btn_display.setFixedWidth(78)
+        self.btn_display.setIconSize(QSize(18, 18))
         self.btn_display.clicked.connect(lambda _checked=False: self._toggle_display())
         head.addWidget(self._editor_title, 0, Qt.AlignVCenter)
         head.addStretch(1)
@@ -1110,7 +1194,7 @@ class PageSubUsage(QWidget):
 
         self._form_labs = []
         self._seps = []
-        self.platform_name = QLabel()
+        self.platform_name = _CardTitle()
         self.platform_name.setTextFormat(Qt.PlainText)
         self.platform_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.platform_name.setMinimumHeight(_EDIT_H)
@@ -1194,7 +1278,7 @@ class PageSubUsage(QWidget):
             lab.setFixedHeight(_EDIT_H)
             lab.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self._pts_day_unit = QLabel("天")
-        self._pts_span_unit = QLabel("小时后")
+        self._pts_span_unit = QLabel("小时")
 
         self._form = QWidget()
         self._form.setObjectName("SubUsageForm")
@@ -1208,7 +1292,7 @@ class PageSubUsage(QWidget):
         grid = QGridLayout(top)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(8)
+        grid.setVerticalSpacing(6)
         grid.setColumnStretch(1, 1)
 
         def _place(row, label, widgets):
@@ -1230,7 +1314,7 @@ class PageSubUsage(QWidget):
         progress_grid = QGridLayout(self._progress_box)
         progress_grid.setContentsMargins(0, 8, 0, 0)
         progress_grid.setHorizontalSpacing(8)
-        progress_grid.setVerticalSpacing(8)
+        progress_grid.setVerticalSpacing(6)
         progress_grid.setColumnStretch(1, 1)
 
         def _place_in(target, row, label, widgets):
@@ -1243,14 +1327,8 @@ class PageSubUsage(QWidget):
             grid = QGridLayout(host) if host is not None else QGridLayout()
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setHorizontalSpacing(6)
-            grid.setVerticalSpacing(8)
-            grid.setColumnMinimumWidth(1, 40)
-            grid.setColumnMinimumWidth(2, 24)
-            grid.setColumnMinimumWidth(3, 40)
-            grid.setColumnMinimumWidth(4, 32)
-            grid.setColumnMinimumWidth(5, 40)
-            grid.setColumnMinimumWidth(6, 32)
-            grid.setColumnStretch(7, 1)
+            grid.setVerticalSpacing(6)
+            grid.setColumnStretch(5, 1)
             return grid
 
         self._lab_current = _form_label("已用")
@@ -1273,20 +1351,20 @@ class PageSubUsage(QWidget):
         day_rows.addWidget(self._lab_day_remain, 0, 0, Qt.AlignLeft | Qt.AlignVCenter)
         day_rows.addWidget(self.edit_win_days, 0, 1)
         day_rows.addWidget(self._win_day_unit, 0, 2, Qt.AlignCenter)
-        day_rows.addWidget(self.edit_win_span, 0, 3)
-        day_rows.addWidget(self._win_span_unit, 0, 4, Qt.AlignLeft | Qt.AlignVCenter)
-        day_rows.addWidget(self.edit_win_min, 0, 5)
-        day_rows.addWidget(self._win_min_unit, 0, 6, Qt.AlignLeft | Qt.AlignVCenter)
+        day_rows.addWidget(self.edit_win_span, 1, 1)
+        day_rows.addWidget(self._win_span_unit, 1, 2, Qt.AlignLeft | Qt.AlignVCenter)
+        day_rows.addWidget(self.edit_win_min, 1, 3)
+        day_rows.addWidget(self._win_min_unit, 1, 4, Qt.AlignLeft | Qt.AlignVCenter)
         self._lab_day_date = _form_label("日期")
-        day_rows.addWidget(self._lab_day_date, 1, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        day_rows.addWidget(self.edit_win_month, 1, 1)
-        day_rows.addWidget(self._win_month_unit, 1, 2, Qt.AlignCenter)
-        day_rows.addWidget(self.edit_win_dom, 1, 3)
-        day_rows.addWidget(self._win_dom_unit, 1, 4, Qt.AlignLeft | Qt.AlignVCenter)
-        day_rows.addWidget(self.lbl_win_day, 2, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        day_rows.addWidget(self.edit_win_hour, 2, 1)
-        day_rows.addWidget(self._win_colon, 2, 2, Qt.AlignCenter)
-        day_rows.addWidget(self.edit_win_clock_min, 2, 3)
+        day_rows.addWidget(self._lab_day_date, 2, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        day_rows.addWidget(self.edit_win_month, 2, 1)
+        day_rows.addWidget(self._win_month_unit, 2, 2, Qt.AlignCenter)
+        day_rows.addWidget(self.edit_win_dom, 2, 3)
+        day_rows.addWidget(self._win_dom_unit, 2, 4, Qt.AlignLeft | Qt.AlignVCenter)
+        day_rows.addWidget(self.lbl_win_day, 3, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        day_rows.addWidget(self.edit_win_hour, 3, 1)
+        day_rows.addWidget(self._win_colon, 3, 2, Qt.AlignCenter)
+        day_rows.addWidget(self.edit_win_clock_min, 3, 3)
         progress_grid.addWidget(self._window_box, 1, 0, 1, 2)
         progress_grid.addWidget(_sep(), 2, 0, 1, 2)
         self._lab_week = _form_label("已用")
@@ -1307,19 +1385,19 @@ class PageSubUsage(QWidget):
         week_rows.addWidget(self._lab_week_remain, 0, 0, Qt.AlignLeft | Qt.AlignVCenter)
         week_rows.addWidget(self.edit_week_days, 0, 1)
         week_rows.addWidget(self._week_day_unit, 0, 2, Qt.AlignCenter)
-        week_rows.addWidget(self.edit_week_span, 0, 3)
-        week_rows.addWidget(self._week_span_unit, 0, 4, Qt.AlignLeft | Qt.AlignVCenter)
-        week_rows.addWidget(self.edit_week_span_min, 0, 5)
-        week_rows.addWidget(self._week_span_min_unit, 0, 6, Qt.AlignLeft | Qt.AlignVCenter)
-        week_rows.addWidget(self._lab_week_date, 1, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        week_rows.addWidget(self.edit_week_month, 1, 1)
-        week_rows.addWidget(self._week_month_unit, 1, 2, Qt.AlignCenter)
-        week_rows.addWidget(self.edit_week_dom, 1, 3)
-        week_rows.addWidget(self._week_dom_unit, 1, 4, Qt.AlignLeft | Qt.AlignVCenter)
-        week_rows.addWidget(self.lbl_week_day, 2, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        week_rows.addWidget(self.edit_week_hour, 2, 1)
-        week_rows.addWidget(self._week_colon, 2, 2, Qt.AlignCenter)
-        week_rows.addWidget(self.edit_week_min, 2, 3)
+        week_rows.addWidget(self.edit_week_span, 1, 1)
+        week_rows.addWidget(self._week_span_unit, 1, 2, Qt.AlignLeft | Qt.AlignVCenter)
+        week_rows.addWidget(self.edit_week_span_min, 1, 3)
+        week_rows.addWidget(self._week_span_min_unit, 1, 4, Qt.AlignLeft | Qt.AlignVCenter)
+        week_rows.addWidget(self._lab_week_date, 2, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        week_rows.addWidget(self.edit_week_month, 2, 1)
+        week_rows.addWidget(self._week_month_unit, 2, 2, Qt.AlignCenter)
+        week_rows.addWidget(self.edit_week_dom, 2, 3)
+        week_rows.addWidget(self._week_dom_unit, 2, 4, Qt.AlignLeft | Qt.AlignVCenter)
+        week_rows.addWidget(self.lbl_week_day, 3, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        week_rows.addWidget(self.edit_week_hour, 3, 1)
+        week_rows.addWidget(self._week_colon, 3, 2, Qt.AlignCenter)
+        week_rows.addWidget(self.edit_week_min, 3, 3)
         progress_grid.addLayout(week_rows, 4, 0, 1, 2)
 
         self._points_box = QWidget()
@@ -1327,19 +1405,25 @@ class PageSubUsage(QWidget):
         points_grid = QGridLayout(self._points_box)
         points_grid.setContentsMargins(0, 8, 0, 0)
         points_grid.setHorizontalSpacing(8)
-        points_grid.setVerticalSpacing(8)
+        points_grid.setVerticalSpacing(6)
         points_grid.setColumnStretch(1, 1)
-        _place_in(points_grid, 0, "积分", [(self.edit_points, 0)])
+        self._lab_points = _place_in(points_grid, 0, "积分", [(self.edit_points, 0)])
         _place_in(points_grid, 1, "总分", [(self.edit_monthly, 0)])
         _place_in(points_grid, 2, "重置", [(self.edit_renew, 0), (self._day_unit, 0)])
         _place_in(points_grid, 3, "还剩", [
             (self.edit_pts_days, 0), (self._pts_day_unit, 0),
-            (self.edit_pts_span, 0), (self._pts_span_unit, 0),
         ])
+        points_grid.addLayout(_value_row([
+            (self.edit_pts_span, 0), (self._pts_span_unit, 0),
+        ]), 4, 1)
 
         form_lay.addWidget(top)
-        form_lay.addWidget(self._progress_box)
-        form_lay.addWidget(self._points_box)
+        # 两种表单共用最小尺寸，避免切换时左右栏宽度变化。
+        self._mode_stack = QStackedLayout()
+        self._mode_stack.addWidget(self._progress_box)
+        self._mode_stack.addWidget(self._points_box)
+        points_grid.setRowStretch(5, 1)
+        form_lay.addLayout(self._mode_stack)
         side.addWidget(self._form)
         side.addStretch(1)
 
@@ -1423,6 +1507,9 @@ class PageSubUsage(QWidget):
         self._week_colon.setStyleSheet(
             f"color:{ink};font-size:13px;background:transparent;border:none;"
         )
+        for edit in (self.edit_points, self.edit_monthly, self.edit_renew,
+                     self.edit_pts_days, self.edit_pts_span):
+            edit.setStyleSheet(_progress_edit_qss())
         self._paint_display_button()
         self._paint_window_frozen(
             self._current is not None and not window_on(self._current.item)
@@ -1430,21 +1517,16 @@ class PageSubUsage(QWidget):
         self._match_reset_label_width()
 
     def _paint_display_button(self):
-        """正向绿色，反向蓝色。盖过全局中按钮的灰底。"""
-        if self._display == "reverse":
-            bg, hover = "#3a8ee0", "#2f7cc8"
-        else:
-            bg, hover = "#22C55E", "#16A34A"
+        used = self._display == "forward"
+        color = _set_direction_icon(self.btn_display, used)
+        tint = "55, 132, 221" if used else "38, 164, 123"
         self.btn_display.setStyleSheet(
             "QPushButton{"
-            f"background:{bg};color:#ffffff;border:1px solid {hover};"
-            "border-radius:7px;padding:0 12px;min-height:27px;max-height:27px;"
-            "min-width:0px;font-size:13px;font-weight:600;"
-            "}"
-            f"QPushButton:hover{{background:{hover};color:#ffffff;}}"
-            f"QPushButton:pressed{{background:{hover};color:#ffffff;}}"
-            "QPushButton:disabled{color:rgba(255,255,255,0.55);"
-            f"background:{bg};border-color:{hover};}}"
+            f"background:rgba({tint},25);color:{color};border:1px solid rgba({tint},75);"
+            "border-radius:8px;padding:0 6px;font-size:13px;font-weight:600;}"
+            f"QPushButton:hover{{background:rgba({tint},45);border-color:{color};}}"
+            f"QPushButton:pressed{{background:rgba({tint},65);}}"
+            f"QPushButton:disabled{{color:{tk('text_faint')};background:transparent;}}"
         )
 
     def _sync_usage_labels(self):
@@ -1452,6 +1534,7 @@ class PageSubUsage(QWidget):
         word = _usage_word(self._display)
         self._lab_current.setText(word)
         self._lab_week.setText(word)
+        self._lab_points.setText(word)
 
     def _watch_commit(self, widget):
         widget.installEventFilter(self)
@@ -1513,24 +1596,21 @@ class PageSubUsage(QWidget):
         if display not in ("forward", "reverse"):
             display = "forward"
         self._display = display
-        self.btn_display.setText(_DIR_LABEL.get(display, "正向"))
+        self.btn_display.setText(_usage_word(display))
         self._paint_display_button()
         self._sync_usage_labels()
 
-    def _set_display(self, display):
-        self._paint_editor_dir(display)
-        if self._current is not None:
-            self._fill_editor(self._current)
-
-    def _toggle_display(self):
-        """当前这条的正向或反向。其它记录保持自己的。"""
-        card = self._current
-        if card is None:
+    def _toggle_display(self, card=None):
+        card = self._current if card is None else card
+        if card not in self._cards:
             return
         current = editor_dir(card.item, self._display_default)
-        new = "reverse" if current == "forward" else "forward"
-        card.item["editor_dir"] = new
-        self._set_display(new)
+        card.item["editor_dir"] = "reverse" if current == "forward" else "forward"
+        card.sync_from_item()
+        if card is self._current:
+            self._fill_editor(card)
+        else:
+            self._select(card)
         self._dirty()
 
     def shutdown(self):
@@ -1545,9 +1625,9 @@ class PageSubUsage(QWidget):
         self._current = None
         while self._cards:
             card = self._cards.pop()
-            self._list.removeWidget(card)
             card.setParent(None)
             card.deleteLater()
+        self._relayout_cards()
         now = datetime.now()
         for raw in items:
             item = dict(raw)
@@ -1563,26 +1643,45 @@ class PageSubUsage(QWidget):
         self._select(chosen)
 
     def _append_card(self, item):
-        card = _RecordRow(item, self._host, display_dir=self._display)
+        card = _RecordRow(item, self._host, display_dir=self._display_default)
         self._watch_commit(card)
         card.picked.connect(self._select)
-        card.changed.connect(lambda c=card: self._after_card_edit(c))
+        card.direction_requested.connect(self._toggle_display)
         card.remove_requested.connect(self._remove_card)
         card.reorder_started.connect(self._reorder_begin)
         card.reorder_moved.connect(self._reorder_move)
         card.reorder_finished.connect(self._reorder_finish)
         self._cards.append(card)
-        self._list.insertWidget(self._list.count() - 1, card)
+        self._relayout_cards()
         return card
 
+    def _relayout_cards(self):
+        """三列各自往下排。每列间距一样，都从顶上开始。"""
+        for lay in self._columns:
+            while lay.count():
+                lay.takeAt(0)
+        for index, card in enumerate(self._cards):
+            self._columns[index % _CARD_COLS].addWidget(card)
+        for lay in self._columns:
+            lay.addStretch(1)
+
     def _drop_index(self, gpos):
-        """插入点：指针在某张卡中线以上就插到它前面。原卡仍留在槽里。"""
-        y = gpos.y()
-        for i, card in enumerate(self._cards):
-            center = card.mapToGlobal(card.rect().center())
-            if y < center.y():
-                return i
-        return len(self._cards)
+        """落在最近那张卡的左半插到它前面，右半插到它后面。"""
+        cards = self._cards
+        if not cards:
+            return 0
+        best = None
+        for index, card in enumerate(cards):
+            origin = card.mapToGlobal(QPoint(0, 0))
+            center_x = origin.x() + card.width() / 2.0
+            center_y = origin.y() + card.height() / 2.0
+            dx = gpos.x() - center_x
+            dy = (gpos.y() - center_y) * 3
+            dist = dx * dx + dy * dy
+            if best is None or dist < best[0]:
+                best = (dist, index, gpos.x() >= center_x)
+        index, after = best[1], best[2]
+        return index + (1 if after else 0)
 
     def _place_drop_guide(self, insert):
         guide = self._drag_guide
@@ -1591,24 +1690,20 @@ class PageSubUsage(QWidget):
             return
         if guide.parent() is not self._host:
             guide.setParent(self._host)
-        card0 = cards[0]
-        guide.setFixedWidth(max(40, card0.width()))
-        spacing = self._list.spacing()
-        half = guide.height() // 2
-        if insert <= 0:
-            anchor = cards[0]
-            line_y = anchor.y() - spacing / 2.0
-            x = anchor.x()
-        elif insert >= len(cards):
+        if insert >= len(cards):
             anchor = cards[-1]
-            line_y = anchor.y() + anchor.height() + spacing / 2.0
-            x = anchor.x()
+            origin = anchor.mapTo(self._host, QPoint(0, 0))
+            x = origin.x() + anchor.width() - 1
+            y = origin.y()
+            height = anchor.height()
         else:
-            above = cards[insert - 1]
-            below = cards[insert]
-            line_y = (above.y() + above.height() + below.y()) / 2.0
-            x = below.x()
-        guide.move(int(x), max(0, int(round(line_y - half))))
+            anchor = cards[min(max(insert, 0), len(cards) - 1)]
+            origin = anchor.mapTo(self._host, QPoint(0, 0))
+            x = origin.x() - 11
+            y = origin.y()
+            height = anchor.height()
+        guide.setFixedSize(12, max(24, height))
+        guide.move(max(0, int(x)), int(y))
         guide.show()
         guide.raise_()
 
@@ -1694,8 +1789,7 @@ class PageSubUsage(QWidget):
             return
         self._cards.pop(src)
         self._cards.insert(dest, card)
-        self._list.removeWidget(card)
-        self._list.insertWidget(dest, card)
+        self._relayout_cards()
         self._dirty()
 
     def _edit_subscription(self, card=None):
@@ -1774,15 +1868,13 @@ class PageSubUsage(QWidget):
         self._update_usage_summary()
         if card is not None and card not in self._cards:
             card = None
-        self._current = card
-        for item in self._cards:
-            item.set_selected(item is card)
+        if self._current is not card:
+            if self._current is not None:
+                self._current.set_selected(False)
+            self._current = card
+            if card is not None:
+                card.set_selected(True)
         self._fill_editor(card)
-
-    def _after_card_edit(self, card):
-        self._dirty()
-        if card is self._current:
-            self._fill_editor(card)
 
     def _fill_editor(self, card):
         self._filling = True
@@ -1866,7 +1958,12 @@ class PageSubUsage(QWidget):
             self._fill_week_span(week_reset, now)
             self._fill_week_date(week_reset)
             if not self.edit_points.hasFocus():
-                self.edit_points.setText(str(_points_left(card.item)))
+                total = _points_total(card.item)
+                left = _points_left(card.item)
+                used = shown_dir == "forward"
+                self.edit_points.setText(str(max(0, total - left) if used else left))
+                self.edit_points.setReadOnly(used and not total)
+                self.edit_points.setToolTip("请先填写总分，或切换到剩余" if used and not total else "")
             if not self.edit_monthly.hasFocus():
                 self.edit_monthly.setText(str(_points_total(card.item) or ""))
             if not self.edit_renew.hasFocus():
@@ -2145,8 +2242,7 @@ class PageSubUsage(QWidget):
 
     def _sync_mode_panels(self, card):
         points = card is not None and meter_of(card.item) == "points"
-        self._progress_box.setVisible(card is not None and not points)
-        self._points_box.setVisible(points)
+        self._mode_stack.setCurrentIndex(int(points))
         opened = card is None or window_on(card.item)
         self.chk_window.blockSignals(True)
         self.chk_window.setChecked(opened)
@@ -2167,7 +2263,7 @@ class PageSubUsage(QWidget):
             muted = tk("text_mut")
         except Exception:
             muted = "#94a3b8"
-        color = _FROZEN_INK if frozen else muted
+        color = tk("text_faint") if frozen else muted
         label_sheet = (
             f"QLabel{{color:{color};font-size:12px;background:transparent;border:none;}}"
             f"QLabel:disabled{{color:{color};background:transparent;border:none;}}"
@@ -2183,7 +2279,7 @@ class PageSubUsage(QWidget):
             ink = tk("text")
         except Exception:
             ink = "#e8eaf0"
-        value_color = _FROZEN_INK if frozen else ink
+        value_color = tk("text_faint") if frozen else ink
         value_sheet = (
             f"QLabel{{color:{value_color};font-size:13px;background:transparent;border:none;}}"
             f"QLabel:disabled{{color:{value_color};background:transparent;border:none;}}"
@@ -2193,9 +2289,9 @@ class PageSubUsage(QWidget):
         if frozen:
             sheet = (
                 "QLineEdit,QLineEdit:disabled{"
-                "background:transparent;color:%s;border:1px solid #2a3348;"
+                f"background:transparent;color:%s;border:1px solid {tk('border')};"
                 "border-radius:6px;padding:4px 2px;font-size:13px;}"
-                % _FROZEN_INK
+                % tk("text_faint")
             )
         else:
             sheet = _progress_edit_qss()
@@ -2241,7 +2337,7 @@ class PageSubUsage(QWidget):
         if frozen:
             edit.setStyleSheet(
                 "QLineEdit,QLineEdit:disabled{"
-                "background:transparent;color:%s;border:1px solid #2a3348;"
+                f"background:transparent;color:%s;border:1px solid {tk('border')};"
                 "border-radius:6px;padding:4px 2px;font-size:13px;}"
                 % color
             )
@@ -2263,13 +2359,8 @@ class PageSubUsage(QWidget):
             self._lab_week_remain, self._lab_week_date, self.lbl_week_day,
         )
         for lab in labs:
-            lab.setMinimumWidth(0)
-            lab.setMaximumWidth(16777215)
-        width = 0
-        for lab in labs:
-            width = max(width, lab.sizeHint().width())
-        if width <= 0:
-            return
+            lab.ensurePolished()
+        width = max(lab.fontMetrics().horizontalAdvance("周四") for lab in labs)
         for lab in labs:
             lab.setFixedWidth(width)
 
@@ -2326,7 +2417,11 @@ class PageSubUsage(QWidget):
             left = 0
         left = max(0, left)
         total = _points_total(card.item)
-        if total > 0:
+        if self._display == "forward":
+            if total <= 0:
+                return
+            left = max(0, total - left)
+        elif total > 0:
             left = min(left, total)
         card.item["points_left"] = left
         self._sync_points_remain(card)
@@ -2468,7 +2563,7 @@ class PageSubUsage(QWidget):
         index = self._cards.index(card) if card in self._cards else -1
         if index >= 0:
             self._cards.pop(index)
-        self._list.removeWidget(card)
+        self._relayout_cards()
         card.setParent(None)
         card.deleteLater()
         neighbor = None

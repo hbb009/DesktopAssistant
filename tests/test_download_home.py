@@ -82,6 +82,43 @@ class HomeTests(unittest.TestCase):
         h.sync_state()
         self.assertTrue(h.auto.isEnabled())
 
+    def test_record_views_scroll_independently(self):
+        h = self.home
+        self.win.resize(840, 600)
+        h.resize(self.win.size())
+        self.store.replace_queues({"douyin": [f"item {i}" for i in range(100)]})
+        self.store.failed = [f"failed {i}" for i in range(125)]
+        self.win.show()
+        h.refresh()
+        self.app.processEvents()
+        self.assertEqual(h.stack.currentWidget(), h.queue_panel)
+        self.assertFalse(h.failures.isVisible())
+        queue = h.table.verticalScrollBar()
+        self.assertGreater(queue.maximum(), 0)
+        queue.setValue(90)
+        original = h.stack.geometry()
+        h.views.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertTrue(h.failures.isVisible())
+        self.assertFalse(h.queue_panel.isVisible())
+        scroll = h.failures.scroller.verticalScrollBar()
+        for _ in range(6):
+            self.assertGreater(scroll.maximum(), 0)
+            scroll.setValue(scroll.maximum())
+            QTest.qWait(10)
+        self.assertEqual(h.failures._shown, 125)
+        self.assertEqual(h.stack.geometry(), original)
+        h.views.setCurrentIndex(0)
+        self.app.processEvents()
+        self.assertEqual(queue.value(), 90)
+        h.views.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertGreater(scroll.value(), 0)
+        h.failures.search.setText("failed 124")
+        h.failures._filter()
+        self.assertEqual(h.failures._shown, 1)
+        self.assertEqual(scroll.value(), 0)
+
     def test_empty_tabs_and_selection(self):
         home = self.home
         self.assertTrue(home.tabs.isHidden())

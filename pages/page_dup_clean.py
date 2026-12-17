@@ -2221,8 +2221,9 @@ class MultiDupDialog(QDialog):
             }}
             QScrollArea#FileCheckScroll {{ background:transparent; border:none; }}
             QWidget#FileCheckHost, QWidget#FileCheckViewport {{ background:{panel}; }}
-            QScrollBar:vertical {{ background:transparent; width:7px; margin:0; }}
-            QScrollBar::handle:vertical {{ background:{tk('border_3')}; min-height:24px; border-radius:3px; }}
+            QScrollBar:vertical {{ background:transparent; width:6px; margin:2px 0; }}
+            QScrollBar::handle:vertical {{ background:#f0a542; min-height:28px; border-radius:3px; }}
+            QScrollBar::handle:vertical:hover {{ background:#f7bb64; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:none; }}
             QProgressBar#FileCheckProgress {{ background:{border}; border:0; border-radius:2px; }}

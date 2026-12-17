@@ -4,7 +4,7 @@ from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
     QTableView, QHeaderView, QAbstractItemView, QSizePolicy,
-    QMessageBox,
+    QMessageBox, QStackedWidget,
 )
 from pages.failed_downloads import FailedDownloads
 from pages.pre_download_panel import (
@@ -155,6 +155,17 @@ class DownloadHome(QWidget):
         self.switches.addLayout(line)
         self.switches.addSpacing(2)
 
+        self.views = CenteredTabBar()
+        self.views.setObjectName("RecordViews")
+        self.views.setAccessibleName("下载记录分类")
+        self.views.setDrawBase(False)
+        self.views.setExpanding(False)
+        self.views.addTab("预处理文件")
+        self.views.addTab("无法处理")
+        layout.addWidget(self.views, 0, Qt.AlignLeft)
+        self.stack = QStackedWidget()
+        self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        layout.addWidget(self.stack, 1)
         self.queue_panel = queue = QFrame()
         queue.setObjectName("HomeQueue")
         queue.setMinimumHeight(150)
@@ -164,7 +175,7 @@ class DownloadHome(QWidget):
         line = QHBoxLayout()
         self.file_icon = QLabel()
         line.addWidget(self.file_icon)
-        line.addWidget(heading("预处理文件"))
+        line.addWidget(heading("待处理队列"))
         self.count = QLabel("0")
         self.count.setObjectName("HomeCount")
         self.count.setFixedHeight(22)
@@ -218,12 +229,15 @@ class DownloadHome(QWidget):
         self.table.entered.connect(lambda idx: self.table.viewport().setCursor(
             Qt.PointingHandCursor if idx.column() >= 2 else Qt.ArrowCursor))
         box.addWidget(self.table, 1)
-        layout.addWidget(queue, 56)
+        self.stack.addWidget(queue)
 
         self.failures = FailedDownloads()
         self.failures.setAttribute(Qt.WA_StyledBackground, True)
         self.failures.setMinimumHeight(160)
-        layout.addWidget(self.failures, 44)
+        self.stack.addWidget(self.failures)
+        self.views.currentChanged.connect(self.stack.setCurrentIndex)
+        self.failures.count_changed.connect(
+            lambda n: self.views.setTabText(1, f"无法处理  {n}"))
         theme.changed.connect(self.restyle)
         self.restyle()
 
@@ -271,10 +285,13 @@ class DownloadHome(QWidget):
         if self.main is None:
             return
         self.sync_state()
-        self.failures.refresh()
         store = getattr(self.main, "_pre_dl_store", None)
         if store is None:
             return
+        if self.stack.currentWidget() is self.failures:
+            self.failures.refresh()
+        else:
+            self.views.setTabText(1, f"无法处理  {len(store.failed)}")
         self.queues = {k: store.list_platform(k) for k in SECTION_KEYS}
         groups = [(key, len(_section_lines(self.queues, key))) for key in _SECTION_KEYS]
         visible = [(key, n) for key, n in groups if n]
@@ -292,10 +309,7 @@ class DownloadHome(QWidget):
             if keys:
                 self.tabs.setCurrentIndex(keys.index(self.section) if self.section in keys
                                           else min(max(old, 0), len(keys) - 1))
-        # 只有失败记录时，为下方列表留出更多空间。
-        compact = not visible and bool(store.failed)
-        self.queue_panel.setMinimumHeight(98 if compact else 150)
-        self.queue_panel.setMaximumHeight(112 if compact else 16777215)
+        self.views.setTabText(0, f"预处理文件  {self.count.text()}")
         self.empty.setVisible(not visible)
         self.tabs.setVisible(bool(visible))
         self.table.setVisible(bool(visible))
@@ -382,7 +396,7 @@ class DownloadHome(QWidget):
         panel, edge, blue, record, fill = (
             ("#292c32", "#3c414b", "#a9c8ff", "#30394b", "#38455c") if dark else
             ("#ffffff", "#dce1eb", "#245db4", "#eef4ff", "#deebff"))
-        self.tabs.selected_color = blue
+        self.tabs.selected_color = self.views.selected_color = blue
         self.setStyleSheet(f"""
             QFrame#HomeQueue, QFrame#HomeSwitches, QWidget#Failures, QFrame#HomeRecords {{
                 background:{panel}; border:1px solid {edge};border-radius:13px;
@@ -405,6 +419,11 @@ class DownloadHome(QWidget):
             QFrame#HomeQueue QPushButton#ExportCard {{color:{blue};background:{fill};}}
             QFrame#HomeQueue QPushButton:hover {{border-color:{blue};}}
             QFrame#HomeQueue QPushButton:disabled {{color:{tk('text_mut')};background:transparent;}}
+            QTabBar#RecordViews {{background:{edge};border:none;border-radius:16px;}}
+            QTabBar#RecordViews::tab {{font-size:13px;font-weight:600;margin:3px;
+                padding:5px 16px;border:none;border-radius:13px;}}
+            QTabBar#RecordViews::tab:hover {{background:rgba(145,158,178,36);}}
+            QTabBar#RecordViews::tab:selected {{background:{panel};}}
             QTabBar#QueueTabs {{font-size:13px;font-weight:600;background:transparent;border-bottom:1px solid {edge};}}
             QTabBar#QueueTabs::tab {{background:transparent;color:{tk('text_mut')};
                 border:none;border-bottom:2px solid transparent;padding:7px 9px;margin-right:6px;font-size:13px;font-weight:600;}}

@@ -1,8 +1,9 @@
 # pages/page_timezone_fx.py
 # 「时区汇率」页面：
-#   基准时间、世界时钟和汇率转换器独立显示，仅城市列表滚动。
+#   左栏为基准时间和世界时钟，右栏为汇率和重量换算，两栏独立滚动。
 
 import json, os
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from datetime import datetime, timedelta, timezone
 
 from styles.style_all import (
@@ -12,8 +13,8 @@ from styles.style_all import (
     COMBO_RADIUS, _combo_chevron_url,
 )
 
-from PyQt5.QtCore import Qt, QEvent, QTimer, QUrl, QRectF, QPointF, QPoint, QDate, QTime, QSize
-from PyQt5.QtGui import QPainter, QColor, QPen, QBrush, QFont, QFontMetrics, QPalette
+from PyQt5.QtCore import QRegularExpression, Qt, QEvent, QTimer, QUrl, QRectF, QPointF, QPoint, QDate, QTime, QSize
+from PyQt5.QtGui import QRegularExpressionValidator, QPainter, QColor, QPen, QBrush, QFont, QFontMetrics, QPalette
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
@@ -397,6 +398,35 @@ class CityClock(QWidget):
 
 
 # ══════════════════════════ 页面主体 ══════════════════════════
+# 以克为统一基准，市制采用中国大陆的市斤、市两，英制采用常衡。
+_WEIGHT_UNITS = (
+    ("kg", "千克", "1 kg = 1000 克", "1000"),
+    ("jin", "市斤", "1 市斤 = 500 克", "500"),
+    ("g", "克", "1 克 = 0.001 千克", "1"),
+    ("liang", "市两", "1 市两 = 50 克", "50"),
+    ("lb", "磅", "1 磅 = 453.59237 克", "453.59237"),
+    ("oz", "盎司", "1 常衡盎司 = 28.349523125 克", "28.349523125"),
+    ("t", "吨", "1 吨 = 1000 千克", "1000000"),
+)
+_WEIGHT_GRAMS = {key: Decimal(factor) for key, _, _, factor in _WEIGHT_UNITS}
+
+
+class _WeightEdit(QLineEdit):
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.selectAll()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def focusOutEvent(self, event):
+        if self.text() == ".":
+            self.clear()
+        elif self.text():
+            self.setText(f"{Decimal(self.text()):.2f}")
+        super().focusOutEvent(event)
+
+
 class PageTimezoneFx(QWidget):
     # ===== 窗口高度 BUG 防护（与截图/速存/游戏辅助页同一套路）=====
     # Qt 会按当前窗口宽度把「推荐高度」一路抬到主窗口，拖一下就变高且缩不回去。
@@ -449,10 +479,29 @@ class PageTimezoneFx(QWidget):
         base_box = area("CardTzBase", clocks, 0)
         cities_box = area("CardTzWorldClock", clocks, 1)
         cities_box.setSpacing(PAGE_ROW_GAP)
-        fx_box = area("CardTzFx", root, 3)
-        self._titles.append(install_card_title(fx_box.parentWidget(), fx_box, "汇率转换器（CNY 基准）"))
+        self.converter_scroll = QScrollArea()
+        self.converter_scroll.setWidgetResizable(True)
+        self.converter_scroll.setFrameShape(QFrame.NoFrame)
+        self.converter_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.converter_scroll.setObjectName("TzConverters")
+        self.converter_scroll.viewport().setAutoFillBackground(False)
+        self.converter_scroll.setStyleSheet("QScrollArea#TzConverters{background:transparent;border:none;}")
+        host = QWidget()
+        right = QVBoxLayout(host)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(PAGE_ROW_GAP)
+        self.converter_scroll.setWidget(host)
+        host.setAutoFillBackground(False)
+        root.addWidget(self.converter_scroll, 3)
+        fx_box = area("CardTzFx", right, 0)
+        self._fx_box = fx_box
         self._build_world_clock(base_box, cities_box)
         self._build_fx(fx_box)
+        weight = area("CardTzWeight", right, 0)
+        self._weight_box = weight
+        self._titles.append(install_card_title(weight.parentWidget(), weight, "单位换算 · 重量", gap=0))
+        self._build_weight(weight)
+        right.addStretch(1)
         self._apply_tz_ctrl_qss()
 
         self._prefs_dirty_cb = None
@@ -626,6 +675,85 @@ class PageTimezoneFx(QWidget):
             box.addWidget(hint)
 
     # ────────────────── 汇率转换器（右 30%，高度占满） ──────────────────
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        h = event.size().height()
+        dense = h < 660
+        # 中等高度优先把富余空间还给行间距。
+        gap = max(0, min(4, (h - 500) // 22)) if dense else 4
+        if getattr(self, "_layout_mode", None) == (dense, gap):
+            return
+        self._layout_mode = (dense, gap)
+        self._dense = dense
+        for box in (self._fx_box, self._weight_box):
+            box.setContentsMargins(12, 3 if dense else 8, 12, 3 if dense else 8)
+            box.setSpacing(2 if dense else 5)
+        self._fx_grid.setVerticalSpacing(gap)
+        self._weight_grid.setVerticalSpacing(min(4, 2 + gap))
+        for inp in self.weight_inputs.values():
+            inp.setFixedHeight(21 + gap if dense else 26)
+        self._fx_refresh_amount_colors()
+
+    def _build_weight(self, box):
+        self.weight_inputs = {}
+        self._weight_source = "kg"
+        grid = QGridLayout()
+        self._weight_grid = grid
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(4)
+        grid.setColumnStretch(1, 1)
+        for i, (key, name, hint, _) in enumerate(_WEIGHT_UNITS):
+            title = name if key in ("jin", "liang") else f"{name}  {key}"
+            label = QLabel(title)
+            self._typo(label, "muted")
+            label.setProperty("weightLabel", True)
+            inp = _WeightEdit()
+            inp.setAccessibleName(title)
+            inp.setToolTip(hint)
+            inp.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            inp.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            inp.setFixedHeight(26)
+            inp.setValidator(QRegularExpressionValidator(
+                QRegularExpression(r"[0-9]{0,24}(?:[.][0-9]{0,2})?"), inp))
+            inp.textEdited.connect(lambda text, unit=key: self._weight_changed(unit, text))
+            label.setBuddy(inp)
+            self.weight_inputs[key] = inp
+            grid.addWidget(label, i, 0, Qt.AlignLeft | Qt.AlignVCenter)
+            grid.addWidget(inp, i, 1)
+        box.addLayout(grid)
+        self.weight_inputs["kg"].setText("1.00")
+        self._weight_changed("kg", "1")
+
+    def _weight_changed(self, unit, text):
+        changed = unit != self._weight_source
+        self._weight_source = unit
+        with localcontext() as ctx:
+            ctx.prec = 48
+            grams = Decimal(text) * _WEIGHT_GRAMS[unit] if text not in ("", ".") else None
+            for key, inp in self.weight_inputs.items():
+                if key == unit:
+                    continue
+                result = ""
+                if grams is not None:
+                    value = grams / _WEIGHT_GRAMS[key]
+                    result = str(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                inp.setText(result)
+        if changed or not self.weight_inputs[unit].styleSheet():
+            self._style_weight()
+
+    def _style_weight(self):
+        for label in self.findChildren(QLabel):
+            if label.property("weightLabel"):
+                label.setStyleSheet(f"color:{tk('text_mut')};font-size:13px;")
+        for key, inp in self.weight_inputs.items():
+            active = key == self._weight_source
+            color = ("#3dd68c" if theme.is_dark else "#16734a") if active else tk("text_strong")
+            border = tk("border")
+            inp.setStyleSheet(
+                f"QLineEdit{{color:{color};background:{tk('panel')};border:1px solid {border};border-radius:6px;"
+                "font-size:14px;font-weight:600;padding:0 5px;}"
+                f"QLineEdit:focus{{border:1px solid {border};}}")
+
     def _build_fx(self, fx_box):
         self._fx_updating = False
 
@@ -650,9 +778,9 @@ class PageTimezoneFx(QWidget):
         self._fx_base_code = "CNY"  # 基准币种：基准绿 / 换算蓝
 
         # 用网格统一三列宽度；每行独立 HBox 会被内容撑开导致「对不齐」
-        fx_grid = QGridLayout()
+        self._fx_grid = fx_grid = QGridLayout()
         fx_grid.setHorizontalSpacing(6)
-        fx_grid.setVerticalSpacing(6)
+        fx_grid.setVerticalSpacing(4)
         fx_grid.setColumnStretch(0, 3)   # ~0.6
         fx_grid.setColumnStretch(1, 4)   # ~0.8
         fx_grid.setColumnStretch(2, 6)   # ~1.2
@@ -710,20 +838,19 @@ class PageTimezoneFx(QWidget):
             fx_grid.addWidget(lbl_rate, r, 1)
             fx_grid.addWidget(cell, r, 2)
 
-        fx_box.addLayout(fx_grid)
-
-        btn_refresh_row = QHBoxLayout()
-        self.btn_fx_refresh = QPushButton("刷新实时汇率")
-        self.btn_fx_refresh.setProperty("role", "nav")
+        head = QHBoxLayout()
+        self.fx_status = install_card_title(fx_box.parentWidget(), head, "汇率 · 内置参考", gap=0)
+        self._titles.append(self.fx_status)
+        self.fx_status.setToolTip("CNY 基准，任意金额均可直接编辑")
+        self.btn_fx_refresh = QPushButton("刷新")
+        self.btn_fx_refresh.setToolTip("刷新实时汇率")
+        self.btn_fx_refresh.setCursor(Qt.PointingHandCursor)
         self._fit_page_btn(self.btn_fx_refresh)
         self.btn_fx_refresh.clicked.connect(self._fx_fetch)
-        btn_refresh_row.addStretch(1); btn_refresh_row.addWidget(self.btn_fx_refresh)
-        fx_box.addLayout(btn_refresh_row)
-
-        self.fx_status = QLabel("💡 汇率为内置参考值，点击「刷新实时汇率」更新；任意输入框均可直接编辑")
-        self.fx_status.setWordWrap(True); self._typo(self.fx_status, "muted")
-        fx_box.addWidget(self.fx_status)
-        fx_box.addStretch(1)  # 卡片拉满高度时，内容靠上、下方留白
+        head.addStretch(1)
+        head.addWidget(self.btn_fx_refresh)
+        fx_box.addLayout(head)
+        fx_box.addLayout(fx_grid)
 
         self._nam = QNetworkAccessManager(self)
         self._nam.finished.connect(self._fx_on_response)
@@ -1142,6 +1269,7 @@ class PageTimezoneFx(QWidget):
     def refresh_theme(self, *_):
         """重刷本页控件级样式（QSS 选择器覆盖不到的部分）。"""
         self._fx_refresh_amount_colors()
+        self._style_weight()
         self.time_spin.refresh_theme()
         self._style_date_label()
         self._style_date_calendar()
@@ -1312,7 +1440,7 @@ class PageTimezoneFx(QWidget):
             inp.setStyleSheet(ss)
         fm = inp.fontMetrics()
         # 高度只跟字体走，键入时重刷颜色不能把行撑高。
-        inp.setFixedHeight(max(20, fm.height() + 2))
+        inp.setFixedHeight(19 if getattr(self, "_dense", False) else max(20, fm.height() + 2))
 
     def _fx_refresh_amount_colors(self):
         for code, inp in getattr(self, "_fx_inputs", {}).items():
@@ -1352,7 +1480,7 @@ class PageTimezoneFx(QWidget):
         return f"{val:.2f}"
 
     def _fx_fetch(self):
-        self.fx_status.setText("⏳ 正在获取实时汇率…")
+        self.fx_status.setText("汇率 · 更新中")
         req = QNetworkRequest(QUrl("https://open.er-api.com/v6/latest/CNY"))
         self._nam.get(req)
 
@@ -1387,8 +1515,10 @@ class PageTimezoneFx(QWidget):
                 inp.setText(self._fmt_fx(cny_val / rate, code))
                 inp.blockSignals(False)
             self._fx_updating = False
-            self.fx_status.setText(f"🟢 已更新 {updated} 个汇率（来源：open.er-api.com）")
+            self.fx_status.setText("汇率 · 已更新")
+            self.fx_status.setToolTip(f"CNY 基准，已更新 {updated} 个汇率（来源：open.er-api.com）")
         except Exception as e:
-            self.fx_status.setText(f"❌ 获取失败，使用内置汇率（{e}）")
+            self.fx_status.setText("汇率 · 更新失败")
+            self.fx_status.setToolTip(f"获取失败，使用内置汇率（{e}）")
         finally:
             reply.deleteLater()

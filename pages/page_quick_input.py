@@ -8,13 +8,14 @@ from types import SimpleNamespace
 from PyQt5.QtCore import QEvent, QObject, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QRegion, QInputMethodEvent, QKeyEvent, QKeySequence
 from PyQt5.QtWidgets import (
-    QApplication, QGroupBox, QDialog, QFileDialog, QFormLayout, QFrame, QLineEdit, QCheckBox,
+    QApplication, QGroupBox, QDialog, QFileDialog, QFormLayout, QFrame, QLineEdit,
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSizePolicy,
     QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 
 from styles.file_drop import file_drop_style
 from styles.style_all import tk, theme
+from styles.tool_widgets import ToolSwitch
 from styles.glass_window import DragBar, TitleStrip, _apply_backdrop
 from PyQt5.QtGui import QColor, QPainter, QPen
 from utils.app_paths import resource_path, userdata_dir
@@ -43,6 +44,25 @@ def button(label, slot):
     widget.setFocusPolicy(Qt.NoFocus)
     widget.clicked.connect(slot)
     return widget
+
+
+def _switch_pair(title, tip, vertical=False):
+    """名字在左、滑动开关在右。开关用截图、录屏、速存同一套 ToolSwitch。"""
+    host = QWidget()
+    row = QVBoxLayout(host) if vertical else QHBoxLayout(host)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(0 if vertical else 6)
+    name = QLabel(title)
+    name.setObjectName("QuickSwitchName")
+    switch = ToolSwitch(title)
+    switch.setFocusPolicy(Qt.NoFocus)
+    switch.setToolTip(tip)
+    name.setToolTip(tip)
+    name.setBuddy(switch)
+    name.setCursor(Qt.PointingHandCursor)
+    row.addWidget(name, 0, Qt.AlignCenter)
+    row.addWidget(switch, 0, Qt.AlignCenter)
+    return host, name, switch
 
 
 def _right_shift(event):
@@ -108,7 +128,7 @@ class WordEntry(QLineEdit):
                 self.compose(self.code + char.lower())
                 return
             if self.code:
-                if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+                if key == Qt.Key_Space:
                     self.choose(0)
                     return
                 if Qt.Key_1 <= key <= Qt.Key_9:
@@ -119,7 +139,7 @@ class WordEntry(QLineEdit):
                     self.offset = max(0, min(self.offset + step, max(0, (len(self.words)-1)//9)*9))
                     self.candidates_changed.emit(self)
                     return
-                if key in (Qt.Key_Backspace, Qt.Key_Escape):
+                if key in (Qt.Key_Backspace, Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter):
                     self.compose(self.code[:-1] if key == Qt.Key_Backspace else "")
                     return
         if self.code:
@@ -533,99 +553,144 @@ class PageQuickInput(QWidget):
         compose = QWidget()
         top = QVBoxLayout(compose)
         top.setContentsMargins(0, 0, 0, 0)
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(6)
-        self.toolbar = toolbar
-        self.toolbar_group = QWidget()
-        switches_row = QHBoxLayout(self.toolbar_group)
-        switches_row.setContentsMargins(0, 0, 0, 0)
-        switches_row.setSpacing(3)
-        self.system_switch = QCheckBox("关闭")
-        self.system_switch.setFocusPolicy(Qt.NoFocus)
-        toolbar.addWidget(self.system_switch)
-        toolbar.addStretch(1)
-        self.transfer_button = action = button("转文本编辑", self.send_text)
-        action.setStyleSheet("QPushButton { padding: 3px 5px; min-width: 0; }")
-        switches_row.addWidget(action)
+        self.switch_bar = QFrame()
+        self.switch_bar.setObjectName("QuickSwitchBar")
+        self.switch_bar.setAttribute(Qt.WA_StyledBackground, True)
+        self.switch_bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        header = QHBoxLayout(self.switch_bar)
+        header.setContentsMargins(14, 5, 14, 5)
+        header.setSpacing(12)
+        self.switch_panel = QFrame()
+        self.switch_panel.setObjectName("QuickSwitchPanel")
+        self.switch_panel.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        options = QVBoxLayout(self.switch_panel)
+        options.setContentsMargins(5, 4, 5, 4)
+        options.setSpacing(4)
+        self._switch_by_label = {}
+
+        def add_switch(row, title, tip, shortcut="", off_title=None):
+            host, name, switch = _switch_pair(title, tip, vertical=row is options)
+            if off_title is not None:
+                def show_state(enabled):
+                    name.setText(title if enabled else off_title)
+
+                switch.toggled.connect(show_state)
+                show_state(switch.isChecked())
+            name.installEventFilter(self)
+            self._switch_by_label[name] = switch
+            if shortcut:
+                key = QLabel(shortcut)
+                key.setObjectName("QuickKey")
+                key.setToolTip(tip)
+                key.setCursor(Qt.PointingHandCursor)
+                key.installEventFilter(self)
+                self._switch_by_label[key] = switch
+                host.layout().addWidget(key, 0, Qt.AlignCenter)
+            row.addWidget(host, 0, Qt.AlignCenter)
+            return name, switch
+
+        self.system_switch_name, self.system_switch = add_switch(
+            header, "开启", "Alt＋· 开启跨应用输入", "Alt + ·")
+        self.system_switch_name.setObjectName("QuickTitle")
+        header.addStretch(1)
         switches = []
-        for label, option in (("符号", "symbol_width"), ("字母", "letter_width"), ("数字", "digit_width")):
-            switch = QCheckBox("符号 Tab" if option == "symbol_width" else label)
-            switch.setFocusPolicy(Qt.NoFocus)
-            switch.setToolTip(f"{label}：开启全角，关闭半角")
+        width_tips = {
+            "symbol_width": "符号：开启全角，关闭半角。Tab 切换",
+            "letter_width": "字母：开启全角，关闭半角",
+            "digit_width": "数字：开启全角，关闭半角",
+        }
+        for kind, option in (("符号", "symbol_width"), ("字母", "letter_width"), ("数字", "digit_width")):
+            _name, switch = add_switch(options, "全角" + kind, width_tips[option],
+                                       "Tab" if option == "symbol_width" else "", off_title="半角" + kind)
             switch.setChecked(self.engine.option(option, False))
             switch.toggled.connect(lambda enabled, name=option: self.engine.set_option(name, enabled))
-            switch.setStyleSheet("QCheckBox { spacing: 2px; padding: 0; min-width: 0; }")
-            switches_row.addWidget(switch)
             switches.append(switch)
         self.width_toggle, self.letter_width, self.digit_width = switches
-        self.temp_english = QCheckBox("英文 右Shift")
-        self.temp_english.setFocusPolicy(Qt.NoFocus)
-        self.temp_english.setToolTip("轻按右 Shift 或用 Shift 输入大写字母，保持英文直到空格或回车")
-        switches_row.addWidget(self.temp_english)
+        self.temp_english_name, self.temp_english = add_switch(
+            options, "临时英文", "轻按右 Shift 或用 Shift 输入大写字母，保持英文直到空格或回车", "右 Shift",
+            off_title="中文输入")
         self.right_shift_tap = False
         self.temp_english.toggled.connect(self._english_changed)
-        self.width_toggle.setToolTip("符号：开启全角，关闭半角。Tab 切换")
-        toolbar.addWidget(self.toolbar_group)
-        toolbar.addStretch(1)
+        self._style_switch_bar()
+        theme.changed.connect(self._style_switch_bar)
+        self.toolbar_group = QWidget()
+        button_row = QHBoxLayout(self.toolbar_group)
+        button_row.setContentsMargins(0, 0, 0, 0)
         self.speed = QLabel("0 字/分")
         self.speed.setToolTip("本段已上屏字数 ÷ 连续输入时长；停输 5 秒清零")
         self.stats_group = QWidget()
         stats = QHBoxLayout(self.stats_group)
         stats.setContentsMargins(0, 0, 0, 0)
-        stats.setSpacing(5)
+        stats.setSpacing(8)
         self.external_count = 0
         self.count = QLabel("0 字")
         for label, sample in ((self.count, "999999 字"), (self.speed, "9999 字/分")):
+            label.setObjectName("QuickStat")
             label.ensurePolished()
             label.setMinimumWidth(label.fontMetrics().horizontalAdvance(sample) + 2)
             label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             stats.addWidget(label)
         self.add_word_button = add_word = QToolButton()
+        add_word.setObjectName("QuickWords")
         add_word.setText("＋ 词库")
         add_word.setCursor(Qt.PointingHandCursor)
         add_word.setFocusPolicy(Qt.NoFocus)
         add_word.clicked.connect(self.add_word_dialog)
-        action.ensurePolished()
-        side = action.sizeHint().height()
-        add_word.setFixedHeight(side)
         add_word.setToolTip("词库 · 添加、导入或修改词条")
         add_word.setAccessibleName("词库")
-        self._style_word_button()
-        theme.changed.connect(self._style_word_button)
-        stats.addWidget(add_word)
-        toolbar.addWidget(self.stats_group, 0, Qt.AlignRight | Qt.AlignVCenter)
+        button_row.setSpacing(8)
+        button_row.addWidget(add_word, 0, Qt.AlignVCenter)
+        header.addWidget(self.stats_group)
+        header.addWidget(self.toolbar_group)
         self.idle_timer = QTimer(self)
         self.idle_timer.setTimerType(Qt.PreciseTimer)
         self.idle_timer.setSingleShot(True)
         self.idle_timer.timeout.connect(self.reset_speed)
         self.reset_speed()
-        top.addLayout(toolbar)
+        top.addWidget(self.switch_bar)
         self.editor = QPlainTextEdit()
         self.editor.setObjectName("QuickEditor")
         self.editor.document().contentsChange.connect(self.on_document_edit)
         self.editor.textChanged.connect(self.update_count)
-        self.editor_hint = "空格或回车选第一个候选，减号和等号键翻页。"
+        self.editor_hint = "空格选首项，回车或 Esc 取消，减号和等号键翻页。"
         self.editor.installEventFilter(self)
         self.editor.viewport().installEventFilter(self)
         self.editor.cursorPositionChanged.connect(self.cursor_changed)
         self.editor.selectionChanged.connect(self.cursor_changed)
-        top.addWidget(self.editor)
+        editor_row = QHBoxLayout()
+        editor_row.setSpacing(8)
+        editor_row.addWidget(self.editor, 1)
+        editor_row.addWidget(self.switch_panel)
+        top.addLayout(editor_row, 1)
         layout.addWidget(compose, 45)
 
         middle = QSplitter(Qt.Horizontal)
         middle.setChildrenCollapsible(False)
         middle.setHandleWidth(8)
         middle.setStyleSheet("QSplitter::handle:horizontal { background: transparent; border: none; }")
-        spelling = QWidget()
+        self.spelling_panel = spelling = QFrame()
+        spelling.setObjectName("QuickSpelling")
+        spelling.setAccessibleName("拼写与候选词")
+        spelling.setMinimumWidth(230)
         left = QVBoxLayout(spelling)
-        left.setContentsMargins(0, 0, 0, 0)
+        left.setContentsMargins(12, 8, 12, 8)
+        left.setSpacing(6)
         row = QHBoxLayout()
+        row.setSpacing(6)
         self.status = QLabel("智能拼写")
+        self.status.setObjectName("SpellingCode")
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addWidget(self.status, 1)
         self.system_mode_label = QLabel("Alt＋· 开启跨应用输入")
         self.set_system_mode(False)
         row.addWidget(self.system_mode_label)
+        self.system_mode_label.setObjectName("SpellingMode")
         left.addLayout(row)
+        divider = QFrame()
+        divider.setObjectName("SpellingRule")
+        divider.setFixedHeight(1)
+        left.addWidget(divider)
         self.strip = QWidget()
         self.strip.setObjectName("QuickCandidateBar")
         self.strip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -634,6 +699,8 @@ class PageQuickInput(QWidget):
         for i in range(self.page_size * 3):
             item = button("", lambda _, n=i: self.choose(n))
             item.setParent(self.strip)
+            if i == 0:
+                item.setObjectName("SpellingFirst")
             item.setFixedHeight(26)
             item.setContextMenuPolicy(Qt.CustomContextMenu)
             item.customContextMenuRequested.connect(lambda pos, n=i: self.candidate_menu(n, pos))
@@ -641,10 +708,13 @@ class PageQuickInput(QWidget):
         self.prev = button("−", lambda: self.turn(-1))
         self.next = button("+", lambda: self.turn(1))
         for widget, hint in ((self.prev, "上一页 · − / PgUp"), (self.next, "下一页 · = / PgDn")):
-            widget.setFixedSize(21, 26)
+            widget.setFixedSize(26, 24)
             widget.setToolTip(hint)
             widget.setAccessibleName(hint)
-            widget.setParent(self.strip)
+            widget.setObjectName("SpellingPage")
+            row.addWidget(widget)
+        self._style_spelling()
+        theme.changed.connect(self._style_spelling)
         left.addWidget(self.strip)
         left.addStretch()
         middle.addWidget(spelling)
@@ -668,28 +738,61 @@ class PageQuickInput(QWidget):
         self.update_width(self.width_toggle.isChecked())
         self.width_toggle.toggled.connect(self.update_width)
         self.word_entry_preview = None
-        action.installEventFilter(self)
         self.strip.installEventFilter(self)
         self.setFocusProxy(self.editor)
         self.refresh("")
 
-    def _style_word_button(self, *_):
-        color = "#82c3ff" if theme.is_dark else "#005bbf"
-        self.add_word_button.setStyleSheet("""
-            QToolButton {
-                background:rgba(10,132,255,32); color:@accent;
-                border:none; border-radius:9px; padding:0 10px;
-                font-size:14px; font-weight:600;
-            }
-            QToolButton:hover { background:rgba(10,132,255,54); }
-            QToolButton:pressed { background:#007aff; color:white; }
-        """.replace("@accent", color))
+    def _style_spelling(self, *_):
+        self.spelling_panel.setStyleSheet(
+            f"QFrame#QuickSpelling {{background:{tk('panel')};border:1px solid {tk('border')};border-radius:12px;}}"
+            f"QFrame#SpellingRule {{background:{tk('border')};border:none;}}"
+            "QLabel {background:transparent;border:none;padding:0;}"
+            f"QLabel#SpellingCode {{color:{tk('text_strong')};font-size:15px;font-weight:600;}}"
+            f"QLabel#SpellingMode {{color:{tk('text_mut')};font-size:12px;}}"
+            "QWidget#QuickCandidateBar {background:transparent;border:none;}"
+            f"QPushButton {{background:transparent;color:{tk('text')};border:none;border-radius:5px;"
+            "min-width:0;min-height:0;padding:0;font-size:14px;}"
+            f"QPushButton#SpellingPage {{min-width:24px;min-height:22px;background:{tk('input_bg')};border:1px solid {tk('border')};}}"
+            f"QPushButton#SpellingPage:disabled {{color:{tk('text_mut')};background:transparent;}}"
+            f"QPushButton#SpellingPage:hover:enabled, QWidget#QuickCandidateBar QPushButton:hover "
+            f"{{background:{tk('accent_hover')};color:white;}}"
+            f"QPushButton#SpellingFirst {{background:{tk('accent')};color:white;font-weight:600;}}"
+        )
+
+    def _style_switch_bar(self, *_):
+        style = (
+            "QFrame#QuickSwitchBar, QFrame#QuickSwitchPanel {"
+            f"background:{tk('panel')}; border:1px solid {tk('border')}; border-radius:12px;"
+            "}"
+            f"QLabel {{color:{tk('text')}; background:transparent; border:none;}}"
+            f"QLabel#QuickTitle {{color:{tk('text_strong')}; font-weight:600;}}"
+            f"QLabel#QuickStat {{color:{tk('text_mut')}; font-size:13px;}}"
+            f"QLabel#QuickKey {{color:{tk('text_mut')}; background:{tk('input_bg')};"
+            f"border:1px solid {tk('border')}; border-radius:5px; padding:1px 5px; font-size:12px;}}"
+            "QToolButton#QuickWords {"
+            "min-width:0; padding:5px 10px; border-radius:8px; font-size:14px; font-weight:600;"
+            f"color:{tk('text')}; background:{tk('input_bg')}; border:1px solid {tk('border')};}}"
+            "QFrame#QuickSwitchPanel QLabel#QuickSwitchName {font-size:12px;}"
+            "QFrame#QuickSwitchPanel QLabel#QuickKey {padding:0 4px; font-size:11px;}"
+            f"QToolButton#QuickWords {{color:white; background:{tk('accent')}; border-color:{tk('accent')};}}"
+            f"QToolButton#QuickWords:hover {{background:{tk('accent_hover')}; color:white;}}"
+            f"QToolButton#QuickWords:pressed {{background:{tk('accent')};}}"
+        )
+        self.switch_bar.setStyleSheet(style)
+        self.switch_panel.setStyleSheet(style)
+        for switch in (
+            self.system_switch, self.width_toggle, self.letter_width,
+            self.digit_width, self.temp_english,
+        ):
+            switch.update()
 
     def set_system_mode(self, active):
         self.system_switch.setChecked(active)
-        self.system_switch.setText("开启" if active else "关闭")
         hint = "跨应用输入已开启 · Alt＋· 关闭" if active else "Alt＋· 开启跨应用输入"
         self.system_switch.setToolTip(hint)
+        for label, switch in self._switch_by_label.items():
+            if switch is self.system_switch:
+                label.setToolTip(hint)
         self.system_mode_label.setText(hint)
 
     def typed_text(self, text):
@@ -794,8 +897,8 @@ class PageQuickInput(QWidget):
         self.shortcut_count = 0
         row = 0
         x = 4
-        self.prev.move(max(0, self.strip.width()-47), 3)
-        self.next.move(max(0, self.strip.width()-25), 3)
+        self.status.setToolTip(self.status.text())
+        self.system_mode_label.setVisible(self.strip.width() >= 365)
         for i, item in enumerate(self.choices):
             index = source.offset + i
             if index >= len(source.words) or row >= 3:
@@ -805,7 +908,7 @@ class PageQuickInput(QWidget):
             metrics = item.fontMetrics()
             label = f"{i+1} {word}" if row == 0 else word
             width = metrics.horizontalAdvance(label) + 14
-            right = self.strip.width() - (49 if row == 0 else 4)
+            right = self.strip.width() - 4
             if x > 4 and (x + width > right or (row == 0 and i == self.page_size)):
                 row += 1
                 if row == 3:
@@ -1250,10 +1353,14 @@ class PageQuickInput(QWidget):
         self.keyboard._labels()
 
     def eventFilter(self, watched, event):
-        if watched is getattr(self, "transfer_button", None) and event.type() in (QEvent.Resize, QEvent.Show):
-            side = watched.height()
-            self.add_word_button.setFixedHeight(side)
+        # 名字上的过滤器在编辑区创建前就会收到样式事件。
+        if not hasattr(self, "editor"):
             return False
+        label_switch = getattr(self, "_switch_by_label", {}).get(watched)
+        if (label_switch is not None and event.type() == QEvent.MouseButtonPress
+                and event.button() == Qt.LeftButton):
+            label_switch.click()
+            return True
         if watched is getattr(self, "strip", None):
             if (event.type() == QEvent.Resize and event.size().width() != event.oldSize().width()
                     and hasattr(self, "previous_offsets")):
@@ -1321,7 +1428,10 @@ class PageQuickInput(QWidget):
             if self.code:
                 self.commit(self.code, learn=False)
             return False
-        if self.words and key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+        if (self.code or self.is_prediction) and key in (Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter):
+            self.refresh("")
+            return True
+        if self.words and key == Qt.Key_Space:
             self.choose(0)
             return True
         if key == Qt.Key_6 and event.modifiers() & Qt.ShiftModifier and char == "6":
@@ -1355,18 +1465,11 @@ class PageQuickInput(QWidget):
             if key == Qt.Key_Space and self.prediction_selected:
                 self.choose(0)
                 return True
-        if self.is_prediction and key == Qt.Key_Escape:
-            self.refresh("")
-            return True
         if not self.code:
             return self.insert_full_width(char)
         if key == Qt.Key_Backspace:
             self.input_activity()
             self.refresh(self.code[:-1])
-        elif key == Qt.Key_Escape:
-            self.refresh("")
-        elif key in (Qt.Key_Return, Qt.Key_Enter):
-            self.commit(self.typed_text(self.code), learn=False)
         elif char and char.isprintable():
             self.commit(self.words[self.offset] if self.words else self.typed_text(self.code), learn=False)
             return self.insert_full_width(char)

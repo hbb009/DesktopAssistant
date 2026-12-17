@@ -87,6 +87,20 @@ class LearningTests(unittest.TestCase):
             self.select("ni", "你")
             self.assertEqual(self.page.editor.toPlainText(), prefix + "你")
 
+    def test_enter_cancels_composition_and_prediction(self):
+        for key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+            QTest.keyClicks(self.page.editor, "ni")
+            self.assertTrue(self.page.words)
+            QTest.keyClick(self.page.editor, key)
+            self.assertFalse(self.page.code)
+            self.assertEqual(self.page.editor.toPlainText(), "")
+            self.page.refresh("", ["好"])
+            QTest.keyClick(self.page.editor, key)
+            self.assertFalse(self.page.words)
+            self.assertEqual(self.page.editor.toPlainText(), "")
+        QTest.keyClick(self.page.editor, Qt.Key_Return)
+        self.assertEqual(self.page.editor.toPlainText(), "\n")
+
     def test_physical_keyboard_feedback(self):
         kb, editor = self.page.keyboard, self.page.editor
         for key, btn in ((Qt.Key_1, kb.keys["1"]), (Qt.Key_Question, kb.keys["/"]),
