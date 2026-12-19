@@ -4,11 +4,9 @@
 # 停用/启用写 StartupApproved，不删除启动项。
 from __future__ import annotations
 
-import base64
 import os
 import shutil
 import struct
-import subprocess
 import time
 import winreg
 from typing import Optional
@@ -19,7 +17,6 @@ log = get_logger(__name__)
 
 _SHORTCUT_DIR_NAME = "Boot"
 _OLD_SHORTCUT_DIR_NAME = "开机员"
-_CREATE_NO_WINDOW = 0x08000000
 
 # StartupApproved 首字节：1 / 3 为停用，其余（含缺失）视为启用。
 _DISABLED_FLAGS = frozenset({1, 3})
@@ -87,54 +84,45 @@ def unique_lnk_name(folder: str, stem: str) -> str:
     raise BootDeskError("快捷方式太多，请先删掉一些再添加")
 
 
-def _ps_quote(text: str) -> str:
-    return "'" + (text or "").replace("'", "''") + "'"
+def _shell_link():
+    """用 IShellLink（Unicode 接口）读写快捷方式，避免 WScript.Shell 在非中文系统上把中文路径变成 ?。"""
+    import pythoncom
+    from win32com.shell import shell
 
-
-def _run_powershell(script: str) -> str:
-    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     try:
-        proc = subprocess.run(
-            [
-                "powershell", "-NoProfile", "-NonInteractive",
-                "-EncodedCommand", encoded,
-            ],
-            capture_output=True,
-            creationflags=_CREATE_NO_WINDOW,
-            timeout=30,
-        )
-    except Exception as exc:
-        raise BootDeskError("无法运行 PowerShell：%s" % exc) from exc
-    out = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
-    err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-    if proc.returncode != 0:
-        raise BootDeskError(err or out or "创建快捷方式失败")
-    return out
+        pythoncom.CoInitialize()
+    except pythoncom.error:
+        pass
+    return pythoncom.CoCreateInstance(
+        shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink
+    )
 
 
 def create_shortcut(lnk_path: str, target: str, workdir: str = "") -> None:
     """用程序自己的路径做快捷方式，图标指向原程序。"""
     work = workdir or os.path.dirname(target)
-    icon = target + ",0"
-    script = (
-        "$sh = New-Object -ComObject WScript.Shell; "
-        "$s = $sh.CreateShortcut(%s); "
-        "$s.TargetPath = %s; "
-        "$s.WorkingDirectory = %s; "
-        "$s.IconLocation = %s; "
-        "$s.Save()"
-    ) % (_ps_quote(lnk_path), _ps_quote(target), _ps_quote(work), _ps_quote(icon))
-    _run_powershell(script)
+    try:
+        import pythoncom
+
+        link = _shell_link()
+        link.SetPath(os.path.abspath(target))
+        link.SetWorkingDirectory(work)
+        link.SetIconLocation(target, 0)
+        link.QueryInterface(pythoncom.IID_IPersistFile).Save(os.path.abspath(lnk_path), 0)
+    except Exception as exc:
+        raise BootDeskError("创建快捷方式失败：%s" % exc) from exc
+    if not os.path.isfile(lnk_path):
+        raise BootDeskError("创建快捷方式失败")
 
 
 def read_shortcut_target(lnk_path: str) -> str:
-    script = (
-        "$sh = New-Object -ComObject WScript.Shell; "
-        "$s = $sh.CreateShortcut(%s); "
-        "Write-Output $s.TargetPath"
-    ) % _ps_quote(lnk_path)
     try:
-        return _run_powershell(script).splitlines()[-1].strip()
+        import pythoncom
+        from win32com.shell import shell
+
+        link = _shell_link()
+        link.QueryInterface(pythoncom.IID_IPersistFile).Load(os.path.abspath(lnk_path))
+        return (link.GetPath(shell.SLGP_RAWPATH)[0] or "").strip()
     except Exception:
         log.exception("读取快捷方式目标失败")
         return ""

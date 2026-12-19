@@ -28,6 +28,12 @@ class BrowserMenuWindowsTest(unittest.TestCase):
         self.clip.error = self.gui.error = pywintypes.error
         self.busy = pywintypes.error(5, "OpenClipboard", "Access denied")
         self.menu._log = MagicMock()
+        # 与 _CopyImageMenu.__init__ 相同：没有传入时直接在当前线程执行剪贴板操作。
+        self.menu._main_call = capture._MainThreadCall.direct()
+        # MagicMock 的句柄会被当成真实内存句柄传给 GlobalSize，导致堆损坏；返回 0 表示没有数据。
+        self.clip.GetClipboardDataHandle.return_value = 0
+        # 默认剪贴板里没有文字格式；需要时由各测试自行设置。
+        self.clip.IsClipboardFormatAvailable.return_value = False
 
     def test_edp_marker_uses_browser_without_reading_clipboard_payloads(self):
         self.clip.EnumClipboardFormats.side_effect = [13, 49195, 0]
@@ -69,7 +75,8 @@ class BrowserMenuWindowsTest(unittest.TestCase):
         self.clip.OpenClipboard.side_effect = [self.busy, None]
         self.clip.EnumClipboardFormats.return_value = 0
         self.clip.GetClipboardSequenceNumber.return_value = 12
-        self.assertEqual(self.menu._clipboard_snapshot(), (12, []))
+        # 现在备份的是剪贴板文字本身，空剪贴板返回空字符串。
+        self.assertEqual(self.menu._clipboard_snapshot(), (12, ''))
         self.assertEqual(self.clip.OpenClipboard.call_count, 2)
         self.clip.CloseClipboard.assert_called_once()
         self.clip.EmptyClipboard.assert_not_called()
@@ -221,7 +228,8 @@ class FastImageTransferTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows browser Save As dialog")
     def test_browser_save_waits_for_complete_image_and_keeps_existing_name(self):
         with tempfile.TemporaryDirectory() as folder:
-            destination = Path(folder)
+            # TEMP 可能是 8.3 短路径（如 RUNNER~1），下载结果返回的是完整路径，统一解析后再比较。
+            destination = Path(folder).resolve()
             (destination / "原图.png").write_bytes(b"existing")
             worker = download.BackgroundImageDownload(None, "test")
             saved = []

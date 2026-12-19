@@ -88,8 +88,9 @@ class TestMarksPage(unittest.TestCase):
         page = PageMarks(store_path=path)
         page.apply_settings({})
         self.assertEqual(page.view.viewMode(), QListView.IconMode)
-        self.assertEqual(page.lbl_organize.text(), "整理")
-        self.assertEqual(page.lbl_import.text(), "导入")
+        # 分组标题「整理」「导入」已在界面调整中移除，改为检查导入、导出按钮。
+        self.assertEqual(page.btn_import.text(), "导入")
+        self.assertEqual(page.btn_export.text(), "导出")
         self.assertNotIn("收藏", [widget.text() for widget in page.findChildren(QLabel)])
         self.assertEqual(page.btn_back.text(), "回退")
         self.assertEqual(page.btn_up.text(), "向上")
@@ -442,7 +443,9 @@ class TestMarksPage(unittest.TestCase):
             page.btn_open, page.btn_chrome, page.btn_import, page.btn_export,
         ):
             advance = QFontMetrics(button.font()).horizontalAdvance(button.text())
-            self.assertGreaterEqual(button.minimumWidth(), advance + 28)
+            # 与 PageMarks._fit_row_buttons 一致：左右各 10px 边距，带图标的按钮再加 20px。
+            expected = advance + 20 + (20 if not button.icon().isNull() else 0)
+            self.assertGreaterEqual(button.minimumWidth(), expected)
 
     def test_detail_edit_writes_one_undo_and_rejects_bad_input(self):
         folder = tempfile.mkdtemp()
