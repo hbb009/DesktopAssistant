@@ -34,6 +34,8 @@ crash_*.log
 docs/_draft_*.md
 *.b64
 *.gz
+!assets/quick_input/pinyin.dict.yaml.gz
+!assets/quick_input/wubi.dict.yaml.gz
 *.bak
 *.bak_*
 *.pyw.bak*
