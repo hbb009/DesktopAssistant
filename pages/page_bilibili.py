@@ -14,7 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 from utils.download_reuse import MediaProbes, completed_file, remember_file
 from urllib.parse import parse_qs, urlsplit
 
-from utils.pre_download import is_forced_retry, remember_download, report_download_failure
+from utils.pre_download import (
+    is_forced_retry, note_parse_failed, remember_download, report_download_failure,
+)
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
@@ -2404,6 +2406,7 @@ class PageBilibili(QWidget):
             self._emit_nav_progress(False)
 
     def _on_parse_err(self, msg: str):
+        note_parse_failed(self)
         report_download_failure(self)
         self._last_download_ok = False
         self._auto_dl = False

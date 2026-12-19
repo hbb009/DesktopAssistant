@@ -104,6 +104,41 @@ class ComposerTests(unittest.TestCase):
                 worker.thread.join(1)
             self.assertFalse(worker.thread.is_alive())
 
+    def test_finished_probe_is_reused_until_focus_changes(self):
+        calls = []
+
+        def fake(hwnd):
+            calls.append(hwnd)
+            return {"editable": True, "hwnd": hwnd, "password": False}
+
+        with patch.object(h, "_uia_client"), patch.object(h, "probe_caret", side_effect=fake):
+            worker = h._FocusWorker()
+            try:
+                self.assertEqual(worker.query(7, 1)["hwnd"], 7)
+                self.assertEqual(worker.query(7, 0)["hwnd"], 7)
+                self.assertEqual(calls, [7])
+                worker.invalidate()
+                self.assertEqual(worker.query(8, 1)["hwnd"], 8)
+                self.assertEqual(calls, [7, 8])
+            finally:
+                worker.stop()
+                worker.thread.join(1)
+
+    def test_key_hook_does_not_wait_for_focus(self):
+        del self.c._editable
+        self.c.layout.ensure = Mock(return_value=True)
+
+        def pid(hwnd, out):
+            out._obj.value = 9999999
+            return 1
+
+        self.api.GetWindowThreadProcessId.side_effect = pid
+        self.c._focus_worker = Mock()
+        self.c._focus_worker.query.return_value = None
+        with patch.object(h, "probe_caret", return_value=None):
+            self.assertFalse(self.c._editable())
+        self.c._focus_worker.query.assert_called_once_with(1, 0)
+
     @patch.object(h, "probe_caret", return_value=None)
     def test_timeout_then_password_never_commits(self, native):
         self.ni()

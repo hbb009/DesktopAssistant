@@ -14,7 +14,8 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from utils.pre_download import remember_download, report_download_failure
+from utils.logger import log_user_error
+from utils.pre_download import note_parse_failed, remember_download, report_download_failure
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
@@ -450,7 +451,7 @@ class ParseWorker(QThread):
             )
             self.ok.emit(info, items)
         except Exception as e:
-            _log.exception("即梦解析失败")
+            log_user_error(_log, "即梦解析失败", e)
             self.err.emit(str(e) or repr(e))
 
 
@@ -1095,6 +1096,7 @@ class PageJimeng(QWidget):
             self._emit_nav_progress(False)
 
     def _on_parse_err(self, msg: str):
+        note_parse_failed(self)
         report_download_failure(self)
         self._last_download_ok = False
         self._last_batch_note = "失败"

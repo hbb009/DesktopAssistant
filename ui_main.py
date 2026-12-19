@@ -3878,9 +3878,7 @@ class MainWindow(GlassWindow):
                 if ok:
                     self._pre_dl_finish_current(ok=True)
                     return
-                if getattr(self, "_pre_dl_saw_download", False):
-                    # 已真下过且已停：按失败立刻收口（不要再等 4.5s）
-                    self._pre_dl_finish_current(ok=False)
+                if self._pre_dl_fail_without_waiting():
                     return
             try:
                 self._pre_dl_idle_timer.start(80 if self._pre_dl_query_last_ok() else 4500)
@@ -3892,7 +3890,8 @@ class MainWindow(GlassWindow):
 
         仅覆盖「解析→下载」间隙：此间不得按成功删队，也不得立刻当失败移走。
         真正下载结束后的收口已在 _pre_dl_on_activity 里立刻完成，不走这里。
-        成功以子页 _last_download_ok 为准；失败需已进入过下载，或空档续等耗尽。
+        成功以子页 _last_download_ok 为准。解析已失败或已进入过下载则立刻失败；
+        其余空档续等，耗尽后再按失败收口。
         """
         if not getattr(self, "_pre_dl_running", False):
             return
@@ -3916,28 +3915,43 @@ class MainWindow(GlassWindow):
         if ok:
             self._pre_dl_finish_current(ok=True)
             return
-        if getattr(self, "_pre_dl_saw_download", False):
-            # 已真下过且已停：按失败收口（移入无法处理）
-            self._pre_dl_finish_current(ok=False)
+        if self._pre_dl_fail_without_waiting():
             return
-        # 尚未进入下载：多半是解析→下载间隙，或解析失败；先续等
-        rounds = int(getattr(self, "_pre_dl_idle_gap_rounds", 0) or 0) + 1
+        from utils.pre_download import pre_download_idle_action
+        action, rounds = pre_download_idle_action(
+            saw_download=False,
+            hard_fail=False,
+            gap_rounds=int(getattr(self, "_pre_dl_idle_gap_rounds", 0) or 0),
+        )
         self._pre_dl_idle_gap_rounds = rounds
-        if rounds < 4:
-            log.info(
-                "预下载空闲续等（未进入下载）round=%s platform=%s",
-                rounds, getattr(self, "_pre_dl_current_plat", ""),
-            )
+        plat = getattr(self, "_pre_dl_current_plat", "")
+        if action == "wait_gap":
+            log.info("预下载空闲续等（未进入下载）round=%s platform=%s", rounds, plat)
             try:
                 self._pre_dl_idle_timer.start(4500)
             except Exception:
                 pass
             return
-        log.info(
-            "预下载空闲续等耗尽（未进入下载，按失败）platform=%s",
-            getattr(self, "_pre_dl_current_plat", ""),
-        )
+        log.info("预下载空闲续等耗尽（未进入下载，按失败）platform=%s", plat)
         self._pre_dl_finish_current(ok=False)
+
+    def _pre_dl_hard_fail(self) -> bool:
+        page = self._pre_dl_page_for(getattr(self, "_pre_dl_current_plat", "") or "")
+        return bool(page is not None and getattr(page, "_pre_dl_hard_fail", False))
+
+    def _pre_dl_fail_without_waiting(self) -> bool:
+        """真下过，或解析已经失败：立刻按失败收口。返回是否已经收口。"""
+        saw = bool(getattr(self, "_pre_dl_saw_download", False))
+        hard = self._pre_dl_hard_fail()
+        if not saw and not hard:
+            return False
+        if hard and not saw:
+            log.info(
+                "预下载解析已失败，不再空等 platform=%s",
+                getattr(self, "_pre_dl_current_plat", ""),
+            )
+        self._pre_dl_finish_current(ok=False)
+        return True
 
     def _pre_dl_page_for(self, plat: str, create: bool = False):
         """预下载平台 → 对应子页实例。create 时才现建视频/图集页。"""
@@ -4609,6 +4623,7 @@ class MainWindow(GlassWindow):
             if page0 is not None:
                 try:
                     page0._last_download_ok = False
+                    page0._pre_dl_hard_fail = False
                 except Exception:
                     pass
             # 预下载静默后台开跑：不切侧栏主页、不切子 Tab（避免打断用户当前界面）
@@ -5474,6 +5489,15 @@ class MainWindow(GlassWindow):
                 idle.shutdown()
         except Exception:
             log.exception("关窗停止电子钟空闲监听失败")
+
+        # 低级键盘钩子必须在拆界面之前卸掉。aboutToQuit 里再卸就晚了，
+        # 回调会打到正在销毁的 Qt 对象上。
+        try:
+            system = getattr(self, "_quick_system", None)
+            if system is not None:
+                system.release()
+        except Exception:
+            log.exception("关窗卸下急速输入法失败")
 
         # 顺序：下载类 → 其它；关窗前统一停各页后台任务
         pages = (

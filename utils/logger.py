@@ -362,6 +362,14 @@ def ignored(logger: logging.Logger, msg: str, *args) -> None:
     logger.debug(msg, *args, exc_info=True)
 
 
+def log_user_error(logger: logging.Logger, message: str, exc: BaseException) -> None:
+    """站点拒绝、链接无效这类预期失败只记原因。其它异常仍带堆栈。"""
+    if isinstance(exc, ValueError):
+        logger.warning("%s：%s", message, exc)
+        return
+    logger.exception("%s", message)
+
+
 def log_path() -> str:
     """当前日志文件路径（供关于页/排错说明引用）。"""
     return os.path.join(_records_dir(), "app.log")

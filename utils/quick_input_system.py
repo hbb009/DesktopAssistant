@@ -408,11 +408,27 @@ class QuickInputSystem(QObject):
         self._close_server()
 
     def release(self):
-        self.tray.hide()
+        """卸掉全局钩子和热键。关窗时调用；aboutToQuit 会再调一次，第二次不再碰界面。"""
+        composer = getattr(self, "composer", None)
+        if composer is not None:
+            try:
+                composer.stop()
+            except Exception:
+                pass
+        try:
+            self.tray.hide()
+        except Exception:
+            pass
         if self.bound:
-            win_unregister_hotkey(HOTKEY_ID)
+            try:
+                win_unregister_hotkey(HOTKEY_ID)
+            except Exception:
+                pass
             self.bound = False
         try:
             self._stop(wait=True)
-        except (OSError, RuntimeError):
-            self._close_server()
+        except Exception:
+            try:
+                self._close_server()
+            except Exception:
+                pass

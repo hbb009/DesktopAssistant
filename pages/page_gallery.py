@@ -14,7 +14,9 @@ from collections import OrderedDict
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
 
-from utils.pre_download import is_forced_retry, remember_download, report_download_failure
+from utils.pre_download import (
+    is_forced_retry, note_parse_failed, remember_download, report_download_failure,
+)
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QSize, QRectF, QPointF
 from PyQt5.QtGui import QTextCursor, QIcon, QPixmap, QPainter, QColor, QPen, QBrush
 from PyQt5.QtWidgets import (
@@ -6824,6 +6826,7 @@ class _GalleryEHentaiPage(QWidget):
             self._log("解析中断，已下的页会留下，下载停在当前张", "warn")
             self._log("━" * 36, "err")
             return
+        note_parse_failed(self)
         self._emit_nav_progress(False)
         if getattr(self, "_fill_only_names", None) is not None or getattr(
             self, "_fill_active_once", False
@@ -8662,6 +8665,7 @@ class _GalleryPixivPage(QWidget):
         for line in (msg or "").split("\n"):
             if line.strip():
                 self._log(f"  {line.strip()}", "err")
+        note_parse_failed(self)
         self._emit_nav_progress(False)
         if getattr(self, "_fill_only_names", None) is not None:
             self._clear_fill_state()

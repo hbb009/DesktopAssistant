@@ -424,8 +424,29 @@ def is_forced_retry(page) -> bool:
     )
 
 
+def note_parse_failed(page) -> None:
+    """解析已经失败，预下载不必再空等「也许马上会开始下载」。"""
+    page._pre_dl_hard_fail = True
+
+
+def pre_download_idle_action(*, saw_download, hard_fail, gap_rounds, max_gap=4):
+    """页面已空闲、本条还没成功时，决定立刻失败还是再等一会儿。
+
+    返回 (action, gap_rounds)。action 是 finish_fail 或 wait_gap。
+    解析失败和已经真下过的失败都立刻收口；解析到下载之间的空档才续等。
+    """
+    rounds = int(gap_rounds or 0)
+    if saw_download or hard_fail:
+        return "finish_fail", rounds
+    rounds += 1
+    if rounds < int(max_gap):
+        return "wait_gap", rounds
+    return "finish_fail", rounds
+
+
 def remember_download(page, text):
     """解析开始时固定原始输入，防止下载结束前用户修改输入框。"""
+    page._pre_dl_hard_fail = False
     win = page.window()
     page._manual_download_text = ""
     if getattr(win, "_pre_dl_running", False) and win._pre_dl_page_for(win._pre_dl_current_plat) is page:

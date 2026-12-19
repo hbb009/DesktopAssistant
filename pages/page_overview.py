@@ -1,6 +1,6 @@
 # pages/page_overview.py
 
-from PyQt5.QtCore import Qt, QTimer, QSize, QEvent, QAbstractNativeEventFilter, QCoreApplication
+from PyQt5.QtCore import Qt, QThread, QTimer, QSize, QEvent, QAbstractNativeEventFilter, QCoreApplication, pyqtSignal
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar,
     QButtonGroup, QScrollArea, QFrame, QSizePolicy, QPushButton, QApplication,
@@ -28,6 +28,7 @@ from styles.style_all import (
 )
 from pages.settings_section import SettingsSection
 from utils.logger import get_logger
+from utils.qthread_util import stop_qthread
 
 log = get_logger(__name__)
 
@@ -402,6 +403,50 @@ try:
     import psutil  # 可选
 except Exception:
     psutil = None
+
+class _GpuPoll(QThread):
+    """每秒在后台读一次显卡。界面线程只接收结果。"""
+
+    sampled = pyqtSignal(object)
+
+    def __init__(self, query, parent=None):
+        super().__init__(parent)
+        self._query = query
+        self.watch = False
+        self._pdh = None
+
+    def run(self):
+        while not self.isInterruptionRequested():
+            if self.watch:
+                info = None
+                try:
+                    info = self._query()
+                except Exception:
+                    info = None
+                if info is None:
+                    info = self._pdh_sample()
+                if not self.isInterruptionRequested():
+                    self.sampled.emit(info)
+            for _ in range(10):
+                if self.isInterruptionRequested():
+                    return
+                self.msleep(100)
+
+    def _pdh_sample(self):
+        if not _IS_WIN:
+            return None
+        if self._pdh is None:
+            try:
+                self._pdh = _PdhGpu()
+            except Exception:
+                self._pdh = False
+        if not self._pdh:
+            return {"pdh": None}
+        try:
+            return {"pdh": self._pdh.read()}
+        except Exception:
+            return {"pdh": None}
+
 
 class _UsageRing(QProgressBar):
     """复用监控值和无障碍进度信息，圆心显示原始读数。"""
@@ -833,7 +878,10 @@ class PageOverview(QWidget):
         self._tabs.buttonClicked[int].connect(self._select_tab)
         self._select_tab(0)
 
-        # 定时刷新（每 1s）
+        # 定时刷新（每 1s）。显卡查询在后台线程，避免 nvidia-smi 堵住界面。
+        self._gpu_poll = _GpuPoll(self._query_nvidia, self)
+        self._gpu_poll.sampled.connect(self._show_gpu)
+        self._gpu_poll.start()
         self.timer = QTimer(self); self.timer.timeout.connect(self._tick)
         self.timer.start(1000)  # 每 1 秒刷新一次；首次也等定时器，不挡窗口出现
 
@@ -879,6 +927,10 @@ class PageOverview(QWidget):
                 t.stop()
             except Exception:
                 pass
+        poller = getattr(self, "_gpu_poll", None)
+        if poller is not None:
+            poller.watch = False
+            stop_qthread(poller, timeout_ms=1600, name="overview-gpu")
 
     def _refresh_picker_theme(self, *_):
         restyle_card_frame(self.color_pick_card)
@@ -1287,12 +1339,20 @@ class PageOverview(QWidget):
             return None
 
     def _tick(self):
-        """每 1s 刷新资源数据：GPU(优先 nvidia-smi) + CPU/内存/磁盘(psutil)"""
+        """每 1s 刷新本机 CPU / 内存 / 磁盘。显卡在后台线程采样。"""
+        poller = getattr(self, "_gpu_poll", None)
+        watching = self.isVisible() and self._current == 0
+        if poller is not None:
+            poller.watch = watching
+        if not watching:
+            return
+        self._show_host_meters()
+
+    def _show_gpu(self, info):
+        """把后台采到的显卡数据显示到资源条上。只在这一页可见时改控件。"""
         if not self.isVisible() or self._current != 0:
             return
-        # ========= GPU（来自 nvidia-smi）=========
-        info = self._query_nvidia()
-        if info:
+        if isinstance(info, dict) and "util" in info:
             # GPU 使用率（0~100）
             util = max(0, min(100, int(info["util"])))
             self.bar_gpu.setValue(util)
@@ -1315,8 +1375,8 @@ class PageOverview(QWidget):
             self.bar_power.setValue(p_pct)
             self.txt_power.setText(f"{info['pwr_draw']:.0f}W / {info['pwr_limit']:.0f}W")
         else:
-            # 无 NVIDIA 独显（或查询失败）：尝试用 Windows 性能计数器读集显利用率
-            util = self._pdh_gpu.read() if self._pdh_gpu else None
+            # 无 NVIDIA 独显（或查询失败）：后台线程已用性能计数器读过集显利用率
+            util = info.get("pdh") if isinstance(info, dict) else None
             self.bar_temp.setRange(0, 100)  # 复位刻度（NVIDIA 分支曾改成 110）
             if util is not None:
                 self.bar_gpu.setValue(util)
@@ -1333,7 +1393,8 @@ class PageOverview(QWidget):
                 bar.setValue(0)
                 lab.setText("N/A")
 
-        # ========= 系统资源（CPU / 内存 / 磁盘，来自 psutil）=========
+    def _show_host_meters(self):
+        """CPU / 内存 / 磁盘。这三项实测都在 1 毫秒内，留在界面线程。"""
         if psutil:
             try:
                 # CPU：瞬时百分比（非阻塞）

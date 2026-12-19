@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import os
 
-from utils.pre_download import is_forced_retry, remember_download, report_download_failure
+from utils.pre_download import (
+    is_forced_retry, note_parse_failed, remember_download, report_download_failure,
+)
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -135,6 +137,7 @@ class PageQishui(PageDouyin):
                 self._log("自动开始下载…", "ok")
                 self._start_download(picked)
             else:
+                note_parse_failed(self)
                 report_download_failure(self)
                 self._log("没有可默认下载的音频", "warn")
                 self._emit_nav_progress(False)

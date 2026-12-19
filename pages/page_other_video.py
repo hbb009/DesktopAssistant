@@ -55,7 +55,7 @@ from styles.style_all import (
     message_box_warn,
     tk,
 )
-from utils.logger import get_logger
+from utils.logger import get_logger, log_user_error
 from utils.cursor_toast import (
     in_batch_download, set_batch_progress_note, show_cursor_toast,
     batch_signal_gen, tag_batch_worker,
@@ -307,7 +307,7 @@ class OtherParseWorker(QThread):
                 "汽水音乐请到「音频下载」。"
             )
         except Exception as e:
-            _log.exception("其它视频解析失败")
+            log_user_error(_log, "其它视频解析失败", e)
             self.err.emit(str(e) or repr(e))
 
 

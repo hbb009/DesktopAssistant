@@ -379,10 +379,17 @@ def probe_caret(hwnd=None, *, native_only=False):
 
 
 class _FocusWorker:
-    """在独立的 COM 多线程单元查询焦点。只允许一个请求，不排队、不复用旧结果。"""
+    """在独立的 COM 多线程单元查询焦点。同时只跑一个请求，不排队。
+
+    同一个窗口查完后可以立刻再用，直到 invalidate。超时返回后，晚到的结果
+    不会拿去回答另一个窗口。
+    """
     def __init__(self):
         self.jobs = queue.SimpleQueue()
         self.busy = threading.Lock()
+        self.state = threading.Lock()
+        self._token = 0
+        self._cache = None
         self.thread = threading.Thread(target=self._run, name="quick-input-focus", daemon=True)
         self.thread.start()
 
@@ -398,13 +405,16 @@ class _FocusWorker:
                 request = self.jobs.get()
                 if request is None:
                     return
-                hwnd, reply, ready = request
+                hwnd, reply, ready, token = request
                 try:
                     if initialized:
                         reply.append(probe_caret(hwnd))
                 except Exception:
                     logging.exception("急速输入法焦点检测失败")
                 finally:
+                    with self.state:
+                        if token == self._token and reply:
+                            self._cache = (hwnd, reply[0])
                     self.busy.release()
                     ready.set()
         finally:
@@ -412,11 +422,28 @@ class _FocusWorker:
                 _release(getattr(_uia, "ptr", None))
                 ole32.CoUninitialize()
 
+    def invalidate(self):
+        """焦点换了，丢掉已经查到的结果。正在跑的那次结果也不会再被使用。"""
+        with self.state:
+            self._token += 1
+            self._cache = None
+
     def query(self, hwnd, timeout):
+        with self.state:
+            cached = self._cache
+            token = self._token
+        if cached and cached[0] == hwnd:
+            return cached[1]
         if not self.busy.acquire(blocking=False):
             return None
+        with self.state:
+            cached = self._cache
+            if cached and cached[0] == hwnd and token == self._token:
+                self.busy.release()
+                return cached[1]
+            token = self._token
         reply, ready = [], threading.Event()
-        self.jobs.put((hwnd, reply, ready))
+        self.jobs.put((hwnd, reply, ready, token))
         if not ready.wait(timeout):
             return None
         return reply[0] if reply else {}
@@ -709,6 +736,18 @@ class KeyboardComposer(QObject):
         self.english_at = None
         self.right_tap = False
         self._check_layout()
+        self._prefetch_focus()
+
+    def _prefetch_focus(self):
+        """焦点一变就在后台查输入框。按键回调里不再等待这次查询。"""
+        worker = getattr(self, "_focus_worker", None)
+        if worker is None:
+            return
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return
+        worker.invalidate()
+        worker.query(int(fg), 0)
 
     def _place(self):
         fg = user32.GetForegroundWindow()
@@ -749,10 +788,10 @@ class KeyboardComposer(QObject):
             return False
         if self._focus_worker is None:
             return False
-        # 未确认焦点时不接管首键。上屏前始终重新验证，慢应用不阻塞后续按键。
+        # 未确认焦点时不接管这一键。查询在后台做，键盘钩子里不能等。
         result = probe_caret(place[0], native_only=True)
         if result is None:
-            result = self._focus_worker.query(place[0], 0.065 if self.code else 0.045)
+            result = self._focus_worker.query(place[0], 0)
         if result is None:
             self._focus_timeout = True
             return False
