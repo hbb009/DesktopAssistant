@@ -641,7 +641,22 @@ class AutoScrollTest(unittest.TestCase):
     def test_pcm_play_can_pause(self):
         from unittest.mock import patch
         import numpy as np
-        import sounddevice
+        try:
+            import sounddevice
+        except ModuleNotFoundError:
+            # sounddevice 属于可选的模型依赖，CI 只装 requirements.txt；
+            # 这里只用到 OutputStream 和 CallbackStop，缺失时用一个假模块代替。
+            import sys
+            import types
+
+            sounddevice = types.ModuleType("sounddevice")
+
+            class CallbackStop(Exception):
+                pass
+
+            sounddevice.CallbackStop = CallbackStop
+            sounddevice.OutputStream = None
+            sys.modules["sounddevice"] = sounddevice
         import cosy_speak
 
         player = cosy_speak._AudioPlay()
