@@ -669,6 +669,9 @@ class KeyboardComposer(QObject):
         self.rect = self.anchor = None
         self._paint_pending = False
         self._focus_worker = None
+        self._warm_timer = QTimer(self, singleShot=True)
+        self._warm_timer.timeout.connect(self._warm_focus)
+        self._warm_target = None
         self._focus_timeout = False
         self._pending_commit = None
         self._retry_timer = QTimer(self, singleShot=True, interval=65)
@@ -723,6 +726,8 @@ class KeyboardComposer(QObject):
         self.events.clear()
         self._cancel()
         self.layout_timer.stop()
+        self._warm_timer.stop()
+        self._warm_target = None
         if self._focus_worker is not None:
             self._focus_worker.stop()
             self._focus_worker = None
@@ -755,7 +760,21 @@ class KeyboardComposer(QObject):
         if not fg:
             return
         worker.invalidate()
-        worker.query(int(fg), 0)
+        self._warm_timer.stop()
+        self._warm_target = int(fg)
+        self._warm_attempt = 0
+        self._warm_focus()
+
+    def _warm_focus(self):
+        """焦点刚切换时旧查询可能还在运行。只重试当前窗口，不缓存按键。"""
+        worker = self._focus_worker
+        target = self._warm_target
+        if not worker or not target or user32.GetForegroundWindow() != target:
+            return
+        delays = (25, 50, 100, 200, 400, 600, 800)
+        if worker.query(target, 0) is None and self._warm_attempt < len(delays):
+            self._warm_timer.start(delays[self._warm_attempt])
+            self._warm_attempt += 1
 
     def _place(self):
         fg = user32.GetForegroundWindow()
@@ -971,13 +990,51 @@ class KeyboardComposer(QObject):
             return False
         if vk in (VK_ESCAPE, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28):
             self.english_at = None
+        # 数字不是候选序号时也要提前准备焦点，否则下一次标点才启动查询。
+        # 数字键不等后台结果，也不把未确认输入框的按键延后重放。
+        if not self.code and not shift and (0x30 <= vk <= 0x39 or 0x60 <= vk <= 0x69):
+            raw = str(vk - (0x60 if vk >= 0x60 else 0x30))
+            place = self._editable()
+            if not place:
+                if self._focus_timeout and not self._warm_timer.isActive():
+                    self._warm_target = user32.GetForegroundWindow()
+                    self._warm_attempt = 0
+                    self._warm_timer.start(25)
+                return False
+            if self.english_at and self.english_at != place[:2]:
+                self.english_at = None
+            output = self.page.typed_text(raw)
+            if not output or output == raw:
+                return False
+            self.anchor = place
+            self._commit(output)
+            self.swallowed.add(vk)
+            return True
         # 英文输入时光标会随每个字符移动，只比较窗口和焦点控件。
         if self.english_at:
             place = self._place()
             if place and self.english_at == place[:2]:
                 if vk in (VK_SPACE, VK_RETURN):
                     self.english_at = None
-                return False
+                    return False
+                # 临时英文只放行字母；标点、数字仍按各自的宽度输出。
+                if vk in PUNCT:
+                    raw = PUNCT[vk][shift]
+                    output = self._symbol(raw)
+                elif shift and 0x30 <= vk <= 0x39:
+                    raw = SHIFT_DIGITS[chr(vk)]
+                    output = self._symbol(raw)
+                else:
+                    return False
+                if output == raw or not output:
+                    return False
+                self.anchor = self._editable()
+                if not self.anchor or self.anchor != place:
+                    self.anchor = None
+                    return False
+                self._commit(output)
+                self.swallowed.add(vk)
+                return True
             self.english_at = None
         # Caps Lock 本身不启动英文。只有 Shift 实际打出大写字母时才进入。
         if letter and shift and not caps:

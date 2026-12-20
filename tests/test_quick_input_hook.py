@@ -234,6 +234,42 @@ class ComposerTests(unittest.TestCase):
             props.update({30149: True, 30043: True, 30046: True})
             self.assertFalse(h.uia_focus(1, 2)[0])
 
+    def test_digit_prepares_first_ideographic_comma_without_wait(self):
+        from pages.page_quick_input import FULL_WIDTH
+        del self.c._editable
+        self.c.layout.ensure = Mock(return_value=True)
+        self.api.GetWindowThreadProcessId.side_effect = lambda hwnd, out: setattr(out._obj, "value", 999999)
+        self.api.GetForegroundWindow.return_value = 1
+        self.c.page.typed_text.side_effect = lambda char: char
+        self.c.page.symbol_output.side_effect = lambda char: char.translate(FULL_WIDTH)
+        allowed = {"editable": True, "password": False, "rect": None}
+        with patch.object(h, "probe_caret", return_value=None):
+            for key in (ord("1"), ord("3"), 0x61, 0x63):
+                with self.subTest(key=key):
+                    self.send.reset_mock()
+                    worker = self.c._focus_worker = Mock()
+                    worker.query.side_effect = [None, allowed, allowed]
+                    self.assertFalse(self.press(key))
+                    worker.query.assert_called_once_with(1, 0)
+                    self.c._place.return_value = (1, 2, (3, key, 5))
+                    self.assertTrue(self.press(0xDC))
+                    self.send.assert_called_once_with("、")
+                    self.press(0xDC, msg=h.WM_KEYUP)
+                    self.c._warm_timer.stop()
+
+    def test_focus_prefetch_retries_busy_but_never_reuses_old_window(self):
+        worker = self.c._focus_worker = Mock()
+        self.api.GetForegroundWindow.return_value = 7
+        worker.query.side_effect = [None, {"editable": True}]
+        self.c._prefetch_focus()
+        self.assertTrue(self.c._warm_timer.isActive())
+        self.c._warm_timer.stop()
+        self.c._warm_focus()
+        self.assertEqual(worker.query.call_count, 2)
+        self.api.GetForegroundWindow.return_value = 8
+        self.c._warm_focus()
+        self.assertEqual(worker.query.call_count, 2)
+
     def test_punctuation(self):
         self.ni()
         self.press(0xBC)
@@ -308,7 +344,25 @@ class ComposerTests(unittest.TestCase):
         self.assertFalse(self.press(0xBD))
         self.send.assert_called_once_with("ni")
 
+    def test_english_width_and_focus(self):
+        self.press(0xA1)
+        self.press(0xA1, msg=h.WM_KEYUP)
+        self.assertFalse(self.press(65))
+        self.assertTrue(self.press(0xBC))
+        self.send.assert_called_once_with("，")
+        self.c.page.typed_text.return_value = "５"
+        self.assertTrue(self.press(53))
+        self.send.assert_called_with("５")
+        self.assertFalse(self.press(66))
+        self.c._editable.return_value = None
+        self.c._editable.side_effect = None
+        self.assertFalse(self.press(0xBC))
+        self.assertEqual(self.send.call_count, 2)
+
     def test_capital_word_until_separator(self):
+        # This test exercises half-width pass-through.
+        self.c.page.symbol_output.side_effect = lambda key: key
+        self.c.page.typed_text.side_effect = lambda key: key
         for end in (h.VK_RETURN, h.VK_SPACE):
             self.api.GetAsyncKeyState.side_effect = lambda vk: 32768 if vk == h.VK_SHIFT else 0
             self.assertFalse(self.press(65))

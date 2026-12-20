@@ -6,20 +6,22 @@
 import os
 
 from PyQt5.QtCore import Qt, QEvent, QSize, QThread, pyqtSignal
+from PyQt5.QtGui import QColor, QPainter
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
     QSizePolicy, QFileDialog, QScrollArea, QFrame, QListWidget, QListWidgetItem,
-    QAbstractItemView, QAbstractScrollArea,
+    QAbstractItemView, QAbstractScrollArea, QButtonGroup, QGraphicsOpacityEffect, QRadioButton, QAction, QToolButton,
 )
 
 from styles.file_drop import FileDropPlaceholder
 from styles.style_all import (
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme, tk, make_card, restyle_card_title, restyle_card_frame,
-    apply_std_button, apply_simple_record,
+    apply_std_button, apply_simple_record, apply_medium_button,
     CARD_LEFT_GAP, CARD_RIGHT_GAP, CARD_TOP_GAP,
 )
 from pages.dir_link_panel import DirLinkPanel
+from pages.video_sound_panel import ReplaceJob, SoundPanel
 from utils.logger import get_logger
 from utils.video_audio_extract import (
     FORMATS, ExtractCancelled, ExtractError, extract_to_file, ffmpeg_bin,
@@ -68,6 +70,68 @@ def _collect(paths):
         else:
             skipped.append(os.path.basename(path) or path)
     return videos, skipped
+
+
+class _MediaDrop(FileDropPlaceholder):
+    """Shared video/audio picker; the same surface receives mouse, keyboard and drops."""
+    clicked = pyqtSignal()
+    HEIGHT = 64
+
+    def __init__(self, hint):
+        super().__init__("video_proc", hint)
+        self.setFixedHeight(self.HEIGHT)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.path = ""
+        self.time_text = ""
+
+    def show_file(self, path, seconds, pending):
+        self.path = path
+        if seconds:
+            minutes, tenths = divmod(round(seconds * 10), 600)
+            hours, minutes = divmod(minutes, 60)
+            prefix = f"{hours:02}:" if hours else ""
+            self.time_text = f"{prefix}{minutes:02}:{tenths / 10:04.1f}"
+        else:
+            self.time_text = "读取时长中…" if pending else "时长不可用"
+        self.setAccessibleName(f"{os.path.basename(path)} {self.time_text}" if path else self._title)
+        self.setToolTip(path or self._title)
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            event.accept()
+            self.clicked.emit()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            if not event.isAutoRepeat():
+                self.clicked.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        if self._active or not self.path:
+            return super().paintEvent(event)
+        QFrame.paintEvent(self, event)
+        painter = QPainter(self)
+        font = self.font()
+        font.setPixelSize(14)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(tk("text")))
+        name = painter.fontMetrics().elidedText(os.path.basename(self.path), Qt.ElideMiddle,
+                                                max(1, self.width() - 24))
+        painter.drawText(0, 9, self.width(), 24, Qt.AlignCenter, name)
+        font.setPixelSize(13)
+        font.setBold(False)
+        painter.setFont(font)
+        painter.setPen(QColor(tk("text_mut")))
+        painter.drawText(0, 32, self.width(), 22, Qt.AlignCenter, self.time_text)
+        painter.end()
 
 
 class _ExtractJob(QThread):
@@ -290,17 +354,41 @@ class PageVideoProc(QWidget):
         card_left = make_card("CardVideoProcLeft")
         self._func_cards.append(card_left)
         cl = QVBoxLayout(card_left)
-        cl.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, 6)
-        cl.setSpacing(6)
-        self._install_section_head(cl, "视频")
+        cl.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, 8)
+        cl.setSpacing(4)
+        self.mode = QWidget()
+        buttons = QHBoxLayout(self.mode)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(12)
+        self.modes = QButtonGroup(self.mode)
+        self.modes.setExclusive(True)
+        for index, text in enumerate(("提取音频", "替换音频")):
+            button = QRadioButton(text)
+            button.setStyleSheet("""
+                QRadioButton { background: transparent; spacing: 5px; font-size: 13px; }
+                QRadioButton::indicator { width: 11px; height: 11px; border-radius: 6px;
+                    background: #f4f4f4; border: 1px solid #92969a; }
+                QRadioButton::indicator:checked { width: 5px; height: 5px;
+                    background: white; border: 4px solid #0067c0; }
+                QRadioButton::indicator:disabled { border-color: #8994a0; }
+            """)
+            button.setCursor(Qt.PointingHandCursor)
+            self.modes.addButton(button, index)
+            buttons.addWidget(button)
+        self.modes.button(0).setChecked(True)
+        self._install_section_head(cl, "视频", self.mode)
+        self.sound = SoundPanel(_VIDEO_FILTER, self)
+        self.sound.message.connect(self._log)
+        self.sound.changed.connect(self._update_replace)
 
         row_fmt = QHBoxLayout()
         row_fmt.setContentsMargins(0, 0, 0, 0)
         row_fmt.setSpacing(6)
-        lbl_fmt = QLabel("格式")
+        self.lbl_fmt = lbl_fmt = QLabel("格式")
         lbl_fmt.setObjectName("CalcFieldLabel")
         row_fmt.addWidget(lbl_fmt, 0)
         self.combo_fmt = QComboBox()
+        self.combo_fmt.setFixedHeight(30)
         self.combo_fmt.setMinimumWidth(0)
         self.combo_fmt.setMinimumContentsLength(0)
         self.combo_fmt.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -312,33 +400,54 @@ class PageVideoProc(QWidget):
 
         self.lbl_status = _QuietLabel("● 空闲")
         self.lbl_status.setObjectName("StatusLbl")
-        cl.addWidget(self.lbl_status)
+        row_fmt.addWidget(self.lbl_status, 1)
+        self.btn_clear = QToolButton()
+        self.btn_clear.setText("×")
+        self.btn_clear.setFixedSize(24, 24)
+        self.btn_clear.setCursor(Qt.PointingHandCursor)
+        self.btn_clear.setAutoRaise(True)
+        self.btn_clear.clicked.connect(self._clear_selection)
+        row_fmt.addWidget(self.btn_clear)
 
-        self.drop_zone = FileDropPlaceholder("video_proc", "拖入视频或文件夹", detail="音频保存到「其它视频」")
-        cl.addWidget(self.drop_zone, 1)
+        self.drop_zone = _MediaDrop("点击选择视频，或拖入视频及文件夹")
+        self.drop_zone.clicked.connect(self._on_pick)
+        cl.addWidget(self.drop_zone)
 
         self.lbl_deps = _QuietLabel("")
         self.lbl_deps.setObjectName("ResultHint")
         self.lbl_deps.hide()
         cl.addWidget(self.lbl_deps)
 
-        row_act = QHBoxLayout()
-        row_act.setContentsMargins(0, 0, 0, 0)
-        row_act.setSpacing(8)
-        self.btn_pick = QPushButton("选择视频")
-        self.btn_stop = QPushButton("停下")
-        for btn in (self.btn_pick, self.btn_stop):
-            apply_std_button(btn)
-            btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.btn_pick.clicked.connect(self._on_pick)
-        self.btn_stop.clicked.connect(self._on_stop)
-        self.btn_stop.setEnabled(False)
-        row_act.addWidget(self.btn_pick, 1)
-        row_act.addWidget(self.btn_stop, 1)
-        cl.addLayout(row_act)
+        self.btn_replace = apply_medium_button(QPushButton("开始替换"))
+        self.btn_replace.clicked.connect(self._replace)
+        self.cancel_task = QAction("取消当前任务和排队任务", self)
+        self.cancel_task.triggered.connect(self._on_stop)
+        self.lbl_status.addAction(self.cancel_task)
+        self.lbl_status.setContextMenuPolicy(Qt.ActionsContextMenu)
         card_left.setMinimumWidth(0)
         card_left.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        left.addWidget(card_left, 1)
+        left.addWidget(card_left, 0)
+
+        self.replace_card = make_card("CardVideoProcSound")
+        self._func_cards.append(self.replace_card)
+        audio = QVBoxLayout(self.replace_card)
+        audio.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, 8)
+        audio.setSpacing(4)
+        actions = QWidget()
+        action_row = QHBoxLayout(actions)
+        action_row.setContentsMargins(0, 0, 0, 0)
+        action_row.setSpacing(8)
+        action_row.addWidget(self.sound.listen)
+        action_row.addWidget(self.btn_replace)
+        self._install_section_head(audio, "替换音频", actions)
+        audio.addWidget(self.sound)
+        self.sound_drop = _MediaDrop("点击选择或拖入音频、含声音的视频")
+        self.sound_drop.clicked.connect(lambda: self.sound.pick(False))
+        audio.addWidget(self.sound_drop)
+        self.replace_fade = QGraphicsOpacityEffect(self.replace_card)
+        self.replace_fade.setOpacity(.55)
+        self.replace_card.setGraphicsEffect(self.replace_fade)
+        left.addWidget(self.replace_card, 0)
 
         card_right = make_card("CardVideoProcRight")
         self._func_cards.append(card_right)
@@ -348,7 +457,7 @@ class PageVideoProc(QWidget):
         self.btn_open_dir = QPushButton("打开目录")
         apply_std_button(self.btn_open_dir)
         self.btn_open_dir.clicked.connect(self._open_save_dir)
-        self._install_section_head(cr, "音频", self.btn_open_dir)
+        self._install_section_head(cr, "处理结果", self.btn_open_dir)
 
         self.records_scroll = QScrollArea()
         self.records_scroll.setObjectName("VideoProcRecordsScroll")
@@ -356,7 +465,7 @@ class PageVideoProc(QWidget):
         self.records_scroll.setFrameShape(QFrame.NoFrame)
         self.records_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.records_scroll.setSizeAdjustPolicy(QAbstractScrollArea.AdjustIgnored)
-        self.records_scroll.setMinimumWidth(0)
+        self.records_scroll.setMinimumSize(0, 32)
         self.records_scroll.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         self.records_scroll.setAttribute(Qt.WA_StyledBackground, True)
         self.records_host = QWidget()
@@ -367,7 +476,7 @@ class PageVideoProc(QWidget):
         self.records_layout.setContentsMargins(0, 0, 0, 0)
         self.records_layout.setSpacing(6)
         self.records_layout.setAlignment(Qt.AlignTop)
-        self.lbl_empty = _QuietLabel("还没有音频")
+        self.lbl_empty = _QuietLabel("还没有处理结果")
         self.lbl_empty.setObjectName("ResultHint")
         self.lbl_empty.setAlignment(Qt.AlignCenter)
         self.records_layout.addWidget(self.lbl_empty)
@@ -401,7 +510,7 @@ class PageVideoProc(QWidget):
         self.log_list.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.log_list.setSizeAdjustPolicy(QAbstractScrollArea.AdjustIgnored)
         self.log_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._op_log_rows = 8
+        self._op_log_rows = 3
         cr.addWidget(self.log_list, 0)
         card_right.setMinimumWidth(0)
         card_right.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
@@ -424,7 +533,74 @@ class PageVideoProc(QWidget):
         self._col_host = body
         self._arm_drop_targets(self)
         self._style_op_log()
+        self.modes.button(1).toggled.connect(self._mode_changed)
+        self._mode_changed(False)
         self.refresh_theme()
+
+    def _replacing(self):
+        return self.modes.button(1).isChecked()
+
+    def _sync_controls(self):
+        idle = self._worker is None
+        active = self._replacing() and idle
+        self.mode.setEnabled(idle)
+        self.replace_card.setEnabled(active)
+        self.replace_fade.setEnabled(not self._replacing())
+        self.drop_zone.setEnabled(not self._replacing() or idle)
+        self.btn_clear.setEnabled(idle)
+        self.btn_replace.setEnabled(active and len(self.sound.seconds) == 2)
+        for row in self._rows:
+            row.use_video.setEnabled(active)
+            row.use_audio.setEnabled(active)
+
+    def _mode_changed(self, replacing):
+        self.lbl_fmt.setVisible(not replacing)
+        self.combo_fmt.setVisible(not replacing)
+        self.lbl_status.setMinimumHeight(30)
+        self.drop_zone.setText("点击选择或拖入原视频" if replacing else "点击选择视频，或拖入视频及文件夹")
+        if not replacing:
+            self.sound.stop_preview()
+            self._set_status("● 空闲", False)
+        self._sync_controls()
+        for row in self._rows:
+            row.use_video.setVisible(replacing)
+            row.use_audio.setVisible(replacing)
+        self._update_replace()
+
+    def _clear_selection(self):
+        if self._worker is None:
+            self.sound.clear_selection(include_audio=self._replacing())
+
+    def _update_replace(self):
+        has_file = bool(self.sound.paths[True] or (self._replacing() and self.sound.paths[False]))
+        self.btn_clear.setVisible(has_file)
+        self.btn_clear.setEnabled(self._worker is None)
+        tip = "清除已选视频和声音来源" if self._replacing() else "清除已选视频"
+        self.btn_clear.setToolTip(tip)
+        self.btn_clear.setAccessibleName(tip)
+        for video, zone in ((True, self.drop_zone), (False, self.sound_drop)):
+            zone.show_file(self.sound.paths[video], self.sound.seconds.get(video), video in self.sound.latest)
+        ready = len(self.sound.seconds) == 2
+        self.btn_replace.setEnabled(self._replacing() and ready and self._worker is None)
+        if self._replacing() and self._worker is None:
+            self._set_status("● 将替换原声，另存到「其它视频」" if ready else
+                             "● 选择视频和声音来源，或使用下方记录", False)
+
+    def _replace(self):
+        if not self._replacing() or self._worker or len(self.sound.seconds) != 2:
+            return
+        self.sound.stop_preview()
+        try:
+            folder = self._save_dir()
+        except (ExtractError, OSError) as exc:
+            self._log(str(exc))
+            return
+        worker = ReplaceJob(self.sound, folder, self)
+        if worker.mode == "short" and self.sound.seconds[False] < self.sound.seconds[True]:
+            self._log("按音频长度裁剪，画面将重新编码")
+        self._log("正在替换：" + os.path.basename(worker.src) + " ← " + os.path.basename(worker.sound))
+        self._set_status("正在替换音频…", True)
+        self._start_worker(worker)
 
     def _install_section_head(self, layout, title: str, trailing=None) -> None:
         head = QWidget()
@@ -499,12 +675,17 @@ class PageVideoProc(QWidget):
         if worker is not None:
             worker.request_stop()
             worker.wait(4000)
+        self.sound.shutdown()
 
     def refresh_theme(self, *_args):
         for title in self._theme_titles:
             restyle_card_title(title)
         for card in self._func_cards:
             restyle_card_frame(card)
+        self.btn_clear.setStyleSheet(
+            f"QToolButton{{background:transparent;border:none;color:{tk('text_mut')};font-size:20px;}}"
+            f"QToolButton:hover{{color:{tk('accent')};}}"
+        )
         self._paint_status(self._worker is not None)
         self.lbl_deps.setStyleSheet(f"color:{tk('err')}; font-size:12px;")
         self.lbl_empty.setStyleSheet(f"color:{tk('text_mut')}; font-size:12px;")
@@ -522,6 +703,14 @@ class PageVideoProc(QWidget):
     def _paint_status(self, busy: bool):
         color = tk("accent") if busy else tk("text_mut")
         self.lbl_status.setStyleSheet(f"color:{color}; font-size:13px;")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_op_log_row_h"):
+            rows = max(1, min(8, 1 + (event.size().height() - 510) // (2 * self._op_log_row_h)))
+            if rows != self._op_log_rows:
+                self._op_log_rows = rows
+                self.log_list.setFixedHeight(rows * self._op_log_row_h)
 
     def _style_op_log(self):
         lg = self.log_list
@@ -551,7 +740,7 @@ class PageVideoProc(QWidget):
             self.lbl_deps.hide()
             self.lbl_deps.setText("")
             return
-        self.lbl_deps.setText("还没有 ffmpeg，抽不了音频。")
+        self.lbl_deps.setText("还没有 ffmpeg，无法处理视频。")
         self.lbl_deps.show()
 
     def _set_status(self, text: str, busy: bool):
@@ -559,7 +748,8 @@ class PageVideoProc(QWidget):
         if getattr(self, "_status_busy", None) != bool(busy):
             self._status_busy = bool(busy)
             self._paint_status(self._status_busy)
-        self.btn_stop.setEnabled(busy)
+        self.cancel_task.setEnabled(busy)
+        self.lbl_status.setToolTip("右键取消任务" if busy else "")
 
     def _log(self, text: str):
         item = QListWidgetItem(text)
@@ -593,22 +783,41 @@ class PageVideoProc(QWidget):
         et = event.type()
         if et in (QEvent.DragLeave, QEvent.Drop):
             self.drop_zone.set_active(False)
+            self.sound_drop.set_active(False)
         if et not in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
             return super().eventFilter(obj, event)
         mime = event.mimeData() if hasattr(event, "mimeData") else None
         if mime is None or not mime.hasUrls():
             return super().eventFilter(obj, event)
+        over_audio = obj is self.replace_card or self.replace_card.isAncestorOf(obj)
+        if (over_audio and not self.replace_card.isEnabled()) or (self._replacing() and self._worker):
+            self.sound_drop.set_active(False)
+            self.drop_zone.set_active(False)
+            event.ignore()
+            return True
         if et == QEvent.Drop:
             paths = [url.toLocalFile() for url in mime.urls() if url.toLocalFile()]
             event.acceptProposedAction()
-            if paths:
+            if paths and self._replacing():
+                if self._worker is None:
+                    if len(paths) == 1 and obj is self.drop_zone and is_video_file(paths[0]):
+                        self.sound.select(True, paths[0])
+                    elif len(paths) == 1 and over_audio:
+                        self.sound.select(False, paths[0])
+                    else:
+                        self.sound.drop(paths)
+            elif paths:
                 self._enqueue(paths)
             return True
-        self.drop_zone.set_active(True)
+        self.sound_drop.set_active(over_audio)
+        self.drop_zone.set_active(not over_audio)
         event.acceptProposedAction()
         return True
 
     def _on_pick(self):
+        if self._replacing():
+            self.sound.pick(True)
+            return
         paths, _ = QFileDialog.getOpenFileNames(self, "选择视频", "", _VIDEO_FILTER)
         if paths:
             self._enqueue(paths)
@@ -653,33 +862,40 @@ class PageVideoProc(QWidget):
             self._set_status("● 空闲", busy=False)
             return
         src = self._queue.pop(0)
+        self.sound.select(True, src)
         name = os.path.basename(src)
         left = len(self._queue)
-        text = f"正在抽出：{name}"
+        text = "正在提取"
         if left:
             text += f" · 还剩 {left} 个"
         self._set_status(text, busy=True)
         self._log(f"正在抽出：{name}")
         worker = _ExtractJob(src, self._fmt(), folder, self)
+        self._start_worker(worker)
+
+    def _start_worker(self, worker):
         worker.tick.connect(self._on_tick)
         worker.ok.connect(self._on_ok)
         worker.bad.connect(self._on_bad)
         worker.finished.connect(self._on_finished)
         self._worker = worker
+        self._sync_controls()
         worker.start()
 
     def _on_tick(self, pct: int):
         worker = self._worker
         if worker is None:
             return
-        name = os.path.basename(worker.src)
+        if isinstance(worker, ReplaceJob):
+            self._set_status(f"正在替换音频  {pct}%", True)
+            return
         left = len(self._queue)
         tail = f" · 还剩 {left} 个" if left else ""
         if pct >= 0:
-            self._set_status(f"正在抽出：{name}  {pct}%{tail}", busy=True)
+            self._set_status(f"提取 {pct}%{tail}", busy=True)
 
     def _on_ok(self, _src: str, dest: str, note: str):
-        self._add_row(dest)
+        self._add_row(dest, _src, isinstance(self._worker, ReplaceJob))
         self._log(f"已保存到其它视频：{os.path.basename(dest)}")
         if note:
             self._log(note)
@@ -693,7 +909,9 @@ class PageVideoProc(QWidget):
     def _on_finished(self):
         worker = self._worker
         self._worker = None
+        self._sync_controls()
         if worker is not None:
+            worker.deleteLater()
             key = os.path.normcase(os.path.abspath(worker.src))
             self._queued.discard(key)
         if self._stop_all:
@@ -702,8 +920,9 @@ class PageVideoProc(QWidget):
             self._queue.clear()
             self._stop_all = False
             self._set_status("● 空闲", busy=False)
-            return
-        self._pump()
+        else:
+            self._pump()
+        self._update_replace()
 
     def _on_stop(self):
         if self._worker is None and not self._queue:
@@ -722,9 +941,21 @@ class PageVideoProc(QWidget):
         else:
             self._log("已停下")
 
-    def _add_row(self, path: str):
+    def _add_row(self, path: str, source: str, replaced: bool):
         row = _AudioRow(path, self.records_host)
+        row.use_video = apply_std_button(QPushButton("用视频" if replaced else "用原片"))
+        row.use_audio = apply_std_button(QPushButton("用声音"))
+        target = path if replaced else source
+        row.use_video.setToolTip(target)
+        row.use_video.clicked.connect(lambda: self.sound.select(True, target))
+        row.use_audio.clicked.connect(lambda: self.sound.select(False, path))
+        for btn in (row.use_video, row.use_audio):
+            row.layout().insertWidget(row.layout().count() - 1, btn)
+            btn.setVisible(self._replacing())
         self._arm_drop_targets(row)
         self._rows.append(row)
         self.lbl_empty.hide()
         self.records_layout.insertWidget(self.records_layout.count() - 1, row)
+        if replaced:
+            from PyQt5.QtCore import QTimer
+            QTimer.singleShot(0, lambda: self.records_scroll.ensureWidgetVisible(row))

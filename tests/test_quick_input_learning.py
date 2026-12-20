@@ -121,6 +121,19 @@ class LearningTests(unittest.TestCase):
         self.page.hide()
         self.assertFalse(kb.keys["a"].isDown())
 
+    def test_temp_english_width(self):
+        p = self.page
+        p.width_toggle.setChecked(True)
+        p.digit_width.setChecked(True)
+        p.temp_english.setChecked(True)
+        QTest.keyClicks(p.editor, "hello,")
+        p.keyboard.keys["5"].click()
+        p.soft_key(Qt.Key_1, "!", Qt.ShiftModifier)
+        p.width_toggle.setChecked(False)
+        p.keyboard.keys[","].click()
+        self.assertEqual(p.editor.toPlainText(), "hello，５！,")
+        self.assertTrue(p.temp_english.isChecked())
+
     def test_soft_keyboard_english_ends_at_boundary(self):
         kb = self.page.keyboard
         for right, end in ((True, Qt.Key_Space), (False, Qt.Key_Return)):

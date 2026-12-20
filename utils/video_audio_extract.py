@@ -290,8 +290,9 @@ def extract_audio(
                 try:
                     if proc.stdout is None:
                         return
-                    for raw in proc.stdout:
-                        lines.put(raw)
+                    with proc.stdout as stream:
+                        for raw in stream:
+                            lines.put(raw)
                 finally:
                     lines.put(None)
 

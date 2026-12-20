@@ -426,7 +426,6 @@ class _SoftKeyboard(QWidget):
         self._flashes = {}
         page.keys = {c: key for c, key in self.keys.items() if c.isalpha()}
         page.symbol_keys = {c: key for c, key in self.keys.items() if c in punctuation}
-        page.temp_english.toggled.connect(self._labels)
         page.digit_width.toggled.connect(self._labels)
         self.setStyleSheet("""
             #QuickKeyboard QPushButton { min-width:0; min-height:0; padding:0; margin:0;
@@ -497,8 +496,7 @@ class _SoftKeyboard(QWidget):
             if ch.isalpha():
                 continue
             symbol = self.shifted[ch] if shifted else ch
-            if not self.page.temp_english.isChecked():
-                symbol = self.page.symbol_output(symbol) if symbol in punctuation else self.page.typed_text(symbol)
+            symbol = self.page.symbol_output(symbol) if symbol in punctuation else self.page.typed_text(symbol)
             key.setText(symbol.replace("&", "&&"))
 
     def _type(self, ch):
@@ -1403,9 +1401,8 @@ class PageQuickInput(QWidget):
                     ctypes.windll.user32.GetKeyState(0xA0) & 0x8000)
             return False
         self.right_shift_tap = False
-        if self.temp_english.isChecked():
-            if key in _ENGLISH_END:
-                self.temp_english.setChecked(False)
+        if self.temp_english.isChecked() and key in _ENGLISH_END:
+            self.temp_english.setChecked(False)
             return False
         if key == Qt.Key_Tab and event.modifiers() == Qt.NoModifier:
             if not event.isAutoRepeat():
@@ -1415,6 +1412,14 @@ class PageQuickInput(QWidget):
             if self.code and not event.matches(QKeySequence.Copy):
                 self.refresh("")
             return False
+        if key == Qt.Key_6 and event.modifiers() & Qt.ShiftModifier and char == "6":
+            char = "^"
+        if self.temp_english.isChecked():
+            if char and char.isascii() and char.isdigit():
+                return self.insert_full_width(char)
+            if not char or char not in punctuation:
+                return False
+            return self._insert_symbol(char)
         # 不依据光标前的内容猜测语言。Shift 必须实际输入大写字母。
         if _shift_upper(event):
             if self.code:
@@ -1434,19 +1439,10 @@ class PageQuickInput(QWidget):
         if self.words and key == Qt.Key_Space:
             self.choose(0)
             return True
-        if key == Qt.Key_6 and event.modifiers() & Qt.ShiftModifier and char == "6":
-            char = "^"
         if char and char in punctuation:
             if self.code:
                 self.commit(self.words[self.offset] if self.words else self.typed_text(self.code), learn=bool(self.words))
-            original = self.symbol_output(char)
-            self.symbol_memory_context = self.symbol_context(char)
-            self.input_activity(len(original))
-            self.editor.insertPlainText(original)
-            self.symbol_target = (char, original, self.editor.textCursor().position(),
-                                  self.editor.document().revision())
-            self.update_similar()
-            return True
+            return self._insert_symbol(char)
         if char and char.isascii() and char.isalpha():
             self.input_activity()
             self.refresh(self.code + char.lower())
@@ -1478,6 +1474,16 @@ class PageQuickInput(QWidget):
             return False
         else:
             return False
+        return True
+
+    def _insert_symbol(self, char):
+        original = self.symbol_output(char)
+        self.symbol_memory_context = self.symbol_context(char)
+        self.input_activity(len(original))
+        self.editor.insertPlainText(original)
+        self.symbol_target = (char, original, self.editor.textCursor().position(),
+                              self.editor.document().revision())
+        self.update_similar()
         return True
 
     def insert_full_width(self, text):
