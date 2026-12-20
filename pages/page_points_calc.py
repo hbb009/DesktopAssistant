@@ -768,6 +768,12 @@ class PagePointsCalc(QWidget):
         r = self._parse_rate_text(rate if rate is not None else None)
         try:
             from utils.user_prefs import load_user_prefs, save_user_prefs, default_prefs
+            host = self.window()
+            if hasattr(host, "_queue_user_prefs") and hasattr(host, "_user_prefs"):
+                host._user_prefs.setdefault("points_calc", {}).update(
+                    rate=round(r, 6), currency=self._currency or "CNY")
+                host._queue_user_prefs()
+                return
             prefs, _ = load_user_prefs()
             # 保证段存在
             if not isinstance(prefs.get("points_calc"), dict):

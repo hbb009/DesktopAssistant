@@ -21,6 +21,7 @@ from copy import deepcopy
 from typing import Any, Dict, Optional, Tuple
 
 from utils.logger import get_logger
+from utils.prefs_writer import PrefsWriter
 from utils.prefs_secrets import protect_api_keys, unlock_api_keys
 
 log = get_logger(__name__)
@@ -812,7 +813,7 @@ def load_user_prefs() -> Tuple[Dict[str, Any], bool]:
         return default_prefs(), True
 
 
-def save_user_prefs(prefs: Dict[str, Any]) -> bool:
+def _write_user_prefs(prefs: Dict[str, Any], *, passive=False) -> bool:
     """原子写入 userdata/user.txt。成功返回 True。"""
     path = user_file_path()
     try:
@@ -838,12 +839,25 @@ def save_user_prefs(prefs: Dict[str, Any]) -> bool:
         except Exception:
             pass
         from utils.photo_viewer_cfg import external_auto_fit, note_saved_auto_fit, prefs_file_lock
-        with prefs_file_lock(path):
+        with prefs_file_lock(path) as guard:
+            if not guard.held:
+                raise TimeoutError("user.txt lock busy")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    previous = f.read()
+            except (FileNotFoundError, UnicodeError):
+                previous = ""
             # 看图窗口按 / 改过自适应时，这次保存沿用磁盘上的新值。
             try:
                 pv = payload.get("photo_viewer")
                 if isinstance(pv, dict):
-                    adopted = external_auto_fit(pv.get("auto_fit", True))
+                    # Passive snapshots may predate a viewer change or its queued Qt acknowledgement.
+                    # Explicit changes to the viewer checkbox use the synchronous save path.
+                    if passive:
+                        saved = json.loads(previous) if previous else {}
+                        adopted = (saved.get("photo_viewer") or {}).get("auto_fit")
+                    else:
+                        adopted = external_auto_fit(pv.get("auto_fit", True))
                     if adopted is not None:
                         pv["auto_fit"] = bool(adopted)
                         if isinstance(prefs, dict):
@@ -855,14 +869,15 @@ def save_user_prefs(prefs: Dict[str, Any]) -> bool:
             except Exception:
                 log.exception("合并看图自适应失败")
             protect_api_keys(payload)
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-                f.write("\n")
-            os.replace(tmp, path)
+            data = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+            if previous != data:
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(data)
+                os.replace(tmp, path)
         try:
             pv = payload.get("photo_viewer")
-            if isinstance(pv, dict):
+            if not passive and isinstance(pv, dict):
                 note_saved_auto_fit(pv.get("auto_fit", True))
         except Exception:
             log.exception("记下看图自适应失败")
@@ -871,3 +886,10 @@ def save_user_prefs(prefs: Dict[str, Any]) -> bool:
     except Exception:
         log.exception("保存 user.txt 失败 path=%s", path)
         return False
+
+prefs_writer = PrefsWriter(_write_user_prefs, lambda p: _write_user_prefs(p, passive=True))
+
+
+def save_user_prefs(prefs: Dict[str, Any]) -> bool:
+    """Explicit saves wait for prior writes and report actual disk success."""
+    return prefs_writer.submit(prefs)

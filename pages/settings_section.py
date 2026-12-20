@@ -1357,7 +1357,10 @@ class SettingsSection(QWidget):
             "prev_prog": dict(getattr(self, "_md_prev", {}) or {}),
             "assoc_blocked": list(getattr(self, "_md_blocked", []) or []),
         }
-        save_user_prefs(cur)
+        if hasattr(self._mw, "_queue_user_prefs"):
+            self._mw._queue_user_prefs()
+        else:
+            save_user_prefs(cur)
 
     def _persist_md_reader(self):
         if self._loading or self._mw is None:

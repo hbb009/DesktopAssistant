@@ -138,7 +138,8 @@ def _acc_int(acc, index, child):
     try:
         _method(acc, index, VARIANT, ctypes.POINTER(VARIANT))(acc, child, ctypes.byref(out))
     except OSError:
-        return None
+        oleaut32.VariantClear(ctypes.byref(out))
+        raise
     value = out.val & 0xFFFFFFFF if out.vt == VT_I4 else None
     oleaut32.VariantClear(ctypes.byref(out))
     return value
@@ -158,14 +159,16 @@ def msaa_focus(hwnd):
             try:
                 _method(current, 18, ctypes.POINTER(VARIANT))(current, ctypes.byref(out))
             except OSError:
-                break
+                oleaut32.VariantClear(ctypes.byref(out))
+                raise
             if out.vt == VT_DISPATCH and out.val:
                 nxt = ctypes.c_void_p()
                 try:
                     _method(out.val, 0, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
                         out.val, ctypes.byref(IID_IAccessible), ctypes.byref(nxt))
                 except OSError:
-                    nxt = ctypes.c_void_p()
+                    oleaut32.VariantClear(ctypes.byref(out))
+                    raise
                 oleaut32.VariantClear(ctypes.byref(out))
                 if not nxt.value or nxt.value == current:
                     _release(nxt.value)
@@ -360,6 +363,9 @@ def probe_caret(hwnd=None, *, native_only=False):
         return result  # Chromium 以 UIA 为准；MSAA 的 accFocus 在网页里会误报（焦点不在输入框也返回 text）
     try:
         found = msaa_focus(render or focus)
+    except OSError:
+        # A disconnected target cannot establish password/read-only state.
+        raise
     except Exception:
         found = None
     if found:
@@ -379,12 +385,13 @@ def probe_caret(hwnd=None, *, native_only=False):
 
 
 class _FocusWorker:
-    """在独立的 COM 多线程单元查询焦点。同时只跑一个请求，不排队。
+    """在工作线程调度焦点检测子进程。同时只跑一个请求，不排队。
 
     同一个窗口查完后可以立刻再用，直到 invalidate。超时返回后，晚到的结果
     不会拿去回答另一个窗口。
     """
-    def __init__(self):
+    def __init__(self, helper=None):
+        self.helper = helper
         self.jobs = queue.SimpleQueue()
         self.busy = threading.Lock()
         self.state = threading.Lock()
@@ -394,33 +401,32 @@ class _FocusWorker:
         self.thread.start()
 
     def _run(self):
-        initialized = ole32.CoInitializeEx(None, 0) in (0, 1)
         try:
-            if initialized:
+            if self.helper:
                 try:
-                    _uia_client()
-                except OSError:
-                    _uia.ptr = 0
+                    self.helper.start()
+                except Exception:
+                    self.helper.close()
+                    logging.exception("焦点检测预热失败")
             while True:
                 request = self.jobs.get()
                 if request is None:
                     return
                 hwnd, reply, ready, token = request
                 try:
-                    if initialized:
-                        reply.append(probe_caret(hwnd))
+                    result = self.helper.probe(hwnd) if self.helper else probe_caret(hwnd)
+                    with self.state:
+                        if token == self._token and result:
+                            self._cache = (hwnd, result)
+                            reply.append(result)
                 except Exception:
                     logging.exception("急速输入法焦点检测失败")
                 finally:
-                    with self.state:
-                        if token == self._token and reply:
-                            self._cache = (hwnd, reply[0])
                     self.busy.release()
                     ready.set()
         finally:
-            if initialized:
-                _release(getattr(_uia, "ptr", None))
-                ole32.CoUninitialize()
+            if self.helper:
+                self.helper.close()
 
     def invalidate(self):
         """焦点换了，丢掉已经查到的结果。正在跑的那次结果也不会再被使用。"""
@@ -449,6 +455,7 @@ class _FocusWorker:
         return reply[0] if reply else {}
 
     def stop(self):
+        self.invalidate()
         self.jobs.put(None)
 
 
@@ -698,7 +705,8 @@ class KeyboardComposer(QObject):
         if not self.mouse_hook or len(self.events) != 2:
             self.stop()
             raise RuntimeError("无法监听鼠标或焦点变化，急速输入法已关闭。")
-        self._focus_worker = _FocusWorker()
+        from utils.focus_process import FocusProcess
+        self._focus_worker = _FocusWorker(FocusProcess())
         self.layout_timer.start()
         self._check_layout()
         return True

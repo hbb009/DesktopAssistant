@@ -12,6 +12,10 @@ import ctypes
 # Windows 上 QApplication/Qt DLL 与 ctranslate2 同进程会 access violation。
 # 开发：python -m utils.whisper_job <meta.json>
 # 打包：mainv921.exe --whisper-job <meta.json>
+if sys.argv[1:2] == ["--focus-probe"]:
+    from utils.focus_process import serve
+    raise SystemExit(serve(int(sys.argv[2])))
+
 if "--qwen-voice-job" in sys.argv:
     from utils.qwen_voice_job import main as _qwen_voice_main
     raise SystemExit(_qwen_voice_main(sys.argv[sys.argv.index("--qwen-voice-job") + 1]))
@@ -431,6 +435,9 @@ def _log_heartbeat():
 
 def _on_about_to_quit():
     try:
+        from utils.user_prefs import prefs_writer
+        if not prefs_writer.idle.wait(5):
+            log.warning("退出时仍有配置写入未完成")
         log.info("即将退出 aboutToQuit")
     except Exception:
         pass
@@ -567,7 +574,14 @@ if __name__ == "__main__":
     app.installEventFilter(_BlockHoverToolTip(app))
     _patch_windows_fonts(app)
     try:
+        try:
+            from utils.ui_watchdog import UiWatchdog
+            app._ui_watchdog = UiWatchdog(app)
+        except Exception:
+            log.exception("UI watchdog unavailable")
         win = MainWindow()
+        if hasattr(app, "_ui_watchdog"):
+            app._ui_watchdog.page = type(win.stack.currentWidget()).__name__
         win.show()
         try:
             _install_close_trace(app, win)

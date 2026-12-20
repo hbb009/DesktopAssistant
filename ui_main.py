@@ -35,7 +35,7 @@ from styles.side_nav_icons import (
     paint_header_clock_icon, paint_header_bubble_icon, paint_header_rename_icon,
 )
 from utils.user_prefs import (
-    load_user_prefs, save_user_prefs, default_prefs, DEFAULT_SIDE_SECTIONS as _SIDE_SECTIONS,
+    load_user_prefs, save_user_prefs, prefs_writer, default_prefs, DEFAULT_SIDE_SECTIONS as _SIDE_SECTIONS,
     fill_missing_side_keys,
 )
 from utils.logger import get_logger
@@ -1801,6 +1801,7 @@ class SideMenuButton(QPushButton):
 
 
 class MainWindow(GlassWindow):
+    _prefs_saved = pyqtSignal(object, object)
     _yun_station_ready = pyqtSignal()
 
     def __init__(self):
@@ -2342,7 +2343,8 @@ class MainWindow(GlassWindow):
 
         self._prefs_timer = QTimer(self)
         self._prefs_timer.setSingleShot(True)
-        self._prefs_timer.timeout.connect(self._save_user_prefs)
+        self._prefs_saved.connect(self._on_prefs_saved, Qt.QueuedConnection)
+        self._prefs_timer.timeout.connect(self._queue_user_prefs)
         self._wire_user_prefs_autosave()
         self._load_user_prefs()
         try:
@@ -2869,6 +2871,9 @@ class MainWindow(GlassWindow):
         if self.stack.currentIndex() != index:
             self._end_points_record_edit()
         self.stack.setCurrentIndex(index)
+        monitor = getattr(QApplication.instance(), "_ui_watchdog", None)
+        if monitor:
+            monitor.page = type(self.stack.currentWidget()).__name__
         self._highlight(btn)
         self.top_title.setText(self._title_for(self.stack.currentWidget()))
         # 切页后 currentWidget() 变了，_CurrentOnlyStack 的 sizeHint 也该跟着变——
@@ -5840,6 +5845,22 @@ class MainWindow(GlassWindow):
             log.exception("记录子分页失败")
         return prefs
 
+    def _queue_user_prefs(self):
+        if getattr(self, "_data_backup_worker", None) or getattr(self, "_data_restore_pending", False):
+            return
+        try:
+            started = time.perf_counter()
+            prefs_writer.submit(self._collect_user_prefs(), self._prefs_saved.emit)
+            elapsed = time.perf_counter() - started
+            if elapsed >= .05:
+                log.warning("UI preferences snapshot %.0fms", elapsed * 1000)
+        except Exception:
+            log.exception("提交配置保存失败")
+
+    def _on_prefs_saved(self, version, snapshot):
+        if version == prefs_writer.version and not self._prefs_timer.isActive():
+            self._sync_auto_fit_after_save(snapshot)
+
     def _save_user_prefs(self):
         try:
             prefs = self._collect_user_prefs()
@@ -5858,6 +5879,8 @@ class MainWindow(GlassWindow):
         if not isinstance(pv, dict) or "auto_fit" not in pv:
             return
         on = bool(pv.get("auto_fit", True))
+        from utils.photo_viewer_cfg import note_saved_auto_fit
+        note_saved_auto_fit(on)
         live = getattr(self, "_user_prefs", None)
         if isinstance(live, dict):
             live_pv = live.get("photo_viewer")
@@ -6299,7 +6322,7 @@ class MainWindow(GlassWindow):
             log.exception("恢复粘贴复制记录失败")
 
         # 首次建档 / 无效重建 / 已有文件补全新字段：都写一份当前快照
-        self._save_user_prefs()
+        self._queue_user_prefs()
 
     def _apply_pre_dl_auto_from_prefs(self, prefs=None, *, persist: bool = False):
         """按 user.txt 恢复预下载开关。"""
@@ -6990,7 +7013,7 @@ class MainWindow(GlassWindow):
         if lbl is not None:
             lbl.setText(new)
         try:
-            self._save_user_prefs()
+            self._queue_user_prefs()
         except Exception:
             log.exception("保存分类名称失败")
 
@@ -7396,7 +7419,7 @@ class MainWindow(GlassWindow):
             if prefs is None:
                 return
             prefs.setdefault("ui", {})["side_order"] = list(self._side_order)
-            self._save_user_prefs()
+            self._queue_user_prefs()
         except Exception:
             log.exception("保存侧栏顺序失败")
 
@@ -7814,7 +7837,9 @@ class MainWindow(GlassWindow):
                 message_box_warn(parent, "导入本地数据", "后台任务仍在运行，请停止后重试。")
                 return
             self._prefs_timer.stop()
-            self._save_user_prefs()
+            if not self._save_user_prefs():
+                message_box_critical(parent, "导入失败", "无法保存当前设置。")
+                return
             local = self._collect_user_prefs()
             roots = self._local_data_roots()
 
@@ -7886,6 +7911,10 @@ class MainWindow(GlassWindow):
         if reply != QMessageBox.Yes:
             return
 
+        if not prefs_writer.idle.wait(5):
+            message_box_critical(parent, "重置失败", "配置仍在写入，请稍后重试。")
+            return
+        self._prefs_timer.stop()
         from utils.logger import resume_file_logging
 
         cleared, errors = [], []

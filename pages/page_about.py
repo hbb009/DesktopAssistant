@@ -2710,8 +2710,10 @@ class PageAbout(QWidget):
             ca["whitelist"] = self.export_whitelist()
 
             self._mw._user_prefs = new_prefs
-            save_user_prefs(new_prefs)
-            log.info("关于页设置已落盘")
+            if hasattr(self._mw, "_queue_user_prefs"):
+                self._mw._queue_user_prefs()
+            else:
+                save_user_prefs(new_prefs)
         except Exception:
             log.exception("关于页保存设置失败")
 

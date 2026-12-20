@@ -386,7 +386,9 @@ def write_auto_fit(on: bool) -> bool:
     path = _user_file()
     on = bool(on)
     try:
-        with prefs_file_lock(path):
+        with prefs_file_lock(path) as guard:
+            if not guard.held:
+                return False
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     raw = f.read()
