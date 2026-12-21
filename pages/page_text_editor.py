@@ -1036,6 +1036,25 @@ class PageTextEditor(QWidget):
         self.editor.textChanged.connect(self._on_editor_text_changed)
         cve.addWidget(self.editor, 1)
 
+        self.editor_status = QWidget()
+        status_row = QHBoxLayout(self.editor_status)
+        status_row.setContentsMargins(0, 4, 0, 0)
+        status_row.setSpacing(0)
+        self.status_position, self.status_selection, self.status_total = QLabel(), QLabel(), QLabel()
+        for label, alignment in ((self.status_position, Qt.AlignLeft),
+                                 (self.status_selection, Qt.AlignHCenter),
+                                 (self.status_total, Qt.AlignRight)):
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            label.setFixedHeight(20)
+            label.setAlignment(alignment | Qt.AlignVCenter)
+            status_row.addWidget(label, 1)
+        self._style_editor_status()
+        cve.addWidget(self.editor_status)
+        self.editor.textChanged.connect(self._update_character_count)
+        self.editor.cursorPositionChanged.connect(self._update_editor_status)
+        self.editor.selectionChanged.connect(self._update_editor_status)
+        self._update_character_count()
+
         row_edit_btn = QHBoxLayout()
         row_edit_btn.setSpacing(_TEXT_ACTION_SPACING)
         self.chk_tr_selection = QCheckBox("选中文本")
@@ -1435,6 +1454,27 @@ class PageTextEditor(QWidget):
         self._redo_stack.clear()
         self._refresh_undo_btns()
 
+    def _style_editor_status(self):
+        self.editor_status.setObjectName("EditorStatus")
+        self.editor_status.setStyleSheet(
+            f"#EditorStatus {{background:transparent; border-top:1px solid {tk('border')};}}"
+            f"#EditorStatus QLabel {{background:transparent; border:none; color:{tk('text_mut')}; font-size:12px;}}"
+        )
+
+    def _update_character_count(self):
+        # Qt 的位置按 UTF-16 计数。按正文字符统计，避免把一个 emoji 算成两个。
+        self.status_total.setText(f"{len(self.editor.toPlainText())} 个字符   |   UTF-8")
+        self._update_editor_status()
+
+    def _update_editor_status(self):
+        cursor = self.editor.textCursor()
+        prefix = QTextCursor(cursor)
+        prefix.clearSelection()
+        prefix.movePosition(QTextCursor.StartOfBlock, QTextCursor.KeepAnchor)
+        line, column = cursor.blockNumber() + 1, len(prefix.selectedText()) + 1
+        self.status_position.setText(f"行 {line}，列 {column}")
+        self.status_selection.setText(f"已选 {len(cursor.selectedText())} 个字符" if cursor.hasSelection() else "")
+
     def _on_editor_text_changed(self):
         if self._suspend_history:
             return
@@ -1529,6 +1569,7 @@ class PageTextEditor(QWidget):
         self.btn_redo.setIcon(make_glyph_icon("↷", px=22, color=tk("text")))
 
     def refresh_theme(self, *_):
+        self._style_editor_status()
         self._restyle_tool_tabs()
         for t in self._theme_titles:
             restyle_card_title(t)

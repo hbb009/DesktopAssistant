@@ -10,11 +10,11 @@ from PyQt5.QtGui import QRegion, QInputMethodEvent, QKeyEvent, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication, QGroupBox, QDialog, QFileDialog, QFormLayout, QFrame, QLineEdit,
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSizePolicy,
-    QSplitter, QToolButton, QVBoxLayout, QWidget,
+    QGridLayout, QScrollArea, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 
 from styles.file_drop import file_drop_style
-from styles.style_all import tk, theme
+from styles.style_all import apply_medium_button, tk, theme
 from styles.tool_widgets import ToolSwitch
 from styles.glass_window import DragBar, TitleStrip, _apply_backdrop
 from PyQt5.QtGui import QColor, QPainter, QPen
@@ -343,6 +343,104 @@ class WordListDrop(QFrame):
         self.update()
 
 
+class CodeCards(QWidget):
+    """每张卡只保存一个编码。超过一行时可以滚动。"""
+    def __init__(self):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget {background:transparent; border:none;}")
+        body = QWidget()
+        self.grid = QGridLayout(body)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(4)
+        self.grid.setAlignment(Qt.AlignTop)
+        self.scroll.setFixedHeight(134)
+        for column in range(3):
+            self.grid.setColumnStretch(column, 1)
+        self.scroll.setWidget(body)
+        row.addWidget(self.scroll, 1)
+        self.plus = button("＋", lambda: self.append(""))
+        self.plus.setObjectName("CodePlus")
+        self.plus.setToolTip("添加编码")
+        self.plus.setAutoDefault(False)
+        row.addWidget(self.plus, 0, Qt.AlignTop)
+        self.cards = []
+        self._layout_cards()
+
+    def _layout_cards(self):
+        for i, card in enumerate(self.cards):
+            self.grid.addWidget(card, i // 3, i % 3)
+        rows = max(1, (len(self.cards) + 2) // 3)
+        self.scroll.widget().setMinimumHeight(rows * 34 - 4)
+
+    def append(self, code):
+        card = QFrame()
+        card.setObjectName("CodeCard")
+        card.setFixedHeight(30)
+        line = QHBoxLayout(card)
+        line.setContentsMargins(1, 1, 1, 1)
+        line.setSpacing(0)
+        field = QLineEdit(code)
+        field.setObjectName("CodeValue")
+        field.setAcceptDrops(False)
+        field.setPlaceholderText("编码")
+        field.setAccessibleName("输入编码")
+        field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        field.setToolTip(code)
+        field.textChanged.connect(field.setToolTip)
+        field.setCursorPosition(0)
+        line.addWidget(field, 1)
+        remove = button("×", lambda: self.remove(card))
+        remove.setObjectName("CodeRemove")
+        remove.setToolTip("删除此编码")
+        remove.setAutoDefault(False)
+        line.addWidget(remove)
+        self.cards.append(card)
+        self._layout_cards()
+        if not code:
+            field.setFocus()
+            self.grid.activate()
+            bar = self.scroll.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+    def remove(self, card):
+        self.cards.remove(card)
+        self.grid.removeWidget(card)
+        card.hide()
+        card.deleteLater()
+        self._layout_cards()
+
+    def clear(self):
+        for card in self.cards[:]:
+            self.remove(card)
+
+    def set_codes(self, codes):
+        self.clear()
+        for code in codes:
+            self.append(code)
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def values(self):
+        codes = []
+        for card in self.cards:
+            field = card.findChild(QLineEdit)
+            code = field.text().strip().lower()
+            if not (code.isascii() and code.isalpha() and len(code) <= 64):
+                field.setFocus()
+                raise ValueError("每张编码卡请填写 1 至 64 个英文字母，空卡可点 × 删除。")
+            if code not in codes:
+                codes.append(code)
+        if not codes:
+            raise ValueError("请点 ＋ 添加至少一个编码。")
+        return codes
+
+
 class WordDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
@@ -628,9 +726,21 @@ class PageQuickInput(QWidget):
             label.setMinimumWidth(label.fontMetrics().horizontalAdvance(sample) + 2)
             label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             stats.addWidget(label)
+        self.edit_button = apply_medium_button(QPushButton("编辑"))
+        self.edit_button.setEnabled(False)
+        self.edit_button.setStyleSheet(
+            "QPushButton { min-width:39px; max-width:39px; padding:0 12px; background-color: #f6c84e; color: #342600; border: 1px solid #ad8017; }"
+            "QPushButton:hover { background-color: #ffdb72; }"
+            "QPushButton:pressed { background-color: #e6b539; }"
+            "QPushButton:disabled { background-color: #e4d8b5; color: #70664b; }"
+        )
+        self.edit_button.setFocusPolicy(Qt.NoFocus)
+        self.edit_button.setToolTip("将输入内容移到文本编辑末尾")
+        self.edit_button.clicked.connect(self.send_text)
+        button_row.addWidget(self.edit_button, 0, Qt.AlignVCenter)
         self.add_word_button = add_word = QToolButton()
         add_word.setObjectName("QuickWords")
-        add_word.setText("＋ 词库")
+        add_word.setText("词库")
         add_word.setCursor(Qt.PointingHandCursor)
         add_word.setFocusPolicy(Qt.NoFocus)
         add_word.clicked.connect(self.add_word_dialog)
@@ -768,7 +878,7 @@ class PageQuickInput(QWidget):
             f"QLabel#QuickKey {{color:{tk('text_mut')}; background:{tk('input_bg')};"
             f"border:1px solid {tk('border')}; border-radius:5px; padding:1px 5px; font-size:12px;}}"
             "QToolButton#QuickWords {"
-            "min-width:0; padding:5px 10px; border-radius:8px; font-size:14px; font-weight:600;"
+            "min-width:39px; max-width:39px; min-height:27px; max-height:27px; padding:0 12px; border-radius:7px; font-size:13px; font-weight:600;"
             f"color:{tk('text')}; background:{tk('input_bg')}; border:1px solid {tk('border')};}}"
             "QFrame#QuickSwitchPanel QLabel#QuickSwitchName {font-size:12px;}"
             "QFrame#QuickSwitchPanel QLabel#QuickKey {padding:0 4px; font-size:11px;}"
@@ -801,6 +911,7 @@ class PageQuickInput(QWidget):
         return "".join(converted)
 
     def update_count(self):
+        self.edit_button.setEnabled(not self.editor.document().isEmpty())
         self.count.setText(f"{len(self.editor.toPlainText()) + self.external_count} 字")
 
     def external_commit(self, delta):
@@ -1090,7 +1201,7 @@ class PageQuickInput(QWidget):
         dialog.setObjectName("QuickWordDialog")
         dialog.setMinimumWidth(520)
         layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(18, 8, 18, 15)
+        layout.setContentsMargins(18, 8, 18, 16)
         layout.setSpacing(9)
         header = DragBar(dialog)
         row = QHBoxLayout(header)
@@ -1117,50 +1228,60 @@ class PageQuickInput(QWidget):
                         padding:5px 9px;min-height:19px;selection-background-color:#377ade;}}
             QLineEdit:focus {{border-color:#549bff;}}
             QLineEdit:disabled, QPushButton:disabled, QLabel#WordListPath {{color:{tk('text_mut')};}}
-            QPushButton {{background:{face};border:1px solid {edge};border-radius:14px;
-                          padding:4px 15px;min-height:20px;min-width:0;}}
+            QPushButton {{background:{face};border:1px solid {edge};border-radius:7px;
+                          padding:0 3px;min-height:27px;max-height:27px;font-size:13px;font-weight:600;}}
+            QPushButton[wordAction="true"] {{min-width:57px;max-width:57px;}}
             QPushButton:hover {{background:rgba(100,150,230,65);}}
             QPushButton[primary="true"]:enabled {{background:#1675e7;color:white;}}
             QPushButton[primary="true"]:hover {{background:#318afa;}}
             QPushButton:pressed {{background:#155bbe;}}
+            QFrame#CodeCard {{background:{field_bg};border:1px solid {edge};border-radius:8px;}}
+            QLineEdit#CodeValue {{background:transparent;border:none;padding:0 3px;min-width:0;min-height:26px;}}
+            QLineEdit#CodeValue:focus {{background:rgba(66,139,245,35);}}
+            QPushButton#CodeRemove, QPushButton#CodePlus {{padding:0;min-width:26px;max-width:26px;
+                min-height:26px;max-height:26px;border:none;border-radius:7px;font-size:15px;background:transparent;}}
+            QPushButton#CodeRemove:hover {{background:#cb4949;color:white;}}
+            QPushButton#CodePlus {{min-width:29px;max-width:29px;min-height:29px;max-height:29px;
+                background:#1675e7;color:white;}}
+            QPushButton#CodePlus:hover {{background:#318afa;}}
+            QPushButton#WordClose {{background:#f59a38;color:#382000;border:1px solid #cb701b;}}
+            QPushButton#WordClose:hover {{background:#ffb55c;}}
+            QPushButton#WordClose:pressed {{background:#e78526;}}
             QFrame#WordListDrop {{{file_drop_style("quick_input")}}}
             QFrame#WordListDrop[dropping="true"] {{{file_drop_style("quick_input", active=True)}}}
         """)
-        add_box, edit_box = QGroupBox("加新词"), QGroupBox("修改词条")
+        add_box = QGroupBox("添加或修改词条")
         file_box = QGroupBox("从文件加词")
         layout.addWidget(add_box)
         layout.addWidget(file_box)
-        layout.addWidget(edit_box)
         file_layout = QVBoxLayout(file_box)
         drop = WordListDrop()
         file_layout.addWidget(drop)
-        add_form, edit_form = QFormLayout(add_box), QFormLayout(edit_box)
-        term, original, replacement = (WordEntry(self) for _ in range(3))
-        add_codes, edit_codes = QLineEdit(), QLineEdit()
-        for field in (term, original, replacement, add_codes, edit_codes):
+        add_form = QFormLayout(add_box)
+        add_form.setHorizontalSpacing(14)
+        add_form.setVerticalSpacing(7)
+        add_form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        term = WordEntry(self)
+        add_codes = CodeCards()
+        for field in (term, add_codes):
             field.setAcceptDrops(False)
-        term.setPlaceholderText("粘贴或输入新词")
-        original.setPlaceholderText("输入要修改的原词")
-        add_codes.setPlaceholderText("自动生成全拼、简拼和五笔，可修改")
-        add_form.addRow("新词", term)
+        term.setPlaceholderText("输入新词或查找已有词条")
+        add_codes.setObjectName("NewWordCodes")
+        add_form.addRow("词语", term)
         add_form.addRow("输入编码", add_codes)
-        edit_form.addRow("原词", original)
-        edit_form.addRow("词语", replacement)
-        edit_form.addRow("输入编码", edit_codes)
         feedback = QLabel()
         feedback.setObjectName("QuickWordFeedback")
-        feedback.setWordWrap(True)
+        feedback.setWordWrap(False)
         feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        feedback.setMaximumHeight(72)
-        layout.insertWidget(layout.indexOf(edit_box), feedback)
-        feedback.hide()
+        feedback.setFixedHeight(29)
+        feedback.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        feedback.setTextFormat(Qt.PlainText)
         changed = False
         file_note = {"text": "", "kind": ""}
 
         def paint_feedback(text, kind):
             color = {"ok": tk("ok"), "warn": tk("warn"), "err": tk("err")}.get(kind, tk("text"))
-            feedback.setVisible(bool(text))
-            feedback.setText(text)
+            feedback.setText(" ".join(text.splitlines()))
             feedback.setToolTip(text)
             feedback.setStyleSheet(
                 f"QLabel#QuickWordFeedback {{ color:{color}; background:transparent; }}")
@@ -1173,11 +1294,18 @@ class PageQuickInput(QWidget):
 
         def show_import(name, result, on_drop_zone=True):
             short, full, kind = word_import_notice(name, result)
-            file_note["text"] = full
-            file_note["kind"] = kind
+            note = full
             if on_drop_zone:
                 drop.set_result(short, kind, full)
-            paint_feedback(full, kind)
+                if result.get("capped"):
+                    note = f"「{name}」仅处理了前 {result.get('limit', 10000)} 个词。"
+                elif result.get("failed"):
+                    note = f"「{name}」{result['failed'][0]}"
+                else:
+                    note = f"已处理「{name}」。"
+            file_note["text"] = note
+            file_note["kind"] = kind
+            paint_feedback(note, kind)
 
         def use_file(path):
             nonlocal changed
@@ -1226,17 +1354,10 @@ class PageQuickInput(QWidget):
 
         def lookup(text):
             word = text.strip()
-            codes = self.engine.entry_codes(word)
-            replacement.setText(word if codes else "")
-            edit_codes.setText(" ".join(codes))
-            replacement.setEnabled(bool(codes))
-            edit_codes.setEnabled(bool(codes))
-            modify.setEnabled(bool(codes))
-            if word and not codes:
-                paint_feedback("未找到这个词", "warn")
-            elif file_note["text"]:
-                paint_feedback(file_note["text"], file_note["kind"])
-            else:
+            codes = self.engine.custom_codes(word) or self.engine.entry_codes(word)
+            add.setText("保存修改" if codes else "加入词库")
+            add_codes.set_codes(codes or self.engine.suggested_codes(word))
+            if word:
                 paint_feedback("", "")
 
         def take_list(text, name):
@@ -1247,71 +1368,62 @@ class PageQuickInput(QWidget):
             term.clear()
             add_codes.clear()
 
-        def save(editing):
+        def save():
             nonlocal changed
-            word = ""
-            if not editing:
-                action, value = add_box_action(term.text(), file_note["text"])
-                if action == "file":
-                    term.clear()
-                    add_codes.clear()
-                    use_file(value)
-                    return
-                if action == "list":
-                    take_list(value, "输入的词")
-                    return
-                if action == "keep":
-                    paint_feedback(file_note["text"], file_note["kind"])
-                    return
-                if action == "empty":
-                    paint_feedback("「新词」是空的。加一个词就写在这里；很多词请用上面的文件区，拖入后这里会显示加入了多少。", "warn")
-                    return
-                word = value
-            try:
-                if editing:
-                    self.engine.edit_word(original.text().strip(), replacement.text().strip(),
-                                          edit_codes.text().lower().split())
-                    inserted = 0
-                else:
-                    inserted = self.engine.add_custom_word(word, add_codes.text().lower().split())
-            except ValueError as error:
-                if not editing and str(error).startswith("请输入一个词"):
-                    paint_feedback("「新词」一次只能写一个词，最多 32 个字，中间不能有空格。很多词请用上面的文件区拖入。", "warn")
-                else:
-                    paint_feedback(str(error), "err")
+            action, word = add_box_action(term.text(), file_note["text"])
+            if action == "file":
+                term.clear()
+                use_file(word)
                 return
-            if editing:
-                dialog.accept()
+            if action == "list":
+                take_list(word, "输入的词")
+                return
+            if action == "keep":
+                paint_feedback(file_note["text"], file_note["kind"])
+                return
+            if action == "empty":
+                paint_feedback("请输入要添加或修改的词语。", "warn")
+                return
+            try:
+                codes = add_codes.values()
+                if self.engine.entry_codes(word):
+                    existing = self.engine.custom_codes(word) or self.engine.entry_codes(word)
+                    if set(existing).issubset(codes):
+                        self.engine.add_custom_word(word, codes)
+                    else:
+                        self.engine.update_word_codes(word, codes)
+                    note = f"已更新「{word}」。"
+                else:
+                    self.engine.add_custom_word(word, codes)
+                    note = f"已加入「{word}」。"
+            except ValueError as error:
+                paint_feedback(str(error), "err")
                 return
             changed = True
             term.clear()
-            add_codes.clear()
-            note = f"已加入「{word}」。" if inserted else f"「{word}」已在词库里。"
             file_note["text"] = note
             file_note["kind"] = "ok"
             paint_feedback(note, "ok")
             term.setFocus()
 
-        add = button("加入词库", lambda: save(False))
-        modify = button("保存修改", lambda: save(True))
+        add = button("加入词库", save)
+        add.setProperty("primary", True)
         close = button("关闭", dialog.reject)
-        for item in (add, modify, close):
+        close.setObjectName("WordClose")
+        for item in (add, close):
+            item.setProperty("wordAction", True)
             item.setAutoDefault(False)
-        for form, action in ((add_form, add), (edit_form, modify)):
-            form.setHorizontalSpacing(14)
-            form.setVerticalSpacing(7)
-            form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            action.setProperty("primary", True)
-            buttons = QHBoxLayout()
-            buttons.addStretch()
-            buttons.addWidget(action)
-            form.addRow(buttons)
-        layout.addWidget(close, 0, Qt.AlignRight)
-        for field in (term, original, replacement):
-            field.candidates_changed.connect(show_candidates)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(add)
+        add_form.addRow(buttons)
+        footer = QHBoxLayout()
+        footer.addWidget(feedback, 1)
+        footer.addWidget(close, 0, Qt.AlignVCenter)
+        layout.addLayout(footer)
+        term.candidates_changed.connect(show_candidates)
         term.list_pasted.connect(lambda text: take_list(text, "粘贴的词"))
-        term.textChanged.connect(lambda text: add_codes.setText(" ".join(self.engine.suggested_codes(text.strip()))))
-        original.textChanged.connect(lookup)
+        term.textChanged.connect(lookup)
         lookup("")
         term.setFocus()
         accepted = dialog.exec_() == QDialog.Accepted

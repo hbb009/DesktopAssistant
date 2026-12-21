@@ -171,7 +171,11 @@ class QuickInputSystem(QObject):
                 self.composer = KeyboardComposer(self.page, self)
             self.composer.start()
             self.saved = "hook"
-            self.host._open_page("quick_input")
+            editor_page = getattr(self.host, "page_text_editor", None)
+            if editor_page is not None and self.host.stack.currentWidget() is editor_page:
+                editor_page.focus_editor()
+            else:
+                self.host._open_page("quick_input")
             self.page.set_system_mode(True)
             self.active_changed.emit(True)
         except (OSError, RuntimeError) as exc:

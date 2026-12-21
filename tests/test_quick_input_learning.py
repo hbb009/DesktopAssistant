@@ -10,7 +10,7 @@ from PyQt5.QtGui import QDragEnterEvent, QDropEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QDialog, QLabel, QLineEdit, QPushButton
 from pages.page_quick_input import (
-    PageQuickInput, TxtFileDrop, WordListDrop, add_box_action, first_txt_path,
+    CodeCards, PageQuickInput, TxtFileDrop, WordListDrop, add_box_action, first_txt_path,
 )
 from styles.style_all import tk
 from utils.quick_input import (
@@ -211,11 +211,58 @@ class LearningTests(unittest.TestCase):
         self.open_page()
         self.assertEqual(self.engine.candidates("sk", "混输", True)[:11], before[:11])
 
+    def test_manual_code_before_old_choice(self):
+        e = self.engine
+        with e.db:
+            e.db.execute("INSERT INTO learned(code,word,hits) VALUES('skc','可能',5)")
+            e.db.execute("INSERT INTO recent_choices VALUES('mode/混输/skc','可能')")
+        e.add_custom_word("可以", ["skc"])
+        QTest.keyClicks(self.page.editor, "skc ")
+        self.assertEqual(self.page.editor.toPlainText(), "可以")
+        e.pin("skc", "可能")
+        self.assertEqual(e.candidates("skc")[0], "可能")
+
+    def test_manual_code_before_preexisting_order(self):
+        e = self.engine
+        e.learn("skc", "可能", "混输", True)
+        e.add_custom_word("可以", ["skc"])
+        self.assertEqual(e.candidates("skc", "混输", True)[0], "可以")
+
+    def test_resave_moves_to_first_once_even_after_learning(self):
+        e = self.engine
+        for w in ("甲", "乙", "丙"):
+            e.add_custom_word(w, ["zzq"])
+        self.assertEqual(e.candidates("zzq")[:3], ["丙", "乙", "甲"])
+        e.learn("zzq", "乙")
+        self.assertEqual(e.add_custom_word("甲", ["zzq"]), 0)
+        self.assertEqual(e.candidates("zzq")[0], "甲")
+        e.learn("zzq", "乙")
+        self.assertEqual(e.candidates("zzq")[0], "乙")
+        e.update_word_codes("甲", ["zzq"])
+        self.assertEqual(e.candidates("zzq")[0], "甲")
+        e.import_custom_text("丙 zzq")
+        self.assertEqual(e.candidates("zzq")[0], "丙")
+
+    def test_all_exact_matches_and_manual_single_letter_survive_restart(self):
+        words = [f"自造{i}" for i in range(10)]
+        for word in words:
+            self.engine.add_custom_word(word, ["x", "xyz"])
+        self.engine.add_custom_word(words[0], ["x", "xyz"])
+        self.page.close()
+        self.engine.db.close()
+        self.open_page()
+        for code in ("x", "xyz"):
+            result = self.engine.candidates(code)
+            self.assertEqual(result[0], words[0])
+            self.assertTrue(set(words).issubset(result))
+
     def test_legacy_choice_undo_and_pin(self):
         e = self.engine
         e.add_custom_word("尸傀", ["sk"])
         e.add_custom_word("可以", ["skny"])
         with e.db:
+            # 模拟升级前尚未保存独立排序的旧词库。
+            e.db.execute("DELETE FROM candidate_order WHERE code='sk'")
             e.db.execute("INSERT INTO learned(code,word,hits) VALUES('sk','可以',5)")
             e.db.execute("INSERT INTO recent_choices VALUES('mode/混输/sk','可以')")
         before = e.candidates("sk")
@@ -347,19 +394,34 @@ class LearningTests(unittest.TestCase):
             dialog = next(widget for widget in QApplication.topLevelWidgets()
                           if widget.windowTitle() == "词库")
             term = next(widget for widget in dialog.findChildren(QLineEdit)
-                        if widget.placeholderText() == "粘贴或输入新词")
-            codes = next(widget for widget in dialog.findChildren(QLineEdit)
-                         if widget.placeholderText().startswith("自动生成"))
+                        if widget.placeholderText() == "输入新词或查找已有词条")
+            codes = dialog.findChild(CodeCards, "NewWordCodes")
             add = next(widget for widget in dialog.findChildren(QPushButton)
                        if widget.text() == "加入词库")
             feedback = dialog.findChild(QLabel, "QuickWordFeedback")
             term.setText("自造词")
-            codes.setText("zaozi")
+            self.assertTrue(codes.cards)
+            codes.plus.click()
+            codes.cards[-1].findChild(QLineEdit).setText("zaozi")
+            while len(codes.cards) > 1:
+                codes.cards[0].findChild(QPushButton).click()
+            self.assertEqual(codes.values(), ["zaozi"])
             add.click()
             self.app.processEvents()
             self.assertTrue(dialog.isVisible())
             self.assertEqual(feedback.text(), "已加入「自造词」。")
             self.assertEqual(term.text(), "")
+            term.setText("自造词")
+            self.assertEqual(codes.values(), ["zaozi"])
+            self.assertEqual(add.text(), "保存修改")
+            codes.plus.click()
+            codes.cards[-1].findChild(QLineEdit).setText("zztest")
+            add.click()
+            self.assertEqual(self.engine.candidates("zztest")[0], "自造词")
+            term.setText("自造词")
+            codes.cards[-1].findChild(QPushButton).click()
+            add.click()
+            self.assertEqual(self.engine.custom_codes("自造词"), ["zaozi"])
             self.assertIsNotNone(self.engine.db.execute(
                 "SELECT 1 FROM custom_words WHERE code=? AND word=?", ("zaozi", "自造词")).fetchone())
             add.click()

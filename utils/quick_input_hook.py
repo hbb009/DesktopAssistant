@@ -781,6 +781,14 @@ class KeyboardComposer(QObject):
         info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
         if not fg or not user32.GetGUIThreadInfo(0, ctypes.byref(info)) or not info.hwndFocus:
             return None
+        # Qt 的多个输入框共享窗口句柄，只允许文本编辑正文，并跟踪选区。
+        host = self.page.window()
+        editor = getattr(getattr(host, "page_text_editor", None), "editor", None)
+        if (editor is not None and QApplication.focusWidget() is editor
+                and editor.isVisible() and editor.isEnabled() and not editor.isReadOnly()
+                and fg == int(host.winId())):
+            cursor = editor.textCursor()
+            return fg, info.hwndFocus, (cursor.position(), cursor.anchor()), editor
         caret = None
         if info.hwndCaret:
             caret = (info.hwndCaret, info.rcCaret.left, info.rcCaret.top)
@@ -811,6 +819,16 @@ class KeyboardComposer(QObject):
             return False
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(place[1], ctypes.byref(pid))
+        if pid.value == os.getpid() and len(place) == 4:
+            editor = place[3]
+            rect = editor.cursorRect()
+            point = editor.viewport().mapToGlobal(rect.topLeft())
+            origin = editor.screen().geometry().topLeft()
+            scale = editor.devicePixelRatioF()
+            x = origin.x() + round((point.x() - origin.x()) * scale)
+            y = origin.y() + round((point.y() - origin.y()) * scale)
+            self.rect = (x, y, x + 2, y + round(rect.height() * scale))
+            return place
         if not pid.value or pid.value == os.getpid():
             return False
         if self._focus_worker is None:
@@ -894,7 +912,9 @@ class KeyboardComposer(QObject):
         self._cancel()
         if not anchor or anchor != self._place():
             return
-        if not send_text(text + tail):
+        if len(anchor) == 4:
+            anchor[3].insertPlainText(text + tail)
+        elif not send_text(text + tail):
             logging.warning("急速输入法未能完整发送文字")
             QApplication.beep()
             return

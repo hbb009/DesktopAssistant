@@ -297,7 +297,6 @@ class InputEngine:
                 for code, word in rows:
                     self._share(code, word, True)
                 self.db.execute("INSERT INTO options VALUES('shared_pinyin_migrated',1)")
-            self._drop_single_letter_aliases()
 
     def suggested_codes(self, word):
         if not word or len(word) > 32:
@@ -340,11 +339,20 @@ class InputEngine:
         if not codes or not all(c.isascii() and c.isalpha() and c.islower() and len(c)<=64 for c in codes):
             raise ValueError("请填写小写字母编码，多个编码用空格分开，每个最多 64 个字母。")
         inserted = 0
-        for code in codes:
+        for code in dict.fromkeys(codes):
             cursor = self.db.execute("INSERT OR IGNORE INTO custom_words VALUES(?,?)", (code, word))
             inserted += cursor.rowcount
+            # 录入和重复保存都直接移到首位，不增加学习次数，也不永久置顶。
+            # 与词条写入共用事务，后续正常选词仍能调整顺序。
+            self.db.execute("""INSERT OR REPLACE INTO candidate_order(code,mode,word,position)
+                SELECT ?, '混输', ?, COALESCE(MIN(position), 0) - 1
+                FROM candidate_order WHERE code=? AND mode='混输'""", (code, word, code))
             self.db.execute("DELETE FROM options WHERE name=?", ("forget/"+code+"/"+word,))
         return inserted
+
+    def custom_codes(self, word):
+        return [code for code, in self.db.execute(
+            "SELECT code FROM custom_words WHERE word=? ORDER BY rowid", (word,))]
 
     def add_custom_word(self, word, codes):
         with self.db:
@@ -383,8 +391,7 @@ class InputEngine:
     def entry_codes(self, word):
         if not word:
             return []
-        custom = [code for code, in self.db.execute(
-            "SELECT code FROM custom_words WHERE word=? ORDER BY rowid", (word,))]
+        custom = self.custom_codes(word)
         if self.db.execute("SELECT 1 FROM overridden_words WHERE word=?", (word,)).fetchone():
             return custom
         learned = [code for code, in self.db.execute("SELECT code FROM learned WHERE word=?", (word,))]
@@ -394,13 +401,13 @@ class InputEngine:
             dictionary.extend((reading.replace(" ", ""), "".join(part[0] for part in reading.split())))
         return list(dict.fromkeys(custom + learned + dictionary))
 
-    def edit_word(self, original, word, codes):
+    def update_word_codes(self, word, codes):
         with self.db:
-            if not self.entry_codes(original):
-                raise ValueError("没有找到这个词，请确认原词。")
-            self.db.execute("INSERT OR IGNORE INTO overridden_words VALUES(?)", (original,))
-            self.db.execute("DELETE FROM custom_words WHERE word=?", (original,))
-            self.db.execute("DELETE FROM candidate_order WHERE word=?", (original,))
+            if not self.entry_codes(word):
+                raise ValueError("没有找到这个词，请确认词语。")
+            self.db.execute("INSERT OR IGNORE INTO overridden_words VALUES(?)", (word,))
+            self.db.execute("DELETE FROM custom_words WHERE word=?", (word,))
+            self.db.execute("DELETE FROM candidate_order WHERE word=?", (word,))
             self._store_word(word, codes)
 
     def _share(self, code, word, fuzzy):
@@ -602,10 +609,14 @@ class InputEngine:
             # 旧词库中被自定义编码压住的最近选择，按原始顺序补一次。
             # 不写库，反复展开候选不会累加。
             if latest and mode_recent and recent in ordered:
-                self._advance(ordered, recent, int(bool(pinned and ordered[0] in pinned)))
+                # 旧的普通候选不能挤掉精确自定义编码。自定义词间仍保留学习顺序。
+                fixed = len(set(pinned)) if recent in allowed else len(set(pinned + exact))
+                self._advance(ordered, recent, fixed)
             return ordered
         available = set(ordered)
-        head = dict.fromkeys(w for w in pinned + saved if w in available)
+        # 旧排序还没包含新加的精确编码时，先展示新词，后续仍按用户的选词顺序学习。
+        missing = [] if set(exact).intersection(saved) else exact
+        head = dict.fromkeys(w for w in pinned + missing + saved if w in available)
         return list(head) + [w for w in ordered if w not in head]
 
     def _saved_order(self, code, mode):
@@ -625,16 +636,12 @@ class InputEngine:
             words[index - 1], words[index] = words[index], words[index - 1]
         return index
 
-    def _drop_single_letter_aliases(self):
-        self.db.execute("""DELETE FROM custom_words WHERE length(code)=1 AND word IN (
-            SELECT word FROM custom_words GROUP BY word HAVING max(length(code))>1)""")
-
     def _custom_matches(self, code):
         """精确编码在前。打到两个字母后，编码以已输入内容开头的词也算上。"""
         # 自定义编码只含小写英文字母，按主键范围查前缀，避免每次按键扫描整表。
         if len(code) == 1:
             rows = self.db.execute(
-                "SELECT word,code FROM custom_words WHERE code=? ORDER BY rowid DESC LIMIT 6", (code,))
+                "SELECT word,code FROM custom_words WHERE code=? ORDER BY rowid DESC", (code,))
         else:
             rows = self.db.execute(
                 """SELECT word,code FROM custom_words WHERE code>=? AND code<?
@@ -645,7 +652,7 @@ class InputEngine:
                 continue
             seen.add(word)
             bucket = exact if stored == code else prefix
-            if len(bucket) < 6:
+            if bucket is exact or len(prefix) < 6:
                 bucket.append(word)
         return exact, prefix
 
