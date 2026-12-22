@@ -36,6 +36,7 @@ def _refresh_pkg_finders() -> None:
 
 # 轻量探测：find_spec 几乎瞬时；真正 import 推迟到录音/转写时
 HAS_SOUNDDEVICE = _pkg_available("sounddevice") and _pkg_available("numpy")
+from utils.idle_unload import IdleUnload
 from utils.whisper_runtime import isolated_whisper_command, whisper_available
 from utils.qwen_voice_job import QWEN_MODELS, ASR, weights_ready
 
@@ -52,6 +53,7 @@ LANGUAGE_CHOICES = [
 
 # 进程内缓存 WhisperModel，避免每次转写重载
 _MODEL_CACHE = {}
+_WHISPER_IDLE = IdleUnload("Whisper", _MODEL_CACHE.clear)
 
 
 def base_dir() -> str:
@@ -727,6 +729,7 @@ class LiveAsrSession(QObject):
         self.deleteLater()
 
 
+@_WHISPER_IDLE.use()
 def load_whisper_model(model_size: str = "small", *, force_cpu: bool = True):
     """在「无 QApplication」的进程里加载 WhisperModel。
 
@@ -770,6 +773,7 @@ def load_whisper_model(model_size: str = "small", *, force_cpu: bool = True):
     return model
 
 
+@_WHISPER_IDLE.use()
 def transcribe_audio_array(
     audio,
     samplerate: int = SAMPLE_RATE,

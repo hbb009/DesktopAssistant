@@ -7,6 +7,15 @@ import threading
 import time
 from pathlib import Path
 
+# reader.pyw 也可从 MarkdownViewer 目录单独启动。
+if not __package__:
+    import sys
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.append(root)
+from utils.idle_unload import IdleUnload
+
+
 
 _FIRST = 32
 _REST = 96
@@ -209,6 +218,7 @@ class QwenReader:
         self._emit = emit
         self._play = player if player is not None else _AudioPlay()
         self._model = None
+        self._idle = IdleUnload("Qwen3-TTS", self._release_model)
         self._q = queue.Queue()
         self._lock = threading.Lock()
         self._paused = False
@@ -260,7 +270,8 @@ class QwenReader:
             if self._live != gen:
                 continue
             try:
-                self._say(text, gen, cfg)
+                with self._idle.use():
+                    self._say(text, gen, cfg)
                 if self._live == gen:
                     self._emit(gen, "done", "")
             except Exception as exc:

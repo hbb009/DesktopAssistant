@@ -11,6 +11,8 @@ import subprocess
 import sys
 import threading
 
+from utils.idle_unload import IdleUnload
+
 logger = logging.getLogger("DesktopAssistant.AukClient")
 
 
@@ -138,6 +140,7 @@ class AukClient:
         self.offload = None
         self._err = []
         self._lock = threading.Lock()
+        self._idle = IdleUnload("AuK", self.stop)
 
     def stop(self) -> None:
         proc = self.proc
@@ -205,7 +208,7 @@ class AukClient:
 
     def run(self, req: dict, timeout: int = 1200) -> dict:
         cpu_offload = bool(req.get("cpu_offload", True))
-        with self._lock:
+        with self._idle.use(), self._lock:
             self._ensure(cpu_offload)
             proc = self.proc
             try:

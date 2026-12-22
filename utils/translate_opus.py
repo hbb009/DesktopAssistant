@@ -4,6 +4,7 @@
 # 那个 Python 自带 transformers 5.6+。主环境保持 4.57，不在这里升级。
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
@@ -14,10 +15,38 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from utils.idle_unload import IdleUnload
+
 log = logging.getLogger(__name__)
 
 _DAEMON = None
 _DAEMON_LOCK = threading.Lock()
+
+
+def _stop_daemon():
+    global _DAEMON
+    daemon, _DAEMON = _DAEMON, None
+    if daemon is None:
+        return False
+    # 关闭输入让虚拟环境启动器和实际推理进程一起退出。
+    import subprocess
+    try:
+        if daemon.stdin:
+            daemon.stdin.close()
+    except OSError:
+        pass
+    try:
+        daemon.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        daemon.kill()
+        daemon.wait(timeout=3)
+    finally:
+        if daemon.stderr:
+            daemon.stderr.close()
+
+
+_TRANSLATION = IdleUnload("Hy-MT2", _stop_daemon)
+atexit.register(_stop_daemon)
 
 
 def opus_model_dirs() -> Dict[str, str]:
@@ -101,7 +130,7 @@ def _spawn_daemon():
         cwd=root,
         env=env,
         stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
@@ -152,7 +181,7 @@ def translate_batch(
         raise RuntimeError(
             "缺少 runtime/hy-mt2。Hy-MT2 要 transformers 5.6，不能改主环境。"
         )
-    with _DAEMON_LOCK:
+    with _TRANSLATION.use(), _DAEMON_LOCK:
         daemon = _spawn_daemon()
         if daemon is None or daemon.stdin is None:
             raise RuntimeError("翻译常驻进程不可用")

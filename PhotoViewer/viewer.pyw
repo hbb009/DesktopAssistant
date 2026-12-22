@@ -270,6 +270,7 @@ HTTRANSPARENT = -1
 _project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _project_dir not in sys.path:
     sys.path.insert(0, _project_dir)
+from utils.idle_unload import IdleUnload
 from styles.tk_caption import CAP_W, caption_buttons
 _SNAP = {}
 _CHILDREN = {}
@@ -596,6 +597,8 @@ class Viewer:
     def __init__(self, root, path):
         self.root, self.files, self.idx = root, [], 0
         self.cache, self.lock, self.zoom, self.tkimg = {}, threading.Lock(), 1.0, None
+        # 只丢弃可重建的 PIL 缓存，保留屏幕图像、缩放及旋转状态。
+        self._image_idle = IdleUnload("PhotoViewer", self.cache.clear)
         self.scale_mode = 'fit'
         self.fit_mode = True
         self._fit_pref = None
@@ -1448,6 +1451,10 @@ class Viewer:
         return True
 
     def open_img(self, p):
+        with self._image_idle.use():
+            return self._open_cached(p)
+
+    def _open_cached(self, p):
         with self.lock:
             im = self.cache.get(p)
         if im is not None: return im

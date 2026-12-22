@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
+from utils.idle_unload import IdleUnload
 from utils.logger import get_logger
 
 log = get_logger(__name__)
@@ -58,6 +59,7 @@ def _kill_ocr_daemon() -> None:
         pass
 
 
+_OCR_IDLE = IdleUnload("PaddleOCR", _kill_ocr_daemon)
 atexit.register(_kill_ocr_daemon)
 
 # 探测缓存：None=未测 / True=可加载 / False=失败
@@ -153,7 +155,8 @@ def reset_ocr_cache() -> None:
     _probe_ok = None
     _probe_msg = ""
     # 强制重测时也换掉常驻进程，确保用最新的安装/权重
-    _kill_ocr_daemon()
+    with _OCR_DAEMON_LOCK:
+        _kill_ocr_daemon()
 
 
 def _exc_text(err: BaseException) -> str:
@@ -423,7 +426,7 @@ def _run_ocr_daemon(meta: Dict[str, Any], *, timeout: float) -> Dict[str, Any]:
 def _run_ocr_job(meta: Dict[str, Any], *, timeout: int = 600) -> Dict[str, Any]:
     """OCR 请求入口：优先走常驻进程（管线复用，避免每次冷加载 1.9GB 权重），
     常驻失败则退回一次性子进程。"""
-    with _OCR_DAEMON_LOCK:
+    with _OCR_IDLE.use(), _OCR_DAEMON_LOCK:
         try:
             return _run_ocr_daemon(meta, timeout=float(timeout))
         except Exception as e:
