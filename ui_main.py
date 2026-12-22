@@ -1093,25 +1093,25 @@ class TightPreDlTabBar(QTabBar):
             fm = QFontMetrics(f)
             title_w = self._title_slot_w(i)
             info_w = self._info_slot_w(i)
-            prefix, n_show = self._active_count(i)
             tr = QRect(int(x), r.y(), title_w, r.height())
             p.save()
             p.setClipRect(tr)
             p.drawText(tr.x(), centered_baseline(fm, tr, text), text)
             p.restore()
-            self._paint_count_text(
-                p,
+            self._paint_tab_info(
+                p, i,
                 QRect(
                     int(x) + title_w + self.TEXT_BADGE_GAP,
                     int(round(cy - self.BADGE_H / 2.0)),
                     info_w,
                     int(self.BADGE_H),
                 ),
-                prefix,
-                n_show,
             )
             p.restore()
         p.end()
+
+    def _paint_tab_info(self, p, index, rect):
+        self._paint_count_text(p, rect, *self._active_count(index))
 
     def _paint_count_text(self, p, rect, prefix, n):
         """页签条数：无外框。N=0 不画（槽位仍占宽）；有数才画 预NN / 批NN。"""
@@ -1138,7 +1138,53 @@ class TightPreDlTabBar(QTabBar):
 
 
 class DownloadMainTabBar(TightPreDlTabBar):
-    """下载助手四个主标签。首页无角标，预下载只显示数字，批处理保留标识。"""
+    """主标签共用计数和进度位置，进度变化只重绘，不参与宽度计算。"""
+
+    def __init__(self, parent=None):
+        self._progress = {}
+        super().__init__(parent)
+
+    def set_download_progress(self, index, active, pct):
+        if not 0 < index < self.count():
+            return
+        # -1 表示正在解析，还没有可显示的下载进度。
+        value = min(100, pct) if active and pct >= 0 else None
+        if self._progress.get(index) == value:
+            return
+        if value is None:
+            self._progress.pop(index, None)
+        else:
+            self._progress[index] = value
+        self.update(self.tabRect(index))
+
+    def _paint_tab_info(self, p, index, rect):
+        pct = self._progress.get(index)
+        if pct is None:
+            return super()._paint_tab_info(p, index, rect)
+        if rect.isEmpty():
+            return
+        number = str(pct)
+        digits = self._badge_font()
+        digits.setWeight(QFont.DemiBold)
+        symbol = QFont(digits)
+        symbol.setPixelSize(9)
+        symbol.setWeight(QFont.Normal)
+        fm = QFontMetrics(digits)
+        width = fm.horizontalAdvance(number)
+        total = width + 1 + QFontMetrics(symbol).horizontalAdvance("%")
+        baseline = centered_baseline(fm, rect, number)
+        p.save()
+        p.setClipRect(rect, Qt.IntersectClip)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        p.setPen(QColor("#60a5fa" if theme.is_dark else "#3b82f6"))
+        p.translate(rect.x(), baseline)
+        # 字体回退时只压缩文字，不改变页签或计数区域的尺寸。
+        p.scale(min(1.0, rect.width() / total), 1.0)
+        p.setFont(digits)
+        p.drawText(0, 0, number)
+        p.setFont(symbol)
+        p.drawText(width + 1, 0, "%")
+        p.restore()
 
     def _badge_font(self):
         font = QFont(self.font())
@@ -1155,10 +1201,11 @@ class DownloadMainTabBar(TightPreDlTabBar):
     def _info_slot_w(self, index=-1):
         if index <= 0:
             return 0
-        prefix, n = self._active_count(index)
+        _, n = self._active_count(index)
         fm = QFontMetrics(self._badge_font())
         digit = max(fm.horizontalAdvance(ch) for ch in "0123456789")
-        return fm.horizontalAdvance(prefix) + digit * self._count_digit_slots(n) + 1
+        # 固定预留「预NN」；原有的超长队列仍按实际位数扩展。
+        return fm.horizontalAdvance("预") + digit * self._count_digit_slots(n) + 1
 
     def _digit_slot_sig(self):
         return tuple(self._info_slot_w(i) for i in range(self.count()))

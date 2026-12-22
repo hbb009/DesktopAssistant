@@ -707,6 +707,7 @@ class PageYun(QWidget):
             if isinstance(widget, _ElideLabel):
                 widget.update()
         self._paint_filters()
+        self._align_file_tools()
         if getattr(self, "btn_stop", None) is not None:
             self.btn_stop.update()
             self._sync_power()
@@ -975,12 +976,13 @@ class PageYun(QWidget):
         self.search.setPlaceholderText("搜索文件名")
         self.search.setMinimumWidth(112)
         self.search.setMaximumWidth(210)
-        _station_style(self.search, self._field_css())
+        _station_style(self.search, self._field_css(vertical_padding=0))
         self.search.textChanged.connect(self._search_changed)
         head.addWidget(title)
         self.upload_hint = QLabel()
         self.upload_hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.upload_hint.setTextFormat(Qt.PlainText)
+        self.upload_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         _station_style(self.upload_hint, "color:@muted;background:transparent;font-size:13px;")
         head.addWidget(self.upload_hint, 1)
         self._hint_timer = QTimer(self)
@@ -991,6 +993,7 @@ class PageYun(QWidget):
         self.btn_pick.clicked.connect(self._pick_files)
         page_box.addLayout(head)
         strip = QFrame()
+        self.file_filters = strip
         strip.setObjectName("YunFilters")
         _station_style(strip, "QFrame#YunFilters{background:@row;border:1px solid @edge;border-radius:11px;}")
         filters = QHBoxLayout(strip)
@@ -1002,6 +1005,7 @@ class PageYun(QWidget):
             chip.setCursor(Qt.PointingHandCursor)
             chip.setFocusPolicy(Qt.NoFocus)
             chip.setIconSize(QSize(8, 8))
+            chip.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
             chip.clicked.connect(lambda _=False, name=key: self._set_category(name))
             self._filter_btns[key] = chip
             filters.addWidget(chip)
@@ -1009,10 +1013,11 @@ class PageYun(QWidget):
         tools.setSpacing(8)
         tools.addWidget(strip, 0, Qt.AlignVCenter)
         tools.addStretch(1)
-        tools.addWidget(self.search)
-        tools.addWidget(self.btn_pick)
+        tools.addWidget(self.search, 0, Qt.AlignVCenter)
+        tools.addWidget(self.btn_pick, 0, Qt.AlignVCenter)
         page_box.addLayout(tools)
         self._paint_filters()
+        self._align_file_tools()
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setTextVisible(False)
@@ -1186,10 +1191,10 @@ class PageYun(QWidget):
         return card
 
     @staticmethod
-    def _field_css() -> str:
+    def _field_css(vertical_padding=8) -> str:
         return (
             "QLineEdit{background:@field;color:@ink;border:1px solid @edge;"
-            "border-radius:9px;padding:8px 10px;font-size:14px;}"
+            f"border-radius:9px;padding:{vertical_padding}px 10px;font-size:14px;}}"
             "QLineEdit:focus{border:1px solid @focus;}"
             "QLineEdit:disabled{background:@row;color:@disabled;}"
         )
@@ -1202,6 +1207,11 @@ class PageYun(QWidget):
             "border-radius:8px;padding:5px 12px;font-size:13px;}"
             "QPushButton:hover{background:@hover;color:@ink;}"
         )
+
+    def _align_file_tools(self):
+        height = self.btn_pick.sizeHint().height()
+        self.file_filters.setFixedHeight(height)
+        self.search.setFixedHeight(height)
 
     def _paint_filters(self):
         for key, button in self._filter_btns.items():
@@ -2194,6 +2204,10 @@ class PageYun(QWidget):
             message = info.get("message") or ""
             if info.get("where") == "note":
                 self._note(message)
+            elif info.get("where") == "file":
+                hint = self.upload_hint
+                short = hint.fontMetrics().elidedText(message, Qt.ElideMiddle, hint.width())
+                self._upload_result(short, message if short != message else "")
             else:
                 self._status(message)
             folder = str(info.get("open_dir") or "").strip()

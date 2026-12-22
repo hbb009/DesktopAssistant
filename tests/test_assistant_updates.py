@@ -37,6 +37,36 @@ class PageInteractionTests(unittest.TestCase):
         bar.set_batch_counts([0, 2, 0, 0])
         self.assertEqual(bar._active_count(1), ("批", 2))
 
+    def test_download_progress_stays_in_count_slot(self):
+        bar = DownloadMainTabBar()
+        self.addCleanup(bar.close)
+        titles = ["首页", "视频下载", "音频下载", "图集下载"]
+        for title in titles:
+            bar.addTab(title)
+        bar.resize(800, 40)
+        bar.show()
+        bar.set_pre_dl_counts([0, 7, 0, 12])
+        self.app.processEvents()
+        def layout():
+            return [(bar.tabRect(i), bar._info_slot_w(i), bar.tabText(i)) for i in range(4)]
+        before = layout()
+        bar.set_download_progress(0, True, 30)
+        for i in (1, 2, 3):
+            for pct in (0, 9, 42, 99, 100):
+                bar.set_download_progress(i, True, pct)
+                bar.grab()
+                self.assertEqual(layout(), before)
+                self.assertEqual(bar._progress[i], pct)
+        self.assertEqual(bar._progress, {1: 100, 2: 100, 3: 100})
+        bar.set_pre_dl_counts([0, 8, 0, 11])
+        bar.set_batch_counts([0, 0, 3, 0])
+        bar.set_download_progress(1, False, 0)
+        bar.set_download_progress(2, True, -1)
+        self.assertEqual(bar._progress, {3: 100})
+        self.assertEqual(bar._active_count(1), ("", 8))
+        self.assertEqual(bar._active_count(2), ("批", 3))
+        self.assertEqual(layout(), before)
+
     def test_picker_first_in_operations(self):
         page = PageImageProc()
         self.addCleanup(page.deleteLater)

@@ -783,7 +783,7 @@ class PageAudio(ThemedTabPage):
             return ""
 
     def _sync_section_title(self, active: bool, pct: int):
-        """下载进行中且已有作品名时，外层页签改成任务名；解析中或空闲保持「音频下载」。"""
+        """作品名放在悬停提示中，保持音频下载页签宽度不变。"""
         title = ""
         if active and int(pct) >= 0:
             title = self._current_task_name()
@@ -793,7 +793,7 @@ class PageAudio(ThemedTabPage):
         if host is None:
             return
         try:
-            host.set_section_title("audio", title)
+            host.tabs.setTabToolTip(host.tabs.indexOf(self), title)
         except Exception:
             log.exception("更新音频分页标题失败")
             return

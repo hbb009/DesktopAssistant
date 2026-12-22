@@ -598,6 +598,8 @@ def _raster_nav(key: str, px: int, on=True) -> QPixmap:
     # Badge tints are independent from the original switch colors.
     c0, c1 = {
         "quick_input": ("#539cff", "#2563eb"),
+        "sub_usage": ("#34C759", "#159447"),  # 订阅用量 · 绿
+        "yun": ("#FF9F0A", "#F27012"),        # 中转站 · 橙
         "text_edit": ("#ffda51", "#e9a619"), "media": ("#478bff", "#1463e5"),
         "paste": ("#ffba51", "#e68613"),
     }.get(key, side_nav_colors(key))

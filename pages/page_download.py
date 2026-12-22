@@ -134,6 +134,13 @@ class PageDownload(ThemedTabPage):
         self.tabs.addTab(self.page_video, "视频下载")
         self.tabs.addTab(self.page_audio, "音频下载")
         self.tabs.addTab(self.page_gallery, "图集下载")
+        bar = self.tabs.tabBar()
+        if hasattr(bar, "set_download_progress"):
+            for page in (self.page_video, self.page_audio, self.page_gallery):
+                page.nav_progress.connect(
+                    lambda active, pct, color, i=self.tabs.indexOf(page):
+                    bar.set_download_progress(i, active, pct)
+                )
         try:
             from ui_main import TabPreDlBadgeHost
             self._group_badge_host = TabPreDlBadgeHost(
