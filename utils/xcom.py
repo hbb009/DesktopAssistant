@@ -5,7 +5,7 @@
 #   https://twitter.com/用户/status/数字
 # /video/N 取第 N 个视频（从 1 起）。没有这段时，帖子里只有一个视频就用它。
 #
-# 公开 syndication 接口给出各档 MP4 直链（video.twimg.com），不需要登录。
+# 优先用 yt-dlp 获取公开帖子的视频地址，syndication 作为备用。
 # 本模块不依赖 Qt。
 # ---------------------------------------------------------------------------
 
@@ -241,13 +241,13 @@ def _pick_item(items: List[dict], index: int) -> dict:
     )
 
 
-def parse_tweet(data: dict, page_url: str) -> Tuple[dict, List[dict]]:
+def parse_tweet(data: dict, page_url: str, *, already_selected: bool = False) -> Tuple[dict, List[dict]]:
     """syndication JSON → (info, specs)。specs 第一项是最高画质。"""
     tweet_id, index = _status_parts(page_url)
     items = _video_items(data)
     if not items:
         raise XComError("这条帖子里没有视频（可能是纯文字、图片，或需要登录才能看）")
-    item = _pick_item(items, index)
+    item = items[0] if already_selected else _pick_item(items, index)
     specs = _specs_from_variants(_variants_of(item))
     if not specs:
         raise XComError("帖子里有视频，但没有可下载的地址")
@@ -278,8 +278,52 @@ def parse_tweet(data: dict, page_url: str) -> Tuple[dict, List[dict]]:
     return info, specs
 
 
+def _ytdlp_entries(tweet_id: str) -> List[dict]:
+    import yt_dlp
+
+    opts = {
+        "quiet": True, "no_warnings": True, "cachedir": False,
+        "socket_timeout": 15, "retries": 1, "extractor_retries": 1,
+    }
+    # 取整帖，再沿用原来的视频序号规则。yt-dlp 自己的序号可能包含图片。
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        result = ydl.extract_info(
+            f"https://x.com/i/status/{tweet_id}", download=False,
+        )
+        entries = [e for e in result.get("entries", [result]) if e]
+    if not entries:
+        raise XComError("yt-dlp 未找到视频")
+    return entries
+
+
+def _entry_data(entry: dict) -> dict:
+    """转换为原解析器使用的字段，只传完整 MP4 或 HLS 播放列表。"""
+    variants = []
+    for fmt in entry.get("formats") or []:
+        if fmt.get("vcodec") == "none":
+            continue
+        protocol = fmt.get("protocol") or ""
+        if protocol in ("https", "http") and fmt.get("ext") == "mp4":
+            variants.append({"url": fmt["url"], "type": "video/mp4",
+                             "bitrate": int((fmt.get("tbr") or 0) * 1000)})
+        elif protocol.startswith("m3u8"):
+            variants.append({"url": fmt.get("manifest_url") or fmt["url"],
+                             "type": "application/x-mpegURL"})
+    if not variants:
+        raise XComError("yt-dlp 未返回可下载的地址")
+    return {
+        "text": entry.get("description") or entry.get("title"),
+        "user": {"name": entry.get("uploader"), "screen_name": entry.get("uploader_id")},
+        "video": {
+            "variants": variants,
+            "poster": entry.get("thumbnail"),
+            "durationMs": (entry.get("duration") or 0) * 1000,
+        },
+    }
+
+
 def parse_xcom(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[dict]]:
-    """从链接文本解析：认帖子 → 拉 syndication → 各档 MP4。"""
+    """从链接文本解析：优先 yt-dlp，失败时尝试 syndication。"""
     url = extract_xcom_url(url_text)
     if not url:
         raise XComError(
@@ -290,5 +334,20 @@ def parse_xcom(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[dic
         extra = f" · 第 {index} 个视频" if index else ""
         log_cb(f"识别 x.com 链接：{url}{extra}")
         log_cb("拉取帖子信息…")
-    data = fetch_tweet(tweet_id, session=session)
-    return parse_tweet(data, url)
+    try:
+        entries = _ytdlp_entries(tweet_id)
+    except Exception as exc:
+        error = exc
+    else:
+        # 序号错误直接提示，避免被备用接口的 403 覆盖。
+        selected = _pick_item(entries, index)
+        try:
+            return parse_tweet(_entry_data(selected), url, already_selected=True)
+        except Exception as exc:
+            error = exc
+    if log_cb:
+        log_cb(f"yt-dlp 解析失败：{error}，尝试备用接口…")
+    try:
+        return parse_tweet(fetch_tweet(tweet_id, session=session), url)
+    except Exception as fallback:
+        raise XComError(f"yt-dlp 解析失败：{error}；备用接口：{fallback}") from fallback
