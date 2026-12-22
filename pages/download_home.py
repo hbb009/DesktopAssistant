@@ -162,6 +162,7 @@ class DownloadHome(QWidget):
         self.views.setExpanding(False)
         self.views.addTab("预处理文件")
         self.views.addTab("无法处理")
+        self.views.addTab("Chrome 缓存提取")
         layout.addWidget(self.views, 0, Qt.AlignLeft)
         self.stack = QStackedWidget()
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
@@ -235,6 +236,9 @@ class DownloadHome(QWidget):
         self.failures.setAttribute(Qt.WA_StyledBackground, True)
         self.failures.setMinimumHeight(160)
         self.stack.addWidget(self.failures)
+        from pages.chrome_cache_panel import ChromeCachePanel
+        self.chrome_cache = ChromeCachePanel(self)
+        self.stack.addWidget(self.chrome_cache)
         self.views.currentChanged.connect(self.stack.setCurrentIndex)
         self.failures.count_changed.connect(
             lambda n: self.views.setTabText(1, f"无法处理  {n}"))

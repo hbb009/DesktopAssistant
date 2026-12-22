@@ -1,0 +1,356 @@
+"""Read X streams and complete media files from the Windows Chrome blockfile cache."""
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+import tempfile
+import gzip
+import io
+from pathlib import Path
+from dataclasses import dataclass
+
+
+def shared(path):
+    if os.name != "nt":
+        return open(path, "rb")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes as w
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+    create.restype = w.HANDLE
+    handle = create(str(path), 0x80000000, 7, None, 3, 0, None)
+    if handle == w.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb")
+
+
+def read(root, addr, size):
+    kind = addr >> 28
+    if kind == 8:
+        name, offset = f"f_{addr & 0xfffffff:06x}", 0
+    elif kind in (10, 11, 12):
+        block = (256, 1024, 4096)[kind - 10]
+        name = f"data_{(addr >> 16) & 255}"
+        offset = 8192 + block * (addr & 65535)
+        if size > block * (1 + ((addr >> 24) & 3)):
+            raise ValueError("缓存块长度异常")
+    else:
+        raise ValueError("未知缓存块")
+    if not 0 < size <= 64 * 1024**2:
+        raise ValueError("分片长度异常")
+    with shared(root / name) as f:
+        f.seek(offset)
+        data = f.read(size)
+    if len(data) != size:
+        raise ValueError("分片已失效，请重新扫描")
+    return data
+
+
+@dataclass
+class Part:
+    root: Path
+    offset: int
+    key: bytes
+    addr: int
+    size: int
+    stamp: float
+
+    def payload(self):
+        with shared(self.root / "data_1") as f:
+            f.seek(self.offset)
+            # Ignore LRU and hit counters, which change during normal playback.
+            current = f.read(len(self.key))
+            if (current[20:64] != self.key[20:64] or current[96:] != self.key[96:]):
+                raise ValueError("缓存已变化，请重新扫描")
+        return read(self.root, self.addr, self.size)
+
+
+@dataclass
+class Clip:
+    media_id: str
+    resolution: str
+    seconds: float
+    video: list
+    audio: list
+    status: str
+    stamp: float
+    size: int
+    source: str = "X"
+    extension: str = ""
+    image: bytes = b""
+
+
+CHUNK = 1024 * 1024
+
+
+def valid_chunk(info, size):
+    """SparseControl stores a bit per written KiB plus a partial tail."""
+    if len(info) != 192 or not 0 < size <= CHUNK:
+        return False
+    blocks, tail = divmod(size, 1024)
+    mask = (1 << blocks) - 1
+    return ((int.from_bytes(info[64:], "little") & mask) == mask and
+            (not tail or struct.unpack_from("<ii", info, 16) == (blocks, tail)))
+
+
+def cached_files(root, raw):
+    # Match child keys to their exact parent, including query and cache partition.
+    parents, groups = {}, {}
+    for k in range(8192, len(raw) - 255, 256):
+        state, stamp, length = struct.unpack_from("<iqI", raw, k + 20)
+        if state or not 0 < length <= 928:
+            continue
+        key = raw[k+96:k+96+length]
+        if b"http" not in key or b"video.twimg.com/" in key or b"\0" in key:
+            continue
+        ts = stamp / 1e6 - 11644473600
+        if not 0 < ts < 4102444800:
+            continue
+        sizes = struct.unpack_from("<4I", raw, k+40)
+        addrs = struct.unpack_from("<4I", raw, k+56)
+        part = Part(root, k, raw[k:k+96+length], addrs[1], sizes[1], ts)
+        if key.startswith(b"Range_"):
+            fields = key[6:].rsplit(b":", 2)
+            if len(fields) != 3 or not re.fullmatch(rb"[0-9a-fA-F]{1,8}", fields[2]):
+                continue
+            parent, signature, index = fields
+            if sizes[2] != 192:
+                continue
+            try:
+                info = read(root, addrs[2], sizes[2])
+            except (OSError, ValueError):
+                continue
+            if valid_chunk(info, part.size):
+                groups.setdefault((parent, signature), {})[int(index, 16)] = part
+        elif sizes[0] and sizes[0] <= 65536:
+            parents[key] = (part, addrs[0], sizes[0])
+            if sizes[1] >= 4096 and addrs[1] >> 28 == 8:
+                groups[key, b""] = {0: part}
+
+    for (key, signature), chunks in groups.items():
+        if key not in parents or 0 not in chunks:
+            continue
+        parent, addr, size = parents[key]
+        try:
+            magic = read(root, chunks[0].addr, 12)
+            header = read(root, addr, size)
+        except (OSError, ValueError):
+            continue
+        if magic[4:8] == b"ftyp":
+            ext = ".mp4"
+        elif magic.startswith(b"\x1aE\xdf\xa3"):
+            ext = ".webm"
+        else:
+            continue
+        length = re.search(rb"(?i)content-range:\s*bytes\s+\d+-\d+/(\d{1,14})", header)
+        if not length and not signature and b" 206 " not in header:
+            length = re.search(rb"(?i)content-length:\s*(\d{1,14})", header)
+        if not length:
+            continue
+        total = int(length[1])
+        count = (total + CHUNK - 1) // CHUNK if signature else 1
+        if not total or len(chunks) != count or any(
+                i >= count or part.size != (min(CHUNK, total-i*CHUNK) if signature else total)
+                for i, part in chunks.items()):
+            continue
+        source = re.search(rb"https?://([a-zA-Z0-9.-]+)", key)
+        host = source[1].decode().removeprefix("www.") if source else "Web"
+        ident = hashlib.sha256(key + signature).hexdigest()[:16]
+        yield Clip(ident, "", 0, [chunks[i] for i in range(count)], [], "",
+                   max(p.stamp for p in chunks.values()), total, host, ext)
+
+
+def write_file(path, clip):
+    with path.open("wb") as f:
+        for part in clip.video:
+            f.write(part.payload())
+    if path.stat().st_size != clip.size:
+        raise ValueError("缓存长度变化，请重新扫描")
+
+
+def probe_file(path, clip):
+    from utils.region_recorder import find_ffprobe
+    probe = find_ffprobe()
+    if not probe:
+        return False
+    fmt = "mov" if clip.extension == ".mp4" else "matroska"
+    proc = subprocess.run([probe, "-v", "error", "-protocol_whitelist", "file", "-f", fmt,
+                           "-select_streams", "V:0", "-show_entries",
+                           "stream=width,height,duration:format=duration", "-of", "json", str(path)],
+                          capture_output=True, timeout=15,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if proc.returncode:
+        return False
+    data = json.loads(proc.stdout)
+    streams = data.get("streams")
+    if not streams:
+        return False
+    stream = streams[0]
+    seconds = float(data.get("format", {}).get("duration") or stream.get("duration") or 0)
+    if not 0 < seconds < 1e7 or not stream.get("width") or not stream.get("height"):
+        return False
+    clip.resolution = f"{stream['width']}x{stream['height']}"
+    clip.seconds = seconds
+    return True
+
+
+def scan_files(root, raw):
+    for clip in cached_files(root, raw):
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / ("media" + clip.extension)
+                write_file(path, clip)
+                if not probe_file(path, clip):
+                    continue
+                clip.image = make_image(path)
+                if clip.image:
+                    yield clip
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+
+
+
+def scan(root):
+    with shared(root / "data_1") as f:
+        raw = f.read(128 * 1024**2)
+    parts = {}
+    for hit in re.finditer(rb"https://video\.twimg\.com/[\w]+/\d+/", raw):
+        k = 8192 + ((hit.start() - 8192) // 256) * 256
+        if k < 8192 or k + 96 > len(raw):
+            continue
+        state, stamp, length = struct.unpack_from("<iqI", raw, k + 20)
+        if state or not 0 < length <= 928:
+            continue
+        key = raw[k+96:k+96+length].split(b"?")[0].split()[-1]
+        if not key.startswith(b"https://video.twimg.com/"):
+            continue
+        path = key[len(b"https://video.twimg.com"):].decode("ascii", "ignore")
+        size = struct.unpack_from("<I", raw, k+44)[0]
+        addr = struct.unpack_from("<I", raw, k+60)[0]
+        ts = stamp / 1e6 - 11644473600
+        if not 0 < ts < 4102444800 or not size:
+            continue
+        if path not in parts or ts > parts[path].stamp:
+            parts[path] = Part(root, k, raw[k:k+96+length], addr, size, ts)
+
+    groups = {}
+    for path, part in parts.items():
+        m = re.fullmatch(r"/\w+/(\d+)/pl/(avc1|hvc1|mp4a)/([\dx]+)/[^/]+\.m3u8", path)
+        if not m:
+            continue
+        mid, codec, quality = m.groups()
+        try:
+            data = part.payload()
+            if data.startswith(b"\x1f\x8b"):
+                with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
+                    data = f.read(1024**2)
+            text = data.decode()
+        except (OSError, ValueError, EOFError):
+            continue
+        if "#EXT-X-ENDLIST" not in text or "#EXT-X-KEY" in text:
+            continue
+        paths = re.findall(r'(/\w+/\d+/(?:vid|aud)/[\w./-]+\.(?:mp4|m4s))', text)
+        times = re.findall(r"#EXTINF:(\d+(?:\.\d+)?)", text)
+        if not times or len(paths) != len(times)+1 or not all(
+                s.split("/")[2] == mid for s in paths):
+            continue
+        track = [parts.get(s) for s in paths]
+        pair = groups.setdefault(mid, ([], []))
+        pair[codec == "mp4a"].append((quality, sum(map(float, times)), track, part.stamp))
+
+    clips = []
+    for mid, (videos, audios) in groups.items():
+        for quality, duration, video, stamp in videos:
+            choices = [a for a in audios if abs(a[1] - duration) < 0.5]
+            audio = max(choices, key=lambda a: (all(a[2]), a[0]))[2] if choices else []
+            present = [p for p in video + audio if p]
+            missing = len(video + audio) - len(present)
+            status = f"缺 {missing} 片" if missing else ""
+            if not audio:
+                status = status or "缺音轨"
+            clips.append(Clip(mid, quality, duration, video, audio, status,
+                              max([stamp] + [p.stamp for p in present]),
+                              sum(p.size for p in present)))
+    clips.extend(scan_files(root, raw))
+    return sorted(clips, key=lambda c: -c.stamp)
+
+
+def track_file(path, parts):
+    with path.open("wb") as f:
+        for i, part in enumerate(parts):
+            data = part.payload()
+            if data[4:8] not in ((b"ftyp",) if i == 0 else (b"styp", b"moof", b"sidx")):
+                raise ValueError("无效媒体分片，请重新扫描")
+            f.write(data)
+
+
+def run_ffmpeg(args, timeout):
+    from utils.region_recorder import find_ffmpeg
+    ff = find_ffmpeg()
+    if not ff:
+        raise ValueError("未找到 FFmpeg")
+    result = subprocess.run([ff, "-nostdin", "-v", "error", "-xerror", *args],
+                            capture_output=True, timeout=timeout,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode:
+        raise ValueError("FFmpeg 处理失败，请重新播放并扫描")
+    return result.stdout
+
+
+def thumbnail(clip):
+    if clip.extension:
+        return clip.image
+    if not all(clip.video[:2]):
+        return b""
+    with tempfile.TemporaryDirectory() as tmp:
+        v = Path(tmp) / "v.mp4"
+        track_file(v, clip.video[:2])
+        return make_image(v)
+
+
+def make_image(v):
+    return run_ffmpeg(["-protocol_whitelist", "file", "-i", str(v),
+                       "-frames:v", "1", "-vf", "scale=144:96:force_original_aspect_ratio=decrease",
+                       "-f", "image2pipe", "-vcodec", "png", "pipe:1"], 10)
+
+
+def export_clip(clip, folder):
+    if clip.status:
+        raise ValueError(clip.status)
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        v, a, out = [Path(tmp) / name for name in ("v.mp4", "a.mp4", "merged.mp4")]
+        if clip.extension:
+            out = Path(tmp) / ("media" + clip.extension)
+            write_file(out, clip)
+            fmt = "mov" if clip.extension == ".mp4" else "matroska"
+            run_ffmpeg(["-protocol_whitelist", "file", "-f", fmt, "-i", str(out),
+                        "-map", "0:V:0", "-map", "0:a?", "-c", "copy", "-f", "null", "-"], 300)
+            base = f"Chrome_{clip.media_id}_{clip.resolution}"
+        else:
+            track_file(v, clip.video)
+            track_file(a, clip.audio)
+            run_ffmpeg(["-protocol_whitelist", "file", "-i", str(v),
+                        "-protocol_whitelist", "file", "-i", str(a),
+                        "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                        "-movflags", "+faststart", str(out)], 300)
+            base = f"X_{clip.media_id}_{clip.resolution}"
+        for n in range(10000):
+            dest = folder / (base + (f" ({n})" if n else "") + out.suffix)
+            try:
+                with dest.open("xb"):
+                    pass
+            except FileExistsError:
+                continue
+            try:
+                out.replace(dest)
+            except OSError:
+                dest.unlink(missing_ok=True)
+                raise
+            return dest
+        raise ValueError("同名文件过多")
+
