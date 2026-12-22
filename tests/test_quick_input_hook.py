@@ -353,7 +353,9 @@ class ComposerTests(unittest.TestCase):
         self.c.page.typed_text.return_value = "５"
         self.assertTrue(self.press(53))
         self.send.assert_called_with("５")
-        self.assertFalse(self.press(66))
+        self.assertIsNone(self.c.english_at)
+        self.assertTrue(self.press(66))
+        self.press(h.VK_ESCAPE)
         self.c._editable.return_value = None
         self.c._editable.side_effect = None
         self.assertFalse(self.press(0xBC))
@@ -363,16 +365,27 @@ class ComposerTests(unittest.TestCase):
         # This test exercises half-width pass-through.
         self.c.page.symbol_output.side_effect = lambda key: key
         self.c.page.typed_text.side_effect = lambda key: key
-        for end in (h.VK_RETURN, h.VK_SPACE):
+        for end in (h.VK_RETURN, h.VK_SPACE, h.VK_BACK, 0xBD, 0x6D, 49, 0xBE, 9):
             self.api.GetAsyncKeyState.side_effect = lambda vk: 32768 if vk == h.VK_SHIFT else 0
             self.assertFalse(self.press(65))
             self.api.GetAsyncKeyState.side_effect = None
-            for pos, key in enumerate([66, 0xBD, 49, 0xBE, h.VK_BACK, 67, end]):
-                self.c._place.return_value = (1, 2, (3, pos, 5))
-                self.assertFalse(self.press(key))
+            self.c._place.return_value = (1, 2, (3, end, 5))
+            self.assertFalse(self.press(66))
+            self.assertFalse(self.press(end))
+            self.assertIsNone(self.c.english_at)
             self.assertTrue(self.press(78))
             self.press(h.VK_ESCAPE)
         self.send.assert_not_called()
+
+    def test_english_minus_skips_full_width_conversion(self):
+        self.c.page.symbol_output.return_value = "－"
+        self.press(0xA1)
+        self.press(0xA1, msg=h.WM_KEYUP)
+        self.assertFalse(self.press(65))
+        self.assertFalse(self.press(0xBD))
+        self.c.page.symbol_output.assert_not_called()
+        self.assertIsNone(self.c.english_at)
+        self.ni()
 
     def test_send_failure(self):
         self.ni()
@@ -382,6 +395,27 @@ class ComposerTests(unittest.TestCase):
         self.send.assert_called_once_with("尼")
         self.c.page.engine.learn.assert_not_called()
         self.c.page.external_commit.assert_not_called()
+
+    def test_no_eng_keeps_current_layout(self):
+        layout = self.c.layout
+        self.api.GetKeyboardLayoutList.return_value = 0
+        layout.start()
+        self.assertTrue(layout.ensure())
+        self.ni()
+        self.c._check_layout()
+        self.assertEqual(self.c.code, "ni")
+        layout.restore()
+        self.api.PostMessageW.assert_not_called()
+
+    def test_unresponsive_layout_falls_back(self):
+        layout = self.c.layout
+        layout.us = 9
+        layout.target = Mock(return_value=((12, 31), 42, 4))
+        with patch.object(h, "monotonic", side_effect=[1, 1.2, 1.6]):
+            self.assertFalse(layout.ensure())
+            self.assertFalse(layout.ensure())
+            self.assertTrue(layout.ensure())
+        self.api.PostMessageW.assert_called_once()
 
     def test_layout_restore(self):
         layout = self.c.layout

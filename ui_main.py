@@ -254,7 +254,9 @@ def _usable_or_derived_save_path(prefs: dict, current: str, subdir: str) -> str:
     except Exception:
         if cur and os.path.isdir(cur):
             return cur.replace("\\", "/")
-    return os.path.join(_public_save_base(prefs), subdir).replace("\\", "/")
+    from utils.app_paths import public_save_path
+    section = {"ImageProc": "image_proc", "VoiceClone": "voice_clone", "RegionRecord": "region_record"}[subdir]
+    return public_save_path(prefs, section)
 
 
 class SideProgressLine(QWidget):
@@ -2347,6 +2349,9 @@ class MainWindow(GlassWindow):
         self._prefs_timer.timeout.connect(self._queue_user_prefs)
         self._wire_user_prefs_autosave()
         self._load_user_prefs()
+        from utils.app_paths import needs_public_save_setup
+        if needs_public_save_setup(self._user_prefs):
+            self.page_overview.show_save_downloads()
         try:
             self.page_overview.on_enter()
         except Exception:
@@ -6087,6 +6092,11 @@ class MainWindow(GlassWindow):
           · 合法本程序配置 → 恢复到界面，并补写可能新增的字段
         """
         prefs, created_new = load_user_prefs()
+        if created_new:
+            # 等用户选择 A/B 前，先以下载目录兜底，不预建任何分类目录。
+            from utils.app_paths import apply_public_save_base, this_machine_downloads_dir
+            prefs["save_folder_mode"] = "flat"
+            apply_public_save_base(prefs, this_machine_downloads_dir(), mkdir=False)
         self._user_prefs = prefs
         try:
             from utils.photo_viewer_cfg import note_saved_auto_fit

@@ -10764,46 +10764,20 @@ class PageGallery(ThemedTabPage):
             self.page_pixiv.apply_settings(px)
         except Exception:
             pass
-        # hitomi.la：必须落在公共根目录下的 hitomi.la，勿复用 EH 路径
+        # 直接保存、分类保存及自定义目录都允许多个来源共用路径。
         try:
             hm = dict(d.get("hitomi") or {})
-            hp = (hm.get("save_path") or "").strip().replace("\\", "/")
-            if not hp or not hp.rstrip("/").endswith("hitomi.la"):
-                root = ""
-                if base_path.rstrip("/").endswith("e-hentai.org"):
-                    root = base_path[: -len("e-hentai.org")].rstrip("/\\")
-                elif base_path:
-                    root = base_path.rstrip("/\\")
-                elif hp:
-                    # 历史错误：常写成公共根本身（如 ~/Downloads）
-                    root = hp.rstrip("/\\")
-                if root:
-                    hm["save_path"] = os.path.join(root, "hitomi.la").replace("\\", "/")
-                else:
-                    hm["save_path"] = os.path.join(
-                        os.path.expanduser("~/Downloads"), "hitomi.la"
-                    ).replace("\\", "/")
+            if not hm.get("save_path"):
+                from utils.app_paths import public_save_path, _read_user_prefs_early
+                hm["save_path"] = public_save_path(_read_user_prefs_early(), "gallery", "hitomi")
             self.page_hitomi.apply_settings(hm)
         except Exception:
             pass
-        # nhentai.net：必须落在公共根目录下的 nhentai.net，勿复用 EH 路径
         try:
             nm = dict(d.get("nhentai") or {})
-            np = (nm.get("save_path") or "").strip().replace("\\", "/")
-            if not np or not np.rstrip("/").endswith("nhentai.net"):
-                root = ""
-                if base_path.rstrip("/").endswith("e-hentai.org"):
-                    root = base_path[: -len("e-hentai.org")].rstrip("/\\")
-                elif base_path:
-                    root = base_path.rstrip("/\\")
-                elif np:
-                    root = np.rstrip("/\\")
-                if root:
-                    nm["save_path"] = os.path.join(root, "nhentai.net").replace("\\", "/")
-                else:
-                    nm["save_path"] = os.path.join(
-                        os.path.expanduser("~/Downloads"), "nhentai.net"
-                    ).replace("\\", "/")
+            if not nm.get("save_path"):
+                from utils.app_paths import public_save_path, _read_user_prefs_early
+                nm["save_path"] = public_save_path(_read_user_prefs_early(), "gallery", "nhentai")
             self.page_nhentai.apply_settings(nm)
         except Exception:
             pass

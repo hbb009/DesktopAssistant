@@ -8,6 +8,7 @@ import os
 import logging
 import queue
 import threading
+from time import monotonic
 from ctypes import wintypes
 
 from PyQt5.QtCore import QObject, QRectF, QSize, Qt, QTimer
@@ -479,13 +480,14 @@ class EnglishLayout:
     def __init__(self):
         self.us = None
         self.saved = {}
+        self.pending = {}
 
     def start(self):
         layouts = (wintypes.HANDLE * 64)()
         count = user32.GetKeyboardLayoutList(len(layouts), layouts)
         self.us = next((v for v in layouts[:count] if v and v & 0xffffffff == 0x04090409), None)
         if not self.us:
-            raise RuntimeError("未找到 ENG 美式键盘，请先在 Windows 中添加英语（美国）键盘。")
+            logging.info("未加载 ENG 美式键盘，急速输入法沿用当前布局")
 
     @staticmethod
     def target():
@@ -501,25 +503,37 @@ class EnglishLayout:
             return (tid, pid.value), hwnd, user32.GetKeyboardLayout(tid)
 
     def ensure(self):
+        if not self.us:
+            return True
         target = self.target()
-        if not target or not self.us:
+        if not target:
             return False
         key, hwnd, current = target
         if current == self.us:
+            self.pending.pop(key, None)
             if key in self.saved:
                 self.saved[key] = (hwnd, self.saved[key][1])
             return True
-        if current and user32.PostMessageW(hwnd, 0x0050, 0, self.us):
-            self.saved[key] = (hwnd, self.saved.get(key, (None, current))[1])
+        # 每个线程只发一次异步请求。窗口拒绝或超时后沿用当前布局。
+        if not current:
+            return False
+        if key in self.pending:
+            return monotonic() >= self.pending[key]
+        if not user32.PostMessageW(hwnd, 0x0050, 0, self.us):
+            self.pending[key] = 0
+            return True
+        self.pending[key] = monotonic() + 0.5
+        self.saved[key] = (hwnd, self.saved.get(key, (None, current))[1])
         return False
 
     def restore(self):
         for key, (hwnd, layout) in self.saved.items():
             pid = wintypes.DWORD()
             tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if key == (tid, pid.value) and user32.GetKeyboardLayout(tid) in (self.us, layout):
+            if key == (tid, pid.value) and user32.GetKeyboardLayout(tid) == self.us:
                 user32.PostMessageW(hwnd, 0x0050, 0, layout)
         self.saved.clear()
+        self.pending.clear()
         self.us = None
 
 
@@ -990,8 +1004,7 @@ class KeyboardComposer(QObject):
         down = lambda v: user32.GetAsyncKeyState(v) & 0x8000
         if message != WM_KEYDOWN or any(down(v) for v in (VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN)):
             self._cancel()
-            if vk in (VK_SPACE, VK_RETURN):
-                self.english_at = None
+            self.english_at = None
             return False
         if vk in (VK_ESCAPE, VK_RETURN) and (self.code or vk in self.swallowed):
             # 候选存在时先取消；同时吃掉长按产生的重复回车，避免误发送消息。
@@ -1008,7 +1021,12 @@ class KeyboardComposer(QObject):
         if self.code and not self._same_place():
             self._cancel()
             return False
-        if vk in (VK_ESCAPE, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28):
+        # 临时英文只连续放行同一输入框的 A-Z。分隔键退出后走普通按键逻辑。
+        if self.english_at:
+            if letter:
+                place = self._place()
+                if place and self.english_at == place[:2]:
+                    return False
             self.english_at = None
         # 数字不是候选序号时也要提前准备焦点，否则下一次标点才启动查询。
         # 数字键不等后台结果，也不把未确认输入框的按键延后重放。
@@ -1021,8 +1039,6 @@ class KeyboardComposer(QObject):
                     self._warm_attempt = 0
                     self._warm_timer.start(25)
                 return False
-            if self.english_at and self.english_at != place[:2]:
-                self.english_at = None
             output = self.page.typed_text(raw)
             if not output or output == raw:
                 return False
@@ -1030,32 +1046,6 @@ class KeyboardComposer(QObject):
             self._commit(output)
             self.swallowed.add(vk)
             return True
-        # 英文输入时光标会随每个字符移动，只比较窗口和焦点控件。
-        if self.english_at:
-            place = self._place()
-            if place and self.english_at == place[:2]:
-                if vk in (VK_SPACE, VK_RETURN):
-                    self.english_at = None
-                    return False
-                # 临时英文只放行字母；标点、数字仍按各自的宽度输出。
-                if vk in PUNCT:
-                    raw = PUNCT[vk][shift]
-                    output = self._symbol(raw)
-                elif shift and 0x30 <= vk <= 0x39:
-                    raw = SHIFT_DIGITS[chr(vk)]
-                    output = self._symbol(raw)
-                else:
-                    return False
-                if output == raw or not output:
-                    return False
-                self.anchor = self._editable()
-                if not self.anchor or self.anchor != place:
-                    self.anchor = None
-                    return False
-                self._commit(output)
-                self.swallowed.add(vk)
-                return True
-            self.english_at = None
         # Caps Lock 本身不启动英文。只有 Shift 实际打出大写字母时才进入。
         if letter and shift and not caps:
             place = self._editable()

@@ -23,6 +23,7 @@ import re
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from utils.hls_http import get_playlist
 from utils.xvideos import parse_hls_master
 
 MA_REFERER = "https://missav.live/"
@@ -222,21 +223,21 @@ def parse_missav_page(
     return info, specs
 
 
-def fetch_text(url: str, referer: str = MA_REFERER, timeout: float = 30, session=None) -> str:
+def fetch_text(url: str, referer: str = MA_REFERER, timeout: float = 30, session=None, log_cb=None) -> str:
     """GET 文本。404 给出明确提示。"""
     if session is None:
         import requests
         session = requests
-    r = session.get(
-        url,
-        headers={
-            "User-Agent": MA_UA,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-            "Referer": referer or MA_REFERER,
-        },
-        timeout=timeout,
-    )
+    headers = {
+        "User-Agent": MA_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Referer": referer or MA_REFERER,
+    }
+    if urlparse(url).path.lower().endswith(".m3u8"):
+        r = get_playlist(session, url, headers=headers, timeout=timeout, log_cb=log_cb)
+    else:
+        r = session.get(url, headers=headers, timeout=timeout)
     if r.status_code == 404:
         raise MissAVError("视频不存在或已被删除（HTTP 404）")
     if r.status_code in (401, 403, 451):
@@ -258,7 +259,7 @@ def parse_missav(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[d
         log_cb("拉取视频页 HTML…")
     body = fetch_text(url, MA_REFERER, session=session)
     info, specs = parse_missav_page(
-        body, url, lambda u, ref: fetch_text(u, ref, timeout=20, session=session),
+        body, url, lambda u, ref: fetch_text(u, ref, timeout=20, session=session, log_cb=log_cb),
     )
     if log_cb and info.get("hls_error"):
         log_cb(f"HLS 主清单读取失败，只提供页面里直接写出的画质：{info['hls_error']}", "warn")

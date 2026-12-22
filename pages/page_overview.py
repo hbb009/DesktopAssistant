@@ -890,6 +890,9 @@ class PageOverview(QWidget):
         theme.changed.connect(self._apply_theme)
         self._theme_pending = True
 
+    def show_save_downloads(self):
+        self._select_tab(2)
+
     def _select_tab(self, index):
         bar = self._scroll.verticalScrollBar()
         self._positions[self._current] = bar.value()

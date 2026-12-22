@@ -74,8 +74,8 @@ def _shift_upper(event):
     return len(text) == 1 and "A" <= text <= "Z" and bool(event.modifiers() & Qt.ShiftModifier)
 
 
-_ENGLISH_END = (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape,
-                Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End)
+def _english_letter(text):
+    return len(text) == 1 and text.isascii() and text.isalpha()
 
 
 class WordEntry(QLineEdit):
@@ -110,6 +110,8 @@ class WordEntry(QLineEdit):
 
     def keyPressEvent(self, event):
         key, char = event.key(), event.text()
+        if key != Qt.Key_Shift and not _english_letter(char):
+            self.english = False
         if self.page.system_switch.isChecked() and not event.modifiers() & (
                 Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
             if key == Qt.Key_Shift:
@@ -122,7 +124,7 @@ class WordEntry(QLineEdit):
                     pending = self.code
                     self.compose("")
                     self.insert(pending)
-                self.english = key not in _ENGLISH_END
+                self.english = True
                 return super().keyPressEvent(event)
             if char.isascii() and char.isalpha():
                 self.compose(self.code + char.lower())
@@ -344,7 +346,9 @@ class WordListDrop(QFrame):
 
 
 class CodeCards(QWidget):
-    """每张卡只保存一个编码。超过一行时可以滚动。"""
+    """已有编码在前，新增输入框始终跟在最后。"""
+    problem = pyqtSignal(str)
+
     def __init__(self):
         super().__init__()
         row = QHBoxLayout(self)
@@ -365,19 +369,59 @@ class CodeCards(QWidget):
             self.grid.setColumnStretch(column, 1)
         self.scroll.setWidget(body)
         row.addWidget(self.scroll, 1)
-        self.plus = button("＋", lambda: self.append(""))
+        self.entry = QFrame(body)
+        self.entry.setObjectName("CodeCard")
+        self.entry.setFixedHeight(30)
+        line = QHBoxLayout(self.entry)
+        line.setContentsMargins(1, 1, 1, 1)
+        line.setSpacing(0)
+        self.draft = QLineEdit()
+        self.draft.setObjectName("CodeValue")
+        self.draft.setAccessibleName("新增编码")
+        self.draft.setAcceptDrops(False)
+        self.draft.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.draft.returnPressed.connect(self.add_draft)
+        line.addWidget(self.draft, 1)
+        self.plus = button("＋", self.add_draft)
         self.plus.setObjectName("CodePlus")
-        self.plus.setToolTip("添加编码")
+        self.plus.setToolTip("添加左侧编码（回车）")
         self.plus.setAutoDefault(False)
-        row.addWidget(self.plus, 0, Qt.AlignTop)
+        line.addWidget(self.plus)
+        self.has_word = False
         self.cards = []
         self._layout_cards()
 
     def _layout_cards(self):
         for i, card in enumerate(self.cards):
             self.grid.addWidget(card, i // 3, i % 3)
-        rows = max(1, (len(self.cards) + 2) // 3)
+        count = len(self.cards)
+        self.grid.addWidget(self.entry, count // 3, count % 3)
+        self.entry.setVisible(bool(count or self.has_word))
+        self.plus.setVisible(bool(count))
+        self.draft.setPlaceholderText("新增编码" if count else "输入编码")
+        rows = count // 3 + 1
         self.scroll.widget().setMinimumHeight(rows * 34 - 4)
+
+    def add_draft(self):
+        if not self.draft.text().strip():
+            self.draft.setFocus()
+            return
+        try:
+            code = self._read_code(self.draft)
+        except ValueError as error:
+            self.problem.emit(str(error))
+            return
+        if any(card.findChild(QLineEdit).text().strip().lower() == code for card in self.cards):
+            self.problem.emit("该编码已存在。")
+            self.draft.selectAll()
+            self.draft.setFocus()
+            return
+        self.problem.emit("")
+        self.append(code)
+        self.draft.clear()
+        self.draft.setFocus()
+        self.grid.activate()
+        self.scroll.ensureWidgetVisible(self.entry)
 
     def append(self, code):
         card = QFrame()
@@ -403,11 +447,6 @@ class CodeCards(QWidget):
         line.addWidget(remove)
         self.cards.append(card)
         self._layout_cards()
-        if not code:
-            field.setFocus()
-            self.grid.activate()
-            bar = self.scroll.verticalScrollBar()
-            bar.setValue(bar.maximum())
 
     def remove(self, card):
         self.cards.remove(card)
@@ -417,27 +456,37 @@ class CodeCards(QWidget):
         self._layout_cards()
 
     def clear(self):
+        self.has_word = False
+        self.draft.clear()
         for card in self.cards[:]:
             self.remove(card)
 
-    def set_codes(self, codes):
+        self._layout_cards()
+
+    def set_codes(self, codes, has_word=False):
         self.clear()
+        self.has_word = has_word
+        self._layout_cards()
         for code in codes:
             self.append(code)
         self.scroll.verticalScrollBar().setValue(0)
 
+    @staticmethod
+    def _read_code(field):
+        code = field.text().strip().lower()
+        if not (code.isascii() and code.isalpha() and len(code) <= 64):
+            field.setFocus()
+            raise ValueError("编码请填写 1 至 64 个英文字母。")
+        return code
+
     def values(self):
-        codes = []
-        for card in self.cards:
-            field = card.findChild(QLineEdit)
-            code = field.text().strip().lower()
-            if not (code.isascii() and code.isalpha() and len(code) <= 64):
-                field.setFocus()
-                raise ValueError("每张编码卡请填写 1 至 64 个英文字母，空卡可点 × 删除。")
-            if code not in codes:
-                codes.append(code)
+        fields = [card.findChild(QLineEdit) for card in self.cards]
+        if self.draft.text().strip():
+            fields.append(self.draft)
+        codes = list(dict.fromkeys(self._read_code(field) for field in fields))
         if not codes:
-            raise ValueError("请点 ＋ 添加至少一个编码。")
+            self.draft.setFocus()
+            raise ValueError("请填写至少一个编码。")
         return codes
 
 
@@ -703,7 +752,7 @@ class PageQuickInput(QWidget):
             switches.append(switch)
         self.width_toggle, self.letter_width, self.digit_width = switches
         self.temp_english_name, self.temp_english = add_switch(
-            options, "临时英文", "轻按右 Shift 或用 Shift 输入大写字母，保持英文直到空格或回车", "右 Shift",
+            options, "临时英文", "轻按右 Shift 或用 Shift 输入大写字母，输入非英文字母时退出临时英文", "右 Shift",
             off_title="中文输入")
         self.right_shift_tap = False
         self.temp_english.toggled.connect(self._english_changed)
@@ -1230,7 +1279,7 @@ class PageQuickInput(QWidget):
             QLineEdit:disabled, QPushButton:disabled, QLabel#WordListPath {{color:{tk('text_mut')};}}
             QPushButton {{background:{face};border:1px solid {edge};border-radius:7px;
                           padding:0 3px;min-height:27px;max-height:27px;font-size:13px;font-weight:600;}}
-            QPushButton[wordAction="true"] {{min-width:57px;max-width:57px;}}
+            QPushButton[wordAction="true"] {{min-width:88px;max-width:88px;}}
             QPushButton:hover {{background:rgba(100,150,230,65);}}
             QPushButton[primary="true"]:enabled {{background:#1675e7;color:white;}}
             QPushButton[primary="true"]:hover {{background:#318afa;}}
@@ -1241,12 +1290,9 @@ class PageQuickInput(QWidget):
             QPushButton#CodeRemove, QPushButton#CodePlus {{padding:0;min-width:26px;max-width:26px;
                 min-height:26px;max-height:26px;border:none;border-radius:7px;font-size:15px;background:transparent;}}
             QPushButton#CodeRemove:hover {{background:#cb4949;color:white;}}
-            QPushButton#CodePlus {{min-width:29px;max-width:29px;min-height:29px;max-height:29px;
+            QPushButton#CodePlus {{min-width:26px;max-width:26px;min-height:26px;max-height:26px;
                 background:#1675e7;color:white;}}
             QPushButton#CodePlus:hover {{background:#318afa;}}
-            QPushButton#WordClose {{background:#f59a38;color:#382000;border:1px solid #cb701b;}}
-            QPushButton#WordClose:hover {{background:#ffb55c;}}
-            QPushButton#WordClose:pressed {{background:#e78526;}}
             QFrame#WordListDrop {{{file_drop_style("quick_input")}}}
             QFrame#WordListDrop[dropping="true"] {{{file_drop_style("quick_input", active=True)}}}
         """)
@@ -1355,8 +1401,7 @@ class PageQuickInput(QWidget):
         def lookup(text):
             word = text.strip()
             codes = self.engine.custom_codes(word) or self.engine.entry_codes(word)
-            add.setText("保存修改" if codes else "加入词库")
-            add_codes.set_codes(codes or self.engine.suggested_codes(word))
+            add_codes.set_codes(codes or self.engine.suggested_codes(word), has_word=bool(word))
             if word:
                 paint_feedback("", "")
 
@@ -1374,12 +1419,13 @@ class PageQuickInput(QWidget):
             if action == "file":
                 term.clear()
                 use_file(word)
-                return
-            if action == "list":
+            elif action == "list":
                 take_list(word, "输入的词")
-                return
-            if action == "keep":
-                paint_feedback(file_note["text"], file_note["kind"])
+            if action in ("file", "list", "keep"):
+                if file_note["kind"] == "ok":
+                    dialog.accept()
+                else:
+                    paint_feedback(file_note["text"], file_note["kind"])
                 return
             if action == "empty":
                 paint_feedback("请输入要添加或修改的词语。", "warn")
@@ -1392,35 +1438,23 @@ class PageQuickInput(QWidget):
                         self.engine.add_custom_word(word, codes)
                     else:
                         self.engine.update_word_codes(word, codes)
-                    note = f"已更新「{word}」。"
                 else:
                     self.engine.add_custom_word(word, codes)
-                    note = f"已加入「{word}」。"
             except ValueError as error:
                 paint_feedback(str(error), "err")
                 return
             changed = True
-            term.clear()
-            file_note["text"] = note
-            file_note["kind"] = "ok"
-            paint_feedback(note, "ok")
-            term.setFocus()
+            dialog.accept()
 
-        add = button("加入词库", save)
+        add_codes.problem.connect(lambda text: paint_feedback(text, "err"))
+        add = button("保存并关闭", save)
         add.setProperty("primary", True)
-        close = button("关闭", dialog.reject)
-        close.setObjectName("WordClose")
-        for item in (add, close):
-            item.setProperty("wordAction", True)
-            item.setAutoDefault(False)
+        add.setProperty("wordAction", True)
+        add.setAutoDefault(False)
         buttons = QHBoxLayout()
-        buttons.addStretch()
+        buttons.addWidget(feedback, 1)
         buttons.addWidget(add)
         add_form.addRow(buttons)
-        footer = QHBoxLayout()
-        footer.addWidget(feedback, 1)
-        footer.addWidget(close, 0, Qt.AlignVCenter)
-        layout.addLayout(footer)
         term.candidates_changed.connect(show_candidates)
         term.list_pasted.connect(lambda text: take_list(text, "粘贴的词"))
         term.textChanged.connect(lookup)
@@ -1513,9 +1547,10 @@ class PageQuickInput(QWidget):
                     ctypes.windll.user32.GetKeyState(0xA0) & 0x8000)
             return False
         self.right_shift_tap = False
-        if self.temp_english.isChecked() and key in _ENGLISH_END:
+        if self.temp_english.isChecked():
+            if _english_letter(char):
+                return False
             self.temp_english.setChecked(False)
-            return False
         if key == Qt.Key_Tab and event.modifiers() == Qt.NoModifier:
             if not event.isAutoRepeat():
                 self.width_toggle.toggle()
@@ -1526,12 +1561,6 @@ class PageQuickInput(QWidget):
             return False
         if key == Qt.Key_6 and event.modifiers() & Qt.ShiftModifier and char == "6":
             char = "^"
-        if self.temp_english.isChecked():
-            if char and char.isascii() and char.isdigit():
-                return self.insert_full_width(char)
-            if not char or char not in punctuation:
-                return False
-            return self._insert_symbol(char)
         # 不依据光标前的内容猜测语言。Shift 必须实际输入大写字母。
         if _shift_upper(event):
             if self.code:

@@ -167,6 +167,31 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(set(self.store.list_platform("douyin")), {"new", "fresh"})
         self.assertEqual(self.store.list_platform("youtube"), ["other"])
 
+    def test_transfer_to_failed_in_one_click(self):
+        self.store.replace_queues({"jimeng": ["A"], "xcom": ["B"]})
+        self.home.refresh()
+        self.win.resize(850, 640)
+        self.home.resize(840, 620)
+        self.win.show()
+        self.app.processEvents()
+        table = self.home.table
+        index = self.home.rows.index(self.home.rows.lines.index("B"), 3)
+        self.assertEqual(index.data(), "转无法处理")
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualRect(index).center())
+        self.assertEqual(self.home.rows.lines, ["A"])
+        self.assertEqual(self.home.views.tabText(1), "无法处理  1")
+        saved = PreDownloadStore()
+        self.assertEqual(saved.failed, ["B"])
+        self.assertEqual(saved.list_platform("xcom"), [])
+        self.assertEqual(saved.list_platform("jimeng"), ["A"])
+        self.win._pre_dl_current_url = "A"
+        self.home.refresh()
+        busy = self.home.rows.index(0, 3)
+        self.assertEqual(busy.data(), "")
+        self.home.row_action(busy)
+        self.assertEqual(self.store.failed, ["B"])
+        self.assertEqual(self.store.list_platform("jimeng"), ["A"])
+
     def test_requeue_and_retry_are_separate(self):
         self.store.replace_queues({"douyin": ["A", "B"]})
         self.store.record_failure("C")

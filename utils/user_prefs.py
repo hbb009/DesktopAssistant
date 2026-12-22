@@ -375,6 +375,9 @@ def default_prefs() -> Dict[str, Any]:
         # 公共下载根目录（系统总览「公共保存」；各业务子目录由此派生）
         "save_path_base": "",
         "save_subdir_names": {},
+        "save_group_names": {},
+        "save_folder_mode": "separate",
+        "save_setup_host": {},
         # 上次写入公共保存路径时的本机身份（换电脑后用来丢弃旧绝对路径）
         "save_path_host": {"computer": "", "user": "", "home": ""},
         # 语音录入：录音方式等
@@ -763,7 +766,7 @@ def load_user_prefs() -> Tuple[Dict[str, Any], bool]:
         try:
             from utils.app_paths import migrate_video_other_subdir
             if migrate_video_other_subdir(merged):
-                log.info("其它视频保存目录已统一为公共保存根下 Video")
+                log.info("其它视频保存目录已同步公共保存设置")
         except Exception:
             log.exception("迁移其它视频保存目录失败")
         try:
@@ -787,8 +790,9 @@ def load_user_prefs() -> Tuple[Dict[str, Any], bool]:
                 sub = {}
                 audio["qishui"] = sub
             path = (sub.get("save_path") or "").replace("\\", "/").rstrip("/")
-            target = (base + "/Audio") if base else ""
-            was_qishui = bool(base) and path == base + "/Qishui"
+            from utils.app_paths import public_save_path
+            target = public_save_path(merged, "audio", "qishui") if base else ""
+            was_qishui = merged.get("save_folder_mode") == "separate" and bool(base) and path == base + "/Qishui"
             if base and (not path or was_qishui):
                 if was_qishui:
                     old_dir = os.path.join(base, "Qishui")

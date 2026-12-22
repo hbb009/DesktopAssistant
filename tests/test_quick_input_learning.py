@@ -132,7 +132,16 @@ class LearningTests(unittest.TestCase):
         p.width_toggle.setChecked(False)
         p.keyboard.keys[","].click()
         self.assertEqual(p.editor.toPlainText(), "hello，５！,")
-        self.assertTrue(p.temp_english.isChecked())
+        self.assertFalse(p.temp_english.isChecked())
+
+    def test_english_minus_with_full_width_symbols(self):
+        p = self.page
+        p.width_toggle.setChecked(True)
+        p.temp_english.setChecked(True)
+        QTest.keyClicks(p.editor, "abc-")
+        self.assertFalse(p.temp_english.isChecked())
+        self.select("ni", "你")
+        self.assertEqual(p.editor.toPlainText(), "abc-你")
 
     def test_soft_keyboard_english_ends_at_boundary(self):
         kb = self.page.keyboard
@@ -389,45 +398,48 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(field.text(), "不要被盖掉")
         dialog.close()
 
-    def test_add_button_leaves_the_dialog_open(self):
-        def add_one():
-            dialog = next(widget for widget in QApplication.topLevelWidgets()
-                          if widget.windowTitle() == "词库")
+    def test_code_entry_follows_cards(self):
+        codes = CodeCards()
+        self.addCleanup(codes.close)
+        codes.show()
+        self.assertTrue(codes.entry.isHidden())
+        codes.set_codes([], has_word=True)
+        self.assertTrue(codes.plus.isHidden())
+        codes.draft.setText("abc")
+        self.assertEqual(codes.values(), ["abc"])
+        QTest.keyClick(codes.draft, Qt.Key_Return)
+        self.assertFalse(codes.plus.isHidden())
+        for code in ("def", "ghi", "jkl"):
+            codes.draft.setText(code)
+            codes.plus.click()
+            row, col = divmod(len(codes.cards), 3)
+            self.assertIs(codes.grid.itemAtPosition(row, col).widget(), codes.entry)
+        self.assertEqual(codes.values(), ["abc", "def", "ghi", "jkl"])
+        for card in codes.cards[:]:
+            codes.remove(card)
+        self.assertTrue(codes.plus.isHidden())
+
+    def test_save_closes_word_dialog(self):
+        from unittest.mock import patch
+        def review(dialog):
             term = next(widget for widget in dialog.findChildren(QLineEdit)
                         if widget.placeholderText() == "输入新词或查找已有词条")
             codes = dialog.findChild(CodeCards, "NewWordCodes")
-            add = next(widget for widget in dialog.findChildren(QPushButton)
-                       if widget.text() == "加入词库")
-            feedback = dialog.findChild(QLabel, "QuickWordFeedback")
+            buttons = {w.text(): w for w in dialog.findChildren(QPushButton)}
+            self.assertNotIn("关闭", buttons)
+            add = buttons["保存并关闭"]
             term.setText("自造词")
             self.assertTrue(codes.cards)
+            codes.draft.setText("123")
+            add.click()
+            self.assertNotEqual(dialog.result(), QDialog.Accepted)
+            self.assertEqual(term.text(), "自造词")
+            codes.draft.setText("zzztest")
             codes.plus.click()
-            codes.cards[-1].findChild(QLineEdit).setText("zaozi")
-            while len(codes.cards) > 1:
-                codes.cards[0].findChild(QPushButton).click()
-            self.assertEqual(codes.values(), ["zaozi"])
             add.click()
-            self.app.processEvents()
-            self.assertTrue(dialog.isVisible())
-            self.assertEqual(feedback.text(), "已加入「自造词」。")
-            self.assertEqual(term.text(), "")
-            term.setText("自造词")
-            self.assertEqual(codes.values(), ["zaozi"])
-            self.assertEqual(add.text(), "保存修改")
-            codes.plus.click()
-            codes.cards[-1].findChild(QLineEdit).setText("zztest")
-            add.click()
-            self.assertEqual(self.engine.candidates("zztest")[0], "自造词")
-            term.setText("自造词")
-            codes.cards[-1].findChild(QPushButton).click()
-            add.click()
-            self.assertEqual(self.engine.custom_codes("自造词"), ["zaozi"])
-            self.assertIsNotNone(self.engine.db.execute(
-                "SELECT 1 FROM custom_words WHERE code=? AND word=?", ("zaozi", "自造词")).fetchone())
-            add.click()
-            self.app.processEvents()
-            self.assertTrue(dialog.isVisible())
-            dialog.reject()
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            return dialog.result()
 
-        QTimer.singleShot(0, add_one)
-        self.page.add_word_dialog()
+        with patch("pages.page_quick_input.WordDialog.exec_", review):
+            self.page.add_word_dialog()
+        self.assertIn("zzztest", self.engine.custom_codes("自造词"))

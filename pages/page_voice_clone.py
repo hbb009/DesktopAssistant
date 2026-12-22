@@ -3541,11 +3541,10 @@ class PageVoiceClone(QWidget):
             except Exception:
                 log.exception("创建语音克隆保存目录失败 path=%s", p)
         try:
-            from utils.app_paths import public_save_base
+            from utils.app_paths import public_save_path
             from utils.user_prefs import load_user_prefs
             prefs, _ = load_user_prefs()
-            base = public_save_base(prefs)
-            p = os.path.join(base, "VoiceClone")
+            p = public_save_path(prefs, "voice_clone")
             os.makedirs(p, exist_ok=True)
             self._save_path = p
             return p

@@ -477,8 +477,39 @@ def clean_subdir_name(raw: str) -> str:
     return s
 
 
+_SAVE_GROUPS = {
+    "fast_save": "Image", "screenshot": "Image", "image_proc": "Image",
+    "region_record": "Video", "video": "Video",
+    "audio": "Audio", "voice_clone": "Audio",
+    "gallery": "Gallery", "gallery_pixiv": "Gallery",
+}
+
+
+def save_group_name(prefs, group):
+    names = prefs.get("save_group_names")
+    name = clean_subdir_name(names.get(group)) if isinstance(names, dict) else ""
+    return name or group
+
+
+def public_save_path(prefs, section, sub_key=None, *, base=None):
+    """按公共保存方式派生路径，直接保存时保留盘符根目录的斜杠。"""
+    if base is None:
+        base = public_save_base(prefs)
+    if not base:
+        return ""
+    default = next(d for sec, sk, d, _ in PUBLIC_SAVE_SUBDIRS
+                   if (sec, sk) == (section, sub_key))
+    name = resolved_subdir_name(prefs, section, sub_key, default)
+    return (os.path.join(base, name) if name else base).replace(chr(92), "/")
+
+
 def resolved_subdir_name(prefs: dict, section: str, sub_key: str, default: str) -> str:
-    """用户改过的子目录名优先，否则用出厂名。"""
+    """分类和旧版按功能保存各自记住目录名。"""
+    mode = prefs.get("save_folder_mode") if isinstance(prefs, dict) else None
+    if mode == "flat":
+        return ""
+    if mode == "grouped":
+        return save_group_name(prefs, _SAVE_GROUPS[section])
     names = prefs.get("save_subdir_names") if isinstance(prefs, dict) else None
     if isinstance(names, dict):
         custom = clean_subdir_name(names.get(subdir_storage_key(section, sub_key)))
@@ -491,6 +522,8 @@ def guess_public_save_base(prefs: dict) -> str:
     """从各业务 save_path 反推公共根（…/ScreenshotImageSaver 去掉尾巴）。不创建目录。"""
     if not isinstance(prefs, dict):
         return ""
+    if prefs.get("save_folder_mode") == "flat":
+        return (prefs.get("save_path_base") or "").strip()
     for row in PUBLIC_SAVE_SUBDIRS:
         section, sub_key, default = row[0], row[1], row[2]
         p = _pref_save_path(prefs, section, sub_key).replace("\\", "/")
@@ -531,16 +564,14 @@ def apply_public_save_base(prefs: dict, base: str, *, mkdir: bool = False) -> di
     base = (base or "").strip().replace("\\", "/")
     prefs["save_path_base"] = base
     prefs["save_path_host"] = current_save_host()
-    for row in PUBLIC_SAVE_SUBDIRS:
-        section, sub_key, default = row[0], row[1], row[2]
-        subd = resolved_subdir_name(prefs, section, sub_key, default)
-        p = os.path.join(base, subd).replace("\\", "/") if base else ""
-        _set_pref_save_path(prefs, section, sub_key, p)
-        if mkdir and base:
-            try:
-                os.makedirs(os.path.join(base, subd), exist_ok=True)
-            except Exception:
-                pass
+    paths = set()
+    for section, sub_key, _, _ in PUBLIC_SAVE_SUBDIRS:
+        path = public_save_path(prefs, section, sub_key, base=base)
+        _set_pref_save_path(prefs, section, sub_key, path)
+        paths.add(path)
+    if mkdir and base:
+        for path in paths:
+            os.makedirs(path, exist_ok=True)
     return prefs
 
 
@@ -553,6 +584,17 @@ def this_machine_downloads_dir() -> str:
     except Exception:
         pass
     return os.path.expanduser("~/Downloads")
+
+
+def needs_public_save_setup(prefs: dict) -> bool:
+    """旧版会自动填入系统下载目录，不能把该路径当作用户已确认。"""
+    confirmed = prefs.get("save_setup_host")
+    if confirmed:
+        return confirmed != current_save_host()
+    base = (prefs.get("save_path_base") or "").strip()
+    if prefs.get("save_subdir_names") or (base and _path_key(base) != _path_key(this_machine_downloads_dir())):
+        return False
+    return True
 
 
 def public_save_is_stale(prefs: dict) -> bool:
@@ -619,7 +661,7 @@ def migrate_video_other_subdir(prefs: dict) -> bool:
         sec = {}
         prefs["video"] = sec
     changed = False
-    target = os.path.join(base, "Video").replace("\\", "/")
+    target = public_save_path(prefs, "video", "other", base=base)
     sub = sec.get("other")
     if not isinstance(sub, dict):
         sub = {}
@@ -668,11 +710,7 @@ def gallery_eh_public_save_path(prefs: dict = None) -> str:
         prefs = _read_user_prefs_early()
     if not isinstance(prefs, dict):
         prefs = {}
-    base = public_save_base(prefs).replace("\\", "/").rstrip("/")
-    if not base:
-        return ""
-    name = resolved_subdir_name(prefs, "gallery", None, "e-hentai.org")
-    return os.path.join(base, name).replace("\\", "/")
+    return public_save_path(prefs, "gallery")
 
 
 def sync_gallery_eh_save_path(prefs: dict) -> bool:
@@ -747,8 +785,10 @@ def _migrate_voice_clone_once() -> None:
         return
     _MIGRATED_VC = True
     old = os.path.join(_data_root_dir(), "voice_clone")
+    if not os.path.isdir(old):
+        return
     new = voice_clone_dir()
-    if not os.path.isdir(old) or _norm(new) == _norm(old):
+    if _norm(new) == _norm(old):
         return
     moved_any = False
     try:
@@ -1404,7 +1444,7 @@ def voice_clone_dir() -> str:
     if saved and is_usable_public_save_dir(saved):
         d = saved
     else:
-        d = os.path.join(_public_base_dir(prefs), "VoiceClone")
+        d = public_save_path(prefs, "voice_clone")
     try:
         os.makedirs(d, exist_ok=True)
     except Exception:

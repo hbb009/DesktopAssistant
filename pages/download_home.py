@@ -4,7 +4,7 @@ from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
     QTableView, QHeaderView, QAbstractItemView, QSizePolicy,
-    QMessageBox, QStackedWidget,
+    QStackedWidget,
 )
 from pages.failed_downloads import FailedDownloads
 from pages.pre_download_panel import (
@@ -42,11 +42,11 @@ class QueueRows(QAbstractTableModel):
         active = line == self.running
         if role == Qt.DisplayRole:
             return (f"{i + 1:02}", line, "处理中" if active else "重新处理",
-                    "" if active else "删除")[col]
+                    "" if active else "转无法处理")[col]
         if role == Qt.TextAlignmentRole:
             return int(Qt.AlignVCenter | (Qt.AlignLeft if col == 1 else Qt.AlignHCenter))
         if role == Qt.ForegroundRole:
-            if col == 2:
+            if col == 2 or (col == 3 and not active):
                 return QColor("#98bfff" if theme.is_dark else "#195cb6")
             return QColor(tk("text") if col == 1 else tk("text_mut"))
 
@@ -223,7 +223,7 @@ class DownloadHome(QWidget):
         header.hide()
         header.setSectionResizeMode(QHeaderView.Fixed)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
-        for col, width in ((0, 43), (2, 78), (3, 49)):
+        for col, width in ((0, 43), (2, 78), (3, 99)):
             self.table.setColumnWidth(col, width)
         self.table.clicked.connect(self.row_action)
         self.table.setMouseTracking(True)
@@ -371,10 +371,6 @@ class DownloadHome(QWidget):
         if line == self.main._pre_dl_current_url:
             return
         key = self.section
-        remove = index.column() == 3
-        if remove and QMessageBox.question(self, "移除链接", "从预下载队列中移除这条记录？",
-                                          QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-            return
         store = self.main._pre_dl_store
         sources = _OTHER_PLATFORMS if key == "other" else (key,)
         source = next((k for k in sources if line in store.list_platform(k)), None)
@@ -382,8 +378,8 @@ class DownloadHome(QWidget):
             self.refresh()
             return
         try:
-            if remove:
-                store.remove_match(source, line)
+            if index.column() == 3:
+                store.move_to_failed(source, line)
             else:
                 store.requeue(source, line)
         except OSError as exc:

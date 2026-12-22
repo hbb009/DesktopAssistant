@@ -7,12 +7,13 @@ from __future__ import annotations
 import os
 from typing import Dict, List
 
+from pathlib import Path
 from PyQt5.QtCore import Qt, QTimer, QEvent, QRectF, pyqtSignal, QSize
 from PyQt5.QtGui import QPixmap, QPainter, QPen, QBrush, QColor
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
     QFileDialog, QRadioButton, QCheckBox, QButtonGroup, QSizePolicy, QAbstractButton,
-    QStackedLayout,
+    QStackedLayout, QFrame,
 )
 
 from styles.style_all import (
@@ -25,9 +26,9 @@ from styles.style_all import (
 )
 from utils.app_paths import (
     user_downloads_dir,
-    is_usable_public_save_dir, is_other_user_profile_path,
-    apply_public_save_base, this_machine_downloads_dir,
-    PUBLIC_SAVE_SUBDIRS, resolved_subdir_name,
+    needs_public_save_setup, is_other_user_profile_path,
+    apply_public_save_base, this_machine_downloads_dir, current_save_host, public_save_base,
+    PUBLIC_SAVE_SUBDIRS, resolved_subdir_name, save_group_name, clean_subdir_name,
 )
 from utils.flow_layout import FlowLayout
 from utils.logger import get_logger
@@ -383,7 +384,6 @@ class SettingsSection(QWidget):
         super().__init__(parent)
         self._mw = None
         self._theme_titles: List[QLabel] = []
-        self._save_path_autofilled = False
         self._loading = False
         self._guide_paths: List[str] = []
         self._guide_pixmaps: Dict[int, QPixmap] = {}
@@ -392,11 +392,6 @@ class SettingsSection(QWidget):
         self._guide_dots: List[GuidePageDot] = []
         self._guide_dot_group = None  # type: QButtonGroup | None
         self._installed_split = False
-
-        self._save_timer = QTimer(self)
-        self._save_timer.setSingleShot(True)
-        self._save_timer.setInterval(400)
-        self._save_timer.timeout.connect(self._persist_now)
 
         # 功能说明自动轮播（≥2 张图时启用）
         self._guide_carousel = QTimer(self)
@@ -522,11 +517,6 @@ class SettingsSection(QWidget):
             self._load_md_reader(prefs)
         finally:
             self._loading = False
-        # 启动/刷新后：空的公共保存目录补成系统「下载」
-        try:
-            self._auto_fill_downloads_if_needed()
-        except Exception:
-            log.exception("自动识别下载目录失败")
 
     def restyle_theme(self):
         """主题切换后重刷本组件内联样式。"""
@@ -1483,35 +1473,108 @@ class SettingsSection(QWidget):
         box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         self._theme_titles.append(install_card_title(card, box, "公共保存"))
 
-        hint = QLabel("每个功能一个文件夹，都建在这个目录下。点文件夹名即可修改。")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(
-            f"QLabel{{color:{tk('text_mut')};font-size:12px;"
-            f"background:transparent;border:none;}}"
-        )
-        box.addWidget(hint)
+        from styles.tool_widgets import tool_icon
+        box.setSpacing(10)
 
-        save_row = QHBoxLayout()
-        save_row.setSpacing(6)
-        self.btn_browse = QPushButton("指定")
-        self.btn_browse.setCursor(Qt.PointingHandCursor)
-        self.btn_browse.setMinimumWidth(0)
-        self.btn_browse.clicked.connect(self._browse_save_dir)
-        save_row.addWidget(self.btn_browse)
-
+        self.save_location = QFrame()
+        self.save_location.setObjectName("SaveLocation")
+        save_row = QHBoxLayout(self.save_location)
+        save_row.setContentsMargins(11, 9, 9, 9)
+        save_row.setSpacing(8)
+        folder = QLabel()
+        folder.setPixmap(tool_icon("folder", 24, tint="#2196ed"))
+        save_row.addWidget(folder)
         self.save_edit = QLineEdit()
-        self.save_edit.setProperty("pathStyle", "folder")
+        self.save_edit.setAccessibleName("公共保存目录")
         self.save_edit.setPlaceholderText("系统下载目录")
         self.save_edit.setMinimumWidth(0)
         self.save_edit.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.save_edit.textChanged.connect(self._schedule_persist)
+        self.save_edit.editingFinished.connect(self._finish_path_edit)
+        self.save_edit.textChanged.connect(self.save_edit.setToolTip)
         save_row.addWidget(self.save_edit, 1)
-        box.addLayout(save_row)
+        self.btn_browse = QPushButton("选择…")
+        self.btn_browse.setCursor(Qt.PointingHandCursor)
+        self.btn_browse.clicked.connect(self._browse_save_dir)
+        save_row.addWidget(self.btn_browse)
+        box.addWidget(self.save_location)
+
+        self.save_switch = QFrame()
+        self.save_switch.setObjectName("SaveSwitch")
+        switch = QHBoxLayout(self.save_switch)
+        switch.setContentsMargins(3, 3, 3, 3)
+        switch.setSpacing(3)
+        self.save_choices = QButtonGroup(self)
+        self.save_buttons = {}
+        for mode, label in (("flat", "A   直接保存"), ("grouped", "B   分类保存")):
+            segment = QPushButton(label)
+            segment.setCheckable(True)
+            segment.setCursor(Qt.PointingHandCursor)
+            segment.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            segment.setMinimumWidth(0)
+            segment.setFixedHeight(31)
+            self.save_choices.addButton(segment)
+            self.save_buttons[mode] = segment
+            segment.clicked.connect(lambda checked, key=mode: self._choose_save_mode(key))
+            switch.addWidget(segment, 1)
+        box.addWidget(self.save_switch)
+        self.group_note = QLabel("选 B 可点击右侧改名，已有文件不移动。")
+        self.group_note.setToolTip(self.group_note.text())
+        self._subdir_err = QLabel()
+        self.save_feedback = QStackedLayout()
+        for label in (self.group_note, self._subdir_err):
+            label.setTextFormat(Qt.PlainText)
+            label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            label.setWordWrap(False)
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            label.setMinimumWidth(0)
+            label.setFixedHeight(20)
+            self.save_feedback.addWidget(label)
+        box.addLayout(self.save_feedback)
+
+        self.group_panel = QFrame()
+        self.group_panel.setObjectName("SaveGroups")
+        rows = QVBoxLayout(self.group_panel)
+        rows.setContentsMargins(12, 2, 12, 2)
+        rows.setSpacing(0)
+        self.group_edits = {}
+        for key, title in (("Image", "图片"), ("Video", "视频与录屏"),
+                           ("Audio", "音频"), ("Gallery", "图集")):
+            if self.group_edits:
+                divider = QFrame()
+                divider.setObjectName("GroupDivider")
+                divider.setFixedHeight(1)
+                rows.addWidget(divider)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 10, 0, 10)
+            row.setSpacing(9)
+            icon = QLabel()
+            icon.setPixmap(tool_icon(key.lower(), 25))
+            row.addWidget(icon)
+            label = QLabel(title)
+            label.setFixedWidth(72)
+            row.addWidget(label)
+            row.addSpacing(4)
+            field = QLineEdit()
+            field.setAccessibleName(title + "子目录名")
+            field.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            field.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            field.setMinimumWidth(0)
+            field.setFixedHeight(32)
+            field.setPlaceholderText(key)
+            field.editingFinished.connect(lambda group=key: self._commit_group_name(group))
+            field.textEdited.connect(self._clear_subdir_err)
+            field.textChanged.connect(field.setToolTip)
+            label.setBuddy(field)
+            self.group_edits[key] = field
+            row.addWidget(field, 1)
+            rows.addLayout(row)
+        box.addWidget(self.group_panel)
 
         # 每个功能一行：功能名 + 当前文件夹名。点文件夹名就地修改。
         self._subdir_feat_labels: List[QLabel] = []
         self._subdir_name_labels: List[tuple] = []
-        names_box = QVBoxLayout()
+        self.save_names = QWidget()
+        names_box = QVBoxLayout(self.save_names)
         names_box.setContentsMargins(0, 2, 0, 0)
         names_box.setSpacing(2)
         for row in PUBLIC_SAVE_SUBDIRS:
@@ -1540,17 +1603,55 @@ class SettingsSection(QWidget):
             names_box.addWidget(line_w)
             self._subdir_feat_labels.append(feat)
             self._subdir_name_labels.append((section, sub_key, default, label, name))
-        box.addLayout(names_box)
-
-        self._subdir_err = QLabel("")
-        self._subdir_err.setWordWrap(True)
-        self._subdir_err.setVisible(False)
-        self._subdir_err.setMinimumWidth(0)
-        box.addWidget(self._subdir_err)
+        box.addWidget(self.save_names)
+        self.save_names.hide()
+        self._show_save_mode(None)
 
         self._style_path_buttons()
         self._style_subdir_rows()
         return card
+
+    def _show_save_mode(self, mode):
+        self._save_mode = mode
+        self.save_choices.setExclusive(False)
+        for key, radio in self.save_buttons.items():
+            radio.setChecked(key == mode)
+        self.save_choices.setExclusive(True)
+        self.group_panel.setEnabled(mode == "grouped")
+        self.save_names.setEnabled(mode == "separate")
+        self._clear_subdir_err()
+
+    def _finish_path_edit(self):
+        if self._loading or not self.save_edit.isModified():
+            return
+        self.save_edit.setModified(False)
+        if self._save_mode is not None:
+            self._persist_now()
+
+    def _choose_save_mode(self, mode):
+        self._show_save_mode(mode)
+        self._persist_now()
+
+    def _commit_group_name(self, group):
+        field = self.group_edits[group]
+        if self._loading or self._save_mode != "grouped" or not field.isModified():
+            return
+        field.setModified(False)
+        prefs = self._mw._user_prefs
+        previous = save_group_name(prefs, group)
+        name = clean_subdir_name(field.text())
+        if not name or Path(name).is_reserved():
+            field.setText(previous)
+            self._show_subdir_err("请填写有效的文件夹名，不能留空或包含路径。")
+            return
+        if any(name.casefold() == save_group_name(prefs, other).casefold()
+               for other in self.group_edits if other != group):
+            field.setText(previous)
+            self._show_subdir_err("各分类的目录名不能重复。")
+            return
+        field.setText(name)
+        if name != previous:
+            self._persist_now(group_change=(group, name))
 
     def _style_subdir_rows(self):
         try:
@@ -1607,130 +1708,78 @@ class SettingsSection(QWidget):
         if err is None:
             return
         err.clear()
-        err.setVisible(False)
+        self.save_feedback.setCurrentWidget(self.group_note)
 
     def _show_subdir_err(self, text: str, field=None):
         err = getattr(self, "_subdir_err", None)
         if err is not None:
             err.setText(text)
-            err.setVisible(True)
+            err.setToolTip(text)
+            self.save_feedback.setCurrentWidget(err)
         if field is not None:
             field.setToolTip(text)
 
 
-    def _default_muted_btn_qss(self) -> str:
-        try:
-            mut = tk("text_mut")
-            text = tk("text")
-            hover = tk("accent_hover")
-        except Exception:
-            mut, text, hover = "#94a3b8", "#e2e8f0", "#60a5fa"
-        return (
-            f"QPushButton{{background:rgba(255,255,255,0.06);"
-            f"border:1px solid rgba(255,255,255,0.22);border-radius:6px;"
-            f"padding:2px 10px;font-weight:600;font-size:11px;"
-            f"min-height:{_CK_BTN_H}px;max-height:{_CK_BTN_H}px;color:{mut};}}"
-            f"QPushButton:hover{{border-color:{hover};color:{text};}}"
-        )
-
     def _style_path_buttons(self):
-        qss = self._default_muted_btn_qss()
-        for attr in ("btn_browse",):
-            btn = getattr(self, attr, None)
-            if btn is not None:
-                btn.setStyleSheet(qss)
-
-    def _guess_base_path(self, prefs: dict) -> str:
-        try:
-            from utils.app_paths import guess_public_save_base
-            return guess_public_save_base(prefs)
-        except Exception:
-            return (prefs.get("save_path_base") or "").strip()
-
-    def _is_existing_dir(self, path: str) -> bool:
-        p = (path or "").strip()
-        if not p:
-            return False
-        try:
-            return os.path.isdir(os.path.expanduser(p))
-        except Exception:
-            return False
-
-    def _is_usable_save_dir(self, path: str) -> bool:
-        """本机已有、且不是其他 Windows 用户主目录下的路径。"""
-        try:
-            return is_usable_public_save_dir(path)
-        except Exception:
-            return self._is_existing_dir(path)
+        dark = theme.is_dark
+        ink, muted = tk("text"), tk("text_mut")
+        fill = "rgba(255,255,255,13)" if dark else "rgba(255,255,255,195)"
+        edge = "rgba(255,255,255,27)" if dark else "rgba(35,42,57,27)"
+        track = "rgba(0,0,0,54)" if dark else "rgba(30,38,60,20)"
+        input_bg = "rgba(0,0,0,37)" if dark else "rgba(40,50,70,10)"
+        accent = "#0a84ff" if dark else "#007aff"
+        common = f"""
+            QFrame#SaveLocation, QFrame#SaveGroups {{
+                background:{fill};border:1px solid {edge};border-radius:12px;
+            }}
+            QFrame#GroupDivider {{background:{edge};border:none;}}
+            QLabel {{color:{ink};font-size:13px;background:transparent;border:none;}}
+            QLineEdit {{background:{input_bg};color:{ink};font-size:13px;
+                border:1px solid transparent;border-radius:7px;padding:0 9px;}}
+            QLineEdit:hover {{border-color:{edge};}}
+            QLineEdit:focus {{border-color:{accent};background:{fill};}}
+        """
+        self.group_panel.setStyleSheet(common + f"""
+            QLabel:disabled, QLineEdit:disabled {{color:{muted};}}
+            QLineEdit:disabled {{border-color:transparent;background:transparent;}}
+        """)
+        self.save_location.setStyleSheet(common + f"""
+            QFrame#SaveLocation QLineEdit {{background:transparent;padding:0 4px;min-height:28px;}}
+            QPushButton {{color:{ink};font-size:12px;font-weight:500;background:{fill};
+                border:1px solid {edge};border-radius:7px;min-height:26px;padding:0 10px;}}
+            QPushButton:hover {{border-color:{accent};}}
+            QPushButton:pressed {{background:{accent};color:white;}}
+        """)
+        self.save_switch.setStyleSheet(f"""
+            QFrame#SaveSwitch {{background:{track};border:none;border-radius:10px;}}
+            QPushButton {{background:transparent;border:none;border-radius:8px;
+                padding:0;color:{ink};font-weight:500;font-size:13px;}}
+            QPushButton:hover {{background:{fill};}}
+            QPushButton:checked {{background:{accent};color:white;font-weight:600;}}
+        """)
+        self.group_note.setStyleSheet(f"color:{muted};background:transparent;border:none;font-size:12px;padding:0 3px;")
 
     def _load_save_path(self, prefs: dict):
-        stored = (prefs.get("save_path_base") or "").strip()
-        detected = ""
-        try:
-            detected = (this_machine_downloads_dir() or "").strip()
-        except Exception:
-            detected = ""
-        guessed = self._guess_base_path(prefs)
-
-        self._save_path_autofilled = False
-        # 旧电脑路径即便已被误建成目录，也不能继续用
-        if self._is_usable_save_dir(stored):
-            base = stored
-        elif self._is_usable_save_dir(detected):
-            base = detected
-            self._save_path_autofilled = True
-        elif self._is_usable_save_dir(guessed):
-            base = guessed
-            self._save_path_autofilled = True
-        else:
-            base = detected or os.path.expanduser("~/Downloads")
-            self._save_path_autofilled = True
-
-        self.save_edit.blockSignals(True)
-        self.save_edit.setText((base or "").replace("\\", "/"))
-        self.save_edit.blockSignals(False)
+        mode = prefs.get("save_folder_mode", "separate")
+        if needs_public_save_setup(prefs):
+            mode = None
+        elif mode not in self.save_buttons:
+            mode = "separate"
+        for group, field in self.group_edits.items():
+            field.setText(save_group_name(prefs, group))
+        # 旧版自定义配置仅在载入时决定是否展示，切换 A/B 不重排卡片。
+        self.save_names.setVisible(mode == "separate")
+        self._show_save_mode(mode)
+        self.save_edit.setText(public_save_base(prefs).replace(chr(92), "/"))
         self._refresh_subdir_names(prefs)
-
-    def _auto_fill_downloads_if_needed(self):
-        """空路径或无效/外机路径时，写入本机「下载」目录并落盘。"""
-        cur = (self.save_edit.text() or "").strip()
-        if self._is_usable_save_dir(cur) and not self._save_path_autofilled:
-            return
-        if self._is_usable_save_dir(cur):
-            # 已显示本机有效目录（含刚识别出的下载目录）——仅在自动填入时落盘
-            if self._save_path_autofilled:
-                self._persist_now()
-            return
-        detected = ""
-        try:
-            detected = (this_machine_downloads_dir() or "").strip()
-        except Exception:
-            detected = ""
-        if not detected:
-            return
-        shown = detected.replace("\\", "/")
-        if (cur or "").replace("\\", "/") == shown:
-            if self._save_path_autofilled:
-                self._persist_now()
-            return
-        self.save_edit.blockSignals(True)
-        self.save_edit.setText(shown)
-        self.save_edit.blockSignals(False)
-        self._save_path_autofilled = True
-        self._persist_now()
-
-
-
-
-
-
 
     def _browse_save_dir(self):
         start = self.save_edit.text().strip() or user_downloads_dir() or os.path.expanduser("~")
-        p = QFileDialog.getExistingDirectory(self, "选择公共保存目录", start)
+        p = QFileDialog.getExistingDirectory(self._data_dialog_parent(), "选择公共保存目录", start)
         if p:
-            self._save_path_autofilled = False
             self.save_edit.setText(p.replace("\\", "/"))
+            if self._save_mode is not None:
+                self._persist_now()
 
     def _commit_subdir_name(self, section, sub_key, default, label, field, raw):
         """点某一行的文件夹名改完后保存。只动这一行，规则与原先整表保存相同。"""
@@ -1877,13 +1926,8 @@ class SettingsSection(QWidget):
         self._run_data_action("重置", "_on_reset_records")
 
     # ── 持久化 ───────────────────────────────────────────────
-    def _schedule_persist(self, *_args):
-        if self._loading:
-            return
-        self._save_timer.start()
-
-    def _persist_now(self):
-        if self._mw is None:
+    def _persist_now(self, *, group_change=None):
+        if self._mw is None or self._save_mode is None:
             return
         try:
             from utils.user_prefs import save_user_prefs, default_prefs
@@ -1905,12 +1949,26 @@ class SettingsSection(QWidget):
                     self.save_edit.blockSignals(True)
                     self.save_edit.setText(shown)
                     self.save_edit.blockSignals(False)
+            if not os.path.isabs(base):
+                self._load_save_path(cur)
+                self._show_subdir_err("请指定绝对路径", None)
+                return
+            if group_change:
+                group, name = group_change
+                names = new_prefs.get("save_group_names")
+                if not isinstance(names, dict):
+                    names = {}
+                names[group] = name
+                new_prefs["save_group_names"] = names
+            new_prefs["save_folder_mode"] = self._save_mode
+            new_prefs["save_setup_host"] = current_save_host()
             apply_public_save_base(new_prefs, base, mkdir=True)
-
+            if not save_user_prefs(new_prefs):
+                raise OSError("无法写入用户设置")
+            self._clear_subdir_err()
             cur.clear()
             cur.update(new_prefs)
             self._mw._user_prefs = cur
-            save_user_prefs(cur)
 
             # 同步到各业务页
             try:
@@ -1966,3 +2024,5 @@ class SettingsSection(QWidget):
             log.info("系统总览设置已落盘")
         except Exception:
             log.exception("系统总览保存设置失败")
+            self._load_save_path(self._mw._user_prefs)
+            self._show_subdir_err("保存失败，请确认目录可写。", None)
