@@ -4,15 +4,14 @@ from datetime import datetime
 from pathlib import Path
 
 from PyQt5.QtCore import (Qt, QObject, QRunnable, QThreadPool, QTemporaryDir,
-                          QUrl, QSettings, QSize, pyqtSignal)
+                          QUrl, QSize, pyqtSignal)
 from PyQt5.QtGui import QPixmap, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QColor
 from PyQt5.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QPushButton,
     QComboBox, QCheckBox, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView,
     QHeaderView, QLineEdit, QFileDialog, QMessageBox)
 
-from utils.app_paths import records_file
 from styles.style_all import theme, tk
-from utils.chrome_cache import scan, thumbnail, export_clip
+from utils.chrome_cache import scan, thumbnail, export_clip, delete_clip
 
 
 class Events(QObject):
@@ -55,16 +54,7 @@ class ChromeCachePanel(QFrame):
         self.only_x.setCursor(Qt.PointingHandCursor)
         self.only_x.toggled.connect(self.apply_filter)
         top.addWidget(self.only_x)
-        self.hidden_keys = set()
-        self.show_hidden = QCheckBox("显示已隐藏")
-        self.show_hidden.hide()
-        self.show_hidden.toggled.connect(self.apply_filter)
-        top.addWidget(self.show_hidden)
-        self.restore = QPushButton("全部恢复")
-        self.restore.setMinimumHeight(28)
-        self.restore.hide()
-        self.restore.clicked.connect(self.restore_rows)
-        top.addWidget(self.restore)
+        self.deleting = None
         self.note = QLabel()
         self.note.setObjectName("HomeHint")
         self.note.setWordWrap(True)
@@ -125,7 +115,6 @@ class ChromeCachePanel(QFrame):
     def restyle(self, *_):
         dark = theme.is_dark
         self.only_x.setStyleSheet(f"QCheckBox {{color:{tk('text')}; spacing:5px; font-size:13px;}}")
-        self.show_hidden.setStyleSheet(self.only_x.styleSheet())
         icon = QPixmap(40, 40)
         icon.setDevicePixelRatio(2)
         icon.fill(Qt.transparent)
@@ -170,63 +159,30 @@ class ChromeCachePanel(QFrame):
             self.table.selectRow(row)
             self.extract(True)
 
-    def settings(self):
-        settings = QSettings(records_file("chrome_cache_hidden.ini"), QSettings.IniFormat)
-        settings.beginGroup(self.profile.currentText() or "Default")
-        return settings
-
-    @staticmethod
-    def clip_key(clip):
-        # 新分片写入后时间或大小会变化，重新显示该画质。
-        return f"{clip.media_id}_{clip.resolution}_{int(clip.stamp*1000)}_{clip.size}"
-
     def remove_row(self, clip):
-        if self.busy:
+        if self.busy or not any(c is clip for c in self.clips):
             return
-        row = next((i for i, c in enumerate(self.clips) if c is clip), None)
-        if row is None:
+        root = self.profile.currentData()
+        if not root:
             return
-        settings = self.settings()
-        key = self.clip_key(clip)
-        if key in self.hidden_keys:
-            settings.remove(key)
-        else:
-            settings.setValue(key, True)
-        settings.sync()
-        if settings.status() != QSettings.NoError:
-            self.note.setText("无法保存隐藏状态，请检查记录目录权限。")
+        reply = QMessageBox.question(
+            self, "删除视频缓存",
+            f"永久删除 {clip.source} · {clip.resolution} · {clip.seconds:.1f} 秒的独立缓存文件？"
+            "\n请先完全退出 Chrome。共用数据块、其他画质和已保存的视频会保留。"
+            "\n再次播放时 Chrome 可能重新缓存。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if reply != QMessageBox.Yes:
             return
-        self.hidden_keys = set(settings.childKeys())
-        self.table.cellWidget(row, 6).findChild(QPushButton).setText(
-            "恢复" if key in self.hidden_keys else "隐藏")
-        self.apply_filter()
-
-    def restore_rows(self):
-        if self.busy:
-            return
-        settings = self.settings()
-        settings.remove("")
-        settings.sync()
-        if settings.status() != QSettings.NoError:
-            self.note.setText("恢复失败，请检查记录目录权限。")
-            return
-        self.reload()
+        self.deleting = clip
+        self.note.setText("正在核对并删除缓存…")
+        self.start(lambda send: delete_clip(root, clip))
 
     def apply_filter(self):
         self.table.clearSelection()
         only_x = self.only_x.isChecked()
-        count = 0
         for row, clip in enumerate(self.clips):
-            hidden = self.clip_key(clip) in self.hidden_keys
-            filtered = only_x and clip.source.lower() not in (
-                "x", "x.com", "twitter.com", "video.twimg.com")
-            count += int(hidden and not filtered)
-            self.table.setRowHidden(row, filtered or (hidden and not self.show_hidden.isChecked()))
-            status = clip.status or "可保存"
-            self.table.item(row, 5).setText("已隐藏 · " + status if hidden else status)
-        self.show_hidden.setText(f"显示已隐藏 ({count})")
-        self.show_hidden.setVisible(bool(count) or self.show_hidden.isChecked())
-        self.restore.setVisible(bool(self.hidden_keys))
+            self.table.setRowHidden(row, only_x and clip.source.lower() not in
+                                    ("x", "x.com", "twitter.com", "video.twimg.com"))
         self.table.scrollToTop()
         self.summary()
         self.buttons()
@@ -236,10 +192,6 @@ class ChromeCachePanel(QFrame):
         count = sum(not c.status for c in visible)
         if visible:
             self.note.setText(f"{count} / {len(visible)} 档可保存 · Ctrl 多选，双击预览")
-        elif any(self.clip_key(c) in self.hidden_keys and
-                 (not self.only_x.isChecked() or c.source.lower() in
-                  ("x", "x.com", "twitter.com", "video.twimg.com")) for c in self.clips):
-            self.note.setText("缓存已隐藏，勾选“显示已隐藏”即可查看。")
         elif self.only_x.isChecked():
             self.note.setText("暂无 X 视频缓存，取消勾选可查看全部。")
         else:
@@ -269,9 +221,8 @@ class ChromeCachePanel(QFrame):
         count = len(self.selected())
         self.save.setEnabled(not self.busy and count > 0)
         self.save.setText(f"保存选中 ({count})" if count else "保存选中")
-        self.show_hidden.setEnabled(not self.busy)
         self.only_x.setEnabled(bool(self.clips) and not self.busy)
-        for w in (self.profile, self.refresh, self.folder, self.restore):
+        for w in (self.profile, self.refresh, self.folder):
             w.setEnabled(not self.busy)
 
     def start(self, fn):
@@ -306,7 +257,6 @@ class ChromeCachePanel(QFrame):
             return
         self.note.setText("正在读取本地缓存…")
 
-        self.hidden_keys = set(self.settings().childKeys())
 
         def load(send):
             clips = scan(path)
@@ -359,9 +309,9 @@ class ChromeCachePanel(QFrame):
                 cell = QFrame()
                 line = QHBoxLayout(cell)
                 line.setContentsMargins(4, 0, 4, 0)
-                delete = QPushButton("恢复" if self.clip_key(c) in self.hidden_keys else "隐藏")
+                delete = QPushButton("删除")
                 delete.setObjectName("RemoveClip")
-                delete.setAccessibleName(f"切换隐藏状态  {fields[1]} {fields[3]}")
+                delete.setAccessibleName(f"删除独立缓存 {fields[1]} {fields[3]}")
                 delete.setCursor(Qt.PointingHandCursor)
                 delete.setFixedHeight(28)
                 delete.setEnabled(not self.busy)
@@ -410,6 +360,15 @@ class ChromeCachePanel(QFrame):
         for button in self.table.findChildren(QPushButton, "RemoveClip"):
             button.setEnabled(True)
         self.buttons()
+        if self.deleting is not None:
+            clip, self.deleting = self.deleting, None
+            if isinstance(result, Exception):
+                QMessageBox.warning(self, "缓存删除失败", str(result))
+            else:
+                self.previews.pop((clip.media_id, clip.resolution), None)
+                QMessageBox.information(self, "缓存已删除", f"已删除 {result:,} 字节独立缓存文件。")
+            self.reload()
+            return
         if isinstance(result, Exception):
             self.note.setText("读取失败，请退出 Chrome 后重新扫描。" if isinstance(result, PermissionError)
                               else f"扫描失败：{result}")

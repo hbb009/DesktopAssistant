@@ -1,22 +1,98 @@
 {
   "units": [
-    { "id": "cny", "name": "人民币", "value": 1 },
-    { "id": "usd", "name": "美元", "value": 7.1 },
-    { "id": "eur", "name": "欧元", "value": 7.8 },
-    { "id": "gbp", "name": "英镑", "value": 9.2 },
-    { "id": "jpy", "name": "日元", "value": 0.048 },
-    { "id": "hkd", "name": "港币", "value": 0.91 },
-    { "id": "krw", "name": "韩元", "value": 0.0052 },
-    { "id": "twd", "name": "新台币", "value": 0.22 }
+    {
+      "id": "cny",
+      "name": "人民币",
+      "measure": "个",
+      "value": 1,
+      "againstId": "",
+      "rules": []
+    },
+    {
+      "id": "usd",
+      "name": "美元",
+      "measure": "个",
+      "value": 7.1,
+      "againstId": "",
+      "rules": []
+    },
+    {
+      "id": "eur",
+      "name": "欧元",
+      "measure": "个",
+      "value": 7.8,
+      "againstId": "",
+      "rules": []
+    },
+    {
+      "id": "gbp",
+      "name": "英镑",
+      "measure": "个",
+      "value": 9.2,
+      "againstId": "",
+      "rules": []
+    },
+    {
+      "id": "jpy",
+      "name": "日元",
+      "measure": "个",
+      "value": 0.048,
+      "againstId": "",
+      "rules": []
+    },
+    {
+      "id": "hkd",
+      "name": "港币",
+      "measure": "个",
+      "value": 0.91,
+      "againstId": "",
+      "rules": []
+    },
+    {
+      "id": "krw",
+      "name": "韩元",
+      "measure": "个",
+      "value": 0.0052,
+      "againstId": "",
+      "rules": []
+    },
+    {
+      "id": "twd",
+      "name": "新台币",
+      "measure": "个",
+      "value": 0.22,
+      "againstId": "",
+      "rules": []
+    }
   ],
   "anchorId": "cny",
   "amount": "1",
   "categories": [
-    { "id": "herb", "name": "草药", "items": [] },
-    { "id": "pill", "name": "丹药", "items": [] },
-    { "id": "talisman", "name": "符箓", "items": [] },
-    { "id": "treasure", "name": "法宝", "items": [] }
+    {
+      "id": "herb",
+      "name": "草药",
+      "items": []
+    },
+    {
+      "id": "pill",
+      "name": "丹药",
+      "items": []
+    },
+    {
+      "id": "talisman",
+      "name": "符箓",
+      "items": []
+    },
+    {
+      "id": "treasure",
+      "name": "法宝",
+      "items": []
+    }
   ],
   "activeCatId": "herb",
-  "split": { "col": 0.5, "row": 0.72, "rowRight": 0.34 }
+  "split": {
+    "col": 0.2786,
+    "row": 0.6527,
+    "rowRight": 0.34
+  }
 }

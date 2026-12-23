@@ -12,7 +12,7 @@ from pathlib import Path
 from dataclasses import dataclass
 
 
-def shared(path):
+def shared(path, *, exclusive=False):
     if os.name != "nt":
         return open(path, "rb")
     import ctypes
@@ -21,7 +21,7 @@ def shared(path):
     create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
     create.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
     create.restype = w.HANDLE
-    handle = create(str(path), 0x80000000, 7, None, 3, 0, None)
+    handle = create(str(path), 0x80000000, 0 if exclusive else 7, None, 3, 0, None)
     if handle == w.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb")
@@ -58,7 +58,11 @@ class Part:
     size: int
     stamp: float
 
-    def payload(self):
+    def payload(self, *, locked_raw=None):
+        if locked_raw is not None:
+            if locked_raw[self.offset:self.offset+len(self.key)] != self.key:
+                raise ValueError("缓存已变化")
+            return read(self.root, self.addr, self.size)
         with shared(self.root / "data_1") as f:
             f.seek(self.offset)
             # Ignore LRU and hit counters, which change during normal playback.
@@ -216,6 +220,12 @@ def scan_files(root, raw):
 def scan(root):
     with shared(root / "data_1") as f:
         raw = f.read(128 * 1024**2)
+    clips = stream_clips(root, raw)
+    clips.extend(scan_files(root, raw))
+    return sorted(clips, key=lambda c: -c.stamp)
+
+
+def stream_clips(root, raw, *, locked=False):
     parts = {}
     for hit in re.finditer(rb"https://video\.twimg\.com/[\w]+/\d+/", raw):
         k = 8192 + ((hit.start() - 8192) // 256) * 256
@@ -233,6 +243,12 @@ def scan(root):
         ts = stamp / 1e6 - 11644473600
         if not 0 < ts < 4102444800 or not size:
             continue
+        if addr >> 28 == 8:
+            try:
+                if external_file(root, addr).stat().st_size != size:
+                    continue
+            except OSError:
+                continue
         if path not in parts or ts > parts[path].stamp:
             parts[path] = Part(root, k, raw[k:k+96+length], addr, size, ts)
 
@@ -243,7 +259,7 @@ def scan(root):
             continue
         mid, codec, quality = m.groups()
         try:
-            data = part.payload()
+            data = part.payload(locked_raw=raw if locked else None)
             if data.startswith(b"\x1f\x8b"):
                 with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
                     data = f.read(1024**2)
@@ -264,6 +280,8 @@ def scan(root):
     clips = []
     for mid, (videos, audios) in groups.items():
         for quality, duration, video, stamp in videos:
+            if not any(video[1:]):
+                continue  # 仅有初始化段或共用音轨，未缓存视频内容
             choices = [a for a in audios if abs(a[1] - duration) < 0.5]
             audio = max(choices, key=lambda a: (all(a[2]), a[0]))[2] if choices else []
             present = [p for p in video + audio if p]
@@ -274,8 +292,70 @@ def scan(root):
             clips.append(Clip(mid, quality, duration, video, audio, status,
                               max([stamp] + [p.stamp for p in present]),
                               sum(p.size for p in present)))
-    clips.extend(scan_files(root, raw))
-    return sorted(clips, key=lambda c: -c.stamp)
+    return clips
+
+
+def external_file(root, addr):
+    if addr >> 28 != 8:
+        raise ValueError("不能删除 Chrome 共用数据块")
+    return root / f"f_{addr & 0xfffffff:06x}"
+
+
+def delete_clip(root, clip):
+    """仅清除已复核的独立媒体文件。永不修改索引或共用数据块。"""
+    if os.name != "nt":
+        raise RuntimeError("仅支持 Windows Chrome 缓存")
+    root = Path(root)
+    if root.name != "Cache_Data" or root.parent.name != "Cache":
+        raise ValueError("缓存目录不正确")
+    try:
+        with shared(root / "index", exclusive=True) as index, shared(
+                root / "data_1", exclusive=True) as entries:
+            if index.read(4) != bytes.fromhex("c3ca03c1"):
+                raise ValueError("不支持此 Chrome 缓存格式")
+            raw = entries.read(128 * 1024**2 + 1)
+            if len(raw) > 128 * 1024**2:
+                raise ValueError("缓存索引过大，无法安全核对")
+            return _delete_verified(root, raw, clip)
+    except PermissionError as exc:
+        raise RuntimeError("缓存被占用或无权限，请完全退出 Chrome 后重试") from exc
+
+
+def _delete_verified(root, raw, clip):
+    # 在锁内重新构建清单，防止文件编号复用、画质或共用关系发生变化。
+    if clip.extension:
+        candidates = list(cached_files(root, raw))
+    else:
+        candidates = stream_clips(root, raw, locked=True)
+    matches = [c for c in candidates if c.media_id == clip.media_id
+               and c.video == clip.video and c.audio == clip.audio]
+    if len(matches) != 1:
+        raise ValueError("缓存已变化，请重新扫描")
+    current = matches[0]
+    used = {p.addr for c in candidates if c is not current
+            for p in c.video + c.audio if p}
+    video = [p for p in current.video if p] if clip.extension else [
+        p for p in current.video[1:] if p]
+    if not video or any(p.addr >> 28 != 8 or p.addr in used for p in video):
+        raise ValueError("视频含共用或内嵌数据块，无法安全单独删除")
+    files = {}
+    for part in current.video + current.audio:
+        if not part or part.addr >> 28 != 8 or part.addr in used:
+            continue
+        path = external_file(root, part.addr)
+        stat = path.lstat()
+        if (getattr(stat, "st_file_attributes", 0) & 0x400 or not path.is_file()
+                or stat.st_size != part.size or stat.st_nlink != 1):
+            raise ValueError("缓存文件已变化，请重新扫描")
+        files[path] = part.size
+    removed = 0
+    for path, size in files.items():
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise RuntimeError(f"已清除 {removed} 字节，部分文件删除失败：{exc}") from exc
+        removed += size
+    return removed
 
 
 def track_file(path, parts):
