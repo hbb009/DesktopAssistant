@@ -80,6 +80,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
             return
+        if path == "/mountains.webp":
+            self._send(200, (ROOT / "mountains.webp").read_bytes(), "image/webp")
+            return
         if path == "/data.json":
             if not DATA.is_file():
                 self._send(404, b"", "application/json; charset=utf-8")

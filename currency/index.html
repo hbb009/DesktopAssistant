@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>换算与物品</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230078ed'/%3E%3Cpath d='M8 12h16l-4-4M24 20H8l4 4' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d5e50'/%3E%3Cpath d='M8 12h16l-4-4M24 20H8l4 4' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
@@ -660,47 +660,47 @@
     .list, .amounts { overflow: visible; flex: none; }
     .split { display: none; }
   }
-  /* macOS-style workspace */
+  /* 山水手卷 */
   :root {
-    color-scheme: light;
-    --paper:#fff; --ink:#1d2028; --muted:#646c7c; --line:#dce0e8;
-    --green:#006ddd; --green-soft:#007aff24; --danger:#cd3636;
-    --base:#eef1f6; --field:#f5f6f9; --tint:#e5f1ff; --glass:#ffffffc9;
-    --gold:var(--green); --gold-2:var(--green); --cream:var(--ink);
-    --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+    color-scheme:light;
+    --paper:#fffaf0; --ink:#243e39; --muted:#686652; --line:#dcd2b9;
+    --green:#186253; --green-soft:#22695625; --danger:#ab3824;
+    --base:#ded9c8; --field:#f6f0df; --tint:#dceae0;
+    --gold:#b59355; --gold-2:var(--green); --cream:var(--ink);
+    --font:"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
+    --brush:KaiTi,"STKaiti","Kaiti SC",FangSong,"Songti SC",serif;
+    --seal:#ab402d;
   }
   @media (prefers-color-scheme:dark) {
-    :root {color-scheme:dark;--base:#17191f;--paper:#272a32;--ink:#f5f6fb;--muted:#b2b9ca;--line:#414551;--field:#323640;--tint:#173958;--green:#69b5ff;--green-soft:#3397ff48;--glass:#24262de6;--danger:#ff817b}
+    :root {color-scheme:dark;--base:#101d1c;--paper:#1c302e;--ink:#f5efdb;--muted:#c1bcaa;--line:#435950;--field:#243b36;--tint:#284f46;--green:#98d7bb;--green-soft:#75bea044;--danger:#ff9684}
   }
   body {background:var(--base);font:14px var(--font);font-variant-numeric:tabular-nums}
-  .toolbar {height:60px;display:flex;align-items:center;gap:10px;padding:0 20px;background:var(--glass);backdrop-filter:blur(22px);border-bottom:1px solid var(--line)}
-  .logo {background:linear-gradient(155deg,#4cc9ff,#047aff 58%,#1852d9);border-radius:9px;padding:5px;color:white;box-shadow:inset 0 1px 1px #ffffff80,0 2px 4px #005ec425}
-  .toolbar strong {font-size:17px;letter-spacing:.01em;white-space:nowrap}
-  #foot {margin-left:auto;color:var(--muted);font-size:12px;display:flex;gap:6px;align-items:center}
-  #foot:before {content:"";background:#2db66b;width:7px;height:7px;border-radius:50%;flex:none}
-  #foot[data-mode=wait]:before {background:#ec9e17}
-  #foot[data-mode=error]:before {background:var(--danger)}
+  html, .list, .amounts, .card-note {scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--gold) transparent}
+  @media(min-width:861px) {html {scrollbar-gutter:auto}}
+  @media(max-width:860px) {body {overflow:visible}}
+  #foot {position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:50;background:var(--seal);color:white;border:1px solid #dbaa79;border-radius:5px;box-shadow:0 4px 18px #21150d33;padding:9px 16px;max-width:94vw;width:max-content}
+  #foot:not([data-mode=error]) {display:none}
   .tool,.primary {display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 12px;height:30px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);box-shadow:0 1px 2px #13244b0b;font-size:13px;white-space:nowrap}
-  .primary {color:white;background:linear-gradient(#1688ff,#006ae1);border-color:#006ce6;box-shadow:inset 0 1px #ffffff28,0 2px 3px #007aff20}
+  .primary {color:#fff6de;background:linear-gradient(#296654,#19483e);border:1px solid #244d42;border-radius:4px;box-shadow:inset 0 0 0 2px #255647,inset 0 0 0 3px #d5b77eaa;height:35px;padding:0 18px}
   button:hover:not(:disabled) {filter:brightness(.95)}
   button:active:not(:disabled) {transform:translateY(1px)}
   button:focus-visible,.split:focus-visible {outline:3px solid var(--green);outline-offset:1px}
-  .board {height:calc(100% - 72px);margin:6px}
-  .col>section {margin:6px;overflow:hidden;border-radius:15px;box-shadow:0 2px 5px #1d305409,0 1px 1px #1d305405;border:1px solid var(--line);background:var(--paper);color:var(--ink);color-scheme:inherit}
-  .col .head {padding:0 16px;height:55px;flex:none;align-items:center;gap:8px}
-  .col .head h1,.col .head h2,.drag-card {font:600 16px var(--font);color:var(--ink);letter-spacing:0}
+  .board {height:calc(100% - 12px);margin:6px}
+  .col>section {margin:6px;overflow:hidden;border-radius:6px;box-shadow:0 2px 4px #46362112;border:1px solid var(--line);background:var(--paper);color:var(--ink);color-scheme:inherit}
+  .col .head {padding:0 16px;height:48px;flex:none;align-items:center;gap:8px}
+  .col .head h1,.col .head h2,.drag-card {font:700 21px var(--brush);color:var(--ink);letter-spacing:.06em}
   .drag-card {background:var(--paper);box-shadow:0 5px 22px #0002}
-  .head>svg {color:var(--green);flex:none}
-  .goods-cats .head>svg {color:#9371ef}
-  .pane-calc .head>svg {color:#0ba581}
+  .seal {background:var(--seal);border-radius:3px;color:#fff2da;box-shadow:inset 0 0 0 1px var(--seal),inset 0 0 0 2px #ffebc6ba;font:16px/24px var(--brush);width:23px;flex:none;text-align:center;transform:rotate(-3deg)}
+  .head:after {content:"";height:1px;background:linear-gradient(90deg,var(--line),transparent);flex:1}
+  .head button {order:2}
   .count {padding:1px 7px;border-radius:10px;background:var(--field);color:var(--muted);font-weight:600}
-  #addBtn,#addCat,#addItem {margin-left:auto;border-radius:8px;background:var(--tint);color:var(--green);font:400 21px/1 Arial}
-  #addBtn:hover:not(:disabled),#addCat:hover:not(:disabled),#addItem:hover:not(:disabled) {background:#087af5;color:white}
+  #addBtn,#addCat,#addItem {margin-left:auto;border-radius:50%;background:transparent;border:1px solid var(--gold);color:var(--green);font:400 20px/1 Arial}
+  #addBtn:hover:not(:disabled),#addCat:hover:not(:disabled),#addItem:hover:not(:disabled) {background:#276050;color:white}
   .split::after {background:var(--muted);opacity:.34;border:none}
   .split-v::after {width:4px;left:4px}
   .split-h::after {height:4px;top:4px}
   .split:hover::after,.split.active::after {opacity:1;background:var(--green)}
-  .list,.amounts {scrollbar-width:thin;scrollbar-color:var(--line) transparent;padding:0 14px 14px}
+  .list,.amounts {padding:0 14px 14px}
   .unit {padding:6px 4px 10px;border:0;border-bottom:1px solid var(--line);background:transparent;border-radius:0}
   .unit:first-child {padding-top:0}
   .unit-top {grid-template-columns:24px minmax(0,1fr) auto}
@@ -722,11 +722,11 @@
   .val {border:1px solid transparent;border-radius:6px;padding:5px}
   .grip {color:var(--muted);opacity:.5}
   #cats {grid-template-columns:repeat(auto-fill,minmax(min(202px,100%),1fr));gap:10px;padding:0 16px 14px}
-  .cat {width:auto;min-width:0;grid-template-columns:30px minmax(0,1fr) auto 20px;background:var(--field);border:1px solid transparent;padding:10px;gap:4px;border-radius:11px}
+  .cat {width:auto;min-width:0;grid-template-columns:30px minmax(0,1fr) auto 20px;background:var(--paper);border:1px solid var(--line);padding:10px;gap:4px;border-radius:5px}
   .cat .grip {width:30px;height:26px;opacity:1;display:flex;align-items:center}
-  .cat .grip i {display:none}
+  .cat .grip {color:var(--green)}
   .cat .grip svg {pointer-events:none}
-  .cat .name {padding:5px 4px;font-size:14px}
+  .cat .name {padding:5px 4px;font:700 19px var(--brush)}
   .cat:hover {border-color:var(--line)}
   .cat.active {border-color:var(--green);background:var(--tint);box-shadow:0 0 0 1px var(--green)}
   .cat.active .cat-name,.cat.active .cat-n {color:var(--green);font-weight:600}
@@ -740,10 +740,9 @@
   .empty {grid-column:1/-1;text-align:center;font-size:13px;margin:12px auto}
   #items:has(.empty) {align-content:center}
   .empty-state {display:flex;flex-direction:column;align-items:center;gap:9px;padding:18px 0}
-  .empty-state strong {font-size:17px;font-weight:600;color:var(--ink)}
+  .empty-state strong {font:700 23px var(--brush);letter-spacing:.14em;color:var(--ink)}
   .empty-state button {margin-top:7px}
   @media(max-width:860px) {
-    .toolbar {position:sticky;top:0;z-index:20;padding:0 12px;gap:8px;flex-wrap:wrap;height:auto;min-height:54px;padding-block:10px}
     .board {height:auto;margin:3px}
     .col-right {border:0}
     .col>section {min-height:auto;overflow:visible}
@@ -754,9 +753,6 @@
     #cats {grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}
   }
   @media(max-width:560px) {
-    #foot {order:4;width:100%;font-size:11px}
-    #resetLayout {display:none}
-    #saveBtn {margin-left:auto}
     .list.cards,#cats {padding-inline:10px}
     .card {padding:8px}
   }
@@ -768,21 +764,32 @@
   .card .piece-qty {color:var(--ink)}
   .card .money-val {text-align:right}
   @media(max-width:360px){.grade-side {flex-wrap:wrap;max-width:115px}.card .piece-qty,.card .piece-unit {width:2.5em}}
+  .col .goods-items {overflow:hidden;isolation:isolate;position:relative;background:linear-gradient(#fff9ee,#fff3de 40%)}
+  .goods-items:before {content:"";position:absolute;inset:auto 0 0;aspect-ratio:1942/809;background:url("mountains.webp") center bottom/cover no-repeat;mask-image:linear-gradient(transparent,#000 10%);z-index:-1;opacity:.62;pointer-events:none}
+  .goods-items:has(.empty):before {opacity:1}
+  .goods-items .head {background:linear-gradient(180deg,#fff6e5ca,transparent)}
+  .goods-items .count {background:transparent}
+  .goods-items #addItem {background:var(--paper)}
+  .col .goods-cats {background:linear-gradient(155deg,var(--paper) 48%,var(--tint))}
+  .card,.card.is-plain {border-radius:6px}
+  .empty-state {text-shadow:0 1px 8px var(--paper)}
+  .cat.active {box-shadow:inset 0 0 0 2px var(--tint),inset 0 0 0 3px #ae925b88}
+  @media(prefers-color-scheme:dark) {
+    .col .goods-items {background:var(--paper)}
+    .goods-items:before,.goods-items:has(.empty):before {filter:grayscale(.3);opacity:.48;mix-blend-mode:multiply}
+    .goods-items .head {background:none}
+    .goods-items .count {color:var(--ink)}
+  }
+  @media(max-width:620px) {.goods-items:before {aspect-ratio:auto;top:0;background-position:70% bottom}.empty-state {background:var(--paper);padding:12px 16px;border-radius:6px}}
 </style>
 </head>
 <body class="is-booting">
-  <header class="toolbar">
-    <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="blueFolder" x2="0" y2="1"><stop stop-color="#87ddff"/><stop offset="1" stop-color="#45aff7"/></linearGradient></defs></svg>
-    <svg class="logo" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16l-4-4M20 16H4l4 4"/></svg><strong>换算与物品</strong>
-    <span id="foot" role="status" data-mode="wait">正在读取…</span>
-    <button type="button" class="tool" id="resetLayout" title="恢复默认分栏比例"><svg class="" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 4h18v16H3zM11 4v16M3 13h8M11 10h10"/></svg>重置布局</button>
-    <button type="button" class="primary" id="saveBtn" title="保存到 data.json (Ctrl / ⌘ + S)"><svg class="" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>保存</button>
-  </header>
+  <button type="button" id="foot" aria-live="assertive"></button>
   <div class="board">
     <div class="col col-left">
       <section class="pane-set" aria-label="换算单位">
         <header class="head head-line">
-          <svg class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 4h4v6H8zM13 14h4v6h-4z"/></svg><h1>换算单位</h1>
+          <span class="seal" aria-hidden="true">衡</span><h1>换算单位</h1>
           <span class="count" id="countText">8</span>
           <button id="addBtn" type="button" aria-label="添加换算单位">+</button>
         </header>
@@ -791,7 +798,7 @@
       <section class="pane-calc" aria-label="货币换算器">
         <div class="calc">
           <header class="head">
-            <svg class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16l-4-4M20 16H4l4 4"/></svg><h1>货币换算器</h1>
+            <span class="seal" aria-hidden="true">算</span><h1>货币换算器</h1>
           </header>
           <div class="amounts" id="amounts"></div>
         </div>
@@ -801,7 +808,7 @@
     <div class="col col-right">
       <section class="goods-cats" aria-label="分类列表">
         <header class="head head-line">
-          <svg class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><h2>分类</h2>
+          <span class="seal" aria-hidden="true">录</span><h2>物品分类</h2>
           <span class="count" id="catCount">4</span>
           <button id="addCat" type="button" aria-label="加大类">+</button>
         </header>
@@ -809,7 +816,7 @@
       </section>
       <section class="goods-items" aria-label="小件列表">
         <header class="head head-line">
-          <svg class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></svg><h1 id="catTitle">草药</h1>
+          <span class="seal" aria-hidden="true">藏</span><h1 id="catTitle">草药</h1>
           <span class="count" id="itemCount">0</span>
           <button id="addItem" type="button" aria-label="加小件">+</button>
         </header>
@@ -1239,13 +1246,13 @@
         foot("已保存");
       }
     }).catch(function () {
-      if (version !== revision) return;
+      if (version !== revision && !conflict) return;
       dirty = true;
       if (conflict) {
-        foot("文件已更新，点击保存处理冲突", "error");
+        foot("文件已更新，点此处理冲突", "error");
         return;
       }
-      foot("写入失败，请重试", "error");
+      foot("自动保存失败，点此重试", "error");
       saveTimer = setTimeout(saveNow, 30000);
     }).finally(function () { pending--; });
     return saveChain;
@@ -1255,7 +1262,7 @@
     revision++;
     dirty = true;
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
-    if (conflict) { foot("文件已更新，点击保存处理冲突", "error"); return; }
+    if (conflict) { foot("文件已更新，点此处理冲突", "error"); return; }
     foot("待保存", "wait");
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, 1200);
@@ -1295,13 +1302,7 @@
     if (!dirty && !pending) save();
     saveNow();
   }
-  document.getElementById("saveBtn").addEventListener("click", manualSave);
-  document.getElementById("resetLayout").addEventListener("click", function () {
-    if (document.body.classList.contains("is-booting")) return;
-    state.split = { col: 0.32, row: 0.6, rowRight: 0.28 };
-    applySplit();
-    save();
-  });
+  document.getElementById("foot").addEventListener("click", manualSave);
   window.addEventListener("keydown", function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
@@ -1920,6 +1921,17 @@
     return findCat(state.activeCatId) || state.categories[0] || null;
   }
 
+  function categoryGlyph(c) {
+    var paths = {
+      herb: "M7 27Q10 15 23 7M14 17Q9 6 27 4Q27 19 14 17ZM10 22Q0 20 4 10Q13 13 10 22ZM12 23Q20 15 27 21Q22 29 12 23Z",
+      pill: "M12 4h8v4h-8zM13 8v4a9 9 0 1 0 6 0V8M10 14h12M7 21h18M16 17l2 4-2 4-2-4z",
+      talisman: "M8 3h16v26H8zM11 7h10M16 7v17M12 11l8 4-8 4 8 4M12 25l4-3 4 3",
+      treasure: "M6 26l6-6m-6-4 10 10m-6-8L23 5l5-1-1 5-13 13M4 24l4 4"
+    };
+    var d = Object.hasOwn(paths,c.id) ? paths[c.id] : "M16 3l12 13-12 13L4 16zM16 9l6 7-6 7-6-7z";
+    return '<svg width="30" height="30" viewBox="0 0 32 32" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" fill="none"><path d="'+d+'"/></svg>';
+  }
+
   function renderCats() {
     var scroll = catsEl.scrollTop;
     if (!state.categories.length) {
@@ -1928,7 +1940,7 @@
       catsEl.innerHTML = state.categories.map(function (c) {
         var on = c.id === state.activeCatId ? " active" : "";
         return '<div class="cat' + on + '" data-id="' + esc(c.id) + '">' +
-          '<span class="grip" aria-hidden="true" title="按住拖动排序"><svg width="30" height="26" viewBox="0 0 32 26" aria-hidden="true"><path fill="#2996eb" d="M1 5Q1 2 4 2H12L15 5H28Q31 5 31 8V20Q31 24 28 24H4Q1 24 1 21Z"/><rect x="3" y="7" width="26" height="12" rx="2" fill="#dbf6ff"/><rect x="1" y="9" width="30" height="15" rx="3" fill="url(#blueFolder)"/></svg></span>' +
+          '<span class="grip" aria-hidden="true" title="按住拖动排序">' + categoryGlyph(c) + '</span>' +
           '<input class="name cat-name" data-id="' + esc(c.id) + '" value="' + esc(c.name) + '" maxlength="32" aria-label="大类名称" spellcheck="false" autocomplete="off">' +
           '<span class="cat-n">' + c.items.length + "</span>" +
           '<button class="icon-x del cat-del" type="button" data-id="' + esc(c.id) + '" aria-label="删除分类" title="删除">' + iconX() + "</button></div>";
@@ -1956,7 +1968,7 @@
     count.textContent = String(cat.items.length);
     addItemBtn.disabled = cat.items.length >= MAX_ITEMS;
     if (!cat.items.length) {
-      itemsEl.innerHTML = '<div class="empty empty-state"><svg width="120" height="94" viewBox="0 0 120 94" aria-hidden="true"><ellipse cx="60" cy="84" rx="42" ry="5" fill="#3284cf" opacity=".12"/><path fill="#329beb" d="M15 26Q15 18 23 18H46L56 26H97Q105 26 105 34V74H15Z"/><g transform="rotate(-9 60 44)"><rect x="30" y="10" width="61" height="60" rx="6" fill="#d7ebfc"/><rect x="30" y="8" width="61" height="60" rx="6" fill="white" stroke="#cee3ff"/><path d="M40 20h26M40 28h39M40 36h35" stroke="#bedfff" stroke-width="4" stroke-linecap="round"/></g><path fill="url(#blueFolder)" d="M12 48Q11 40 20 40H100Q109 40 108 48L104 76Q103 83 96 83H24Q17 83 16 76Z"/><path d="M52 58h16" stroke="white" stroke-width="4" stroke-linecap="round" opacity=".8"/></svg><strong>分类中还没有物品</strong><span>添加物品后，可记录数量、价格和备注。</span><button class="primary" type="button" data-create="item">＋ 添加物品</button></div>';
+      itemsEl.innerHTML = '<div class="empty empty-state"><strong>此类尚无物品</strong><button class="primary" type="button" data-create="item">＋ 添加物品</button></div>';
     } else {
       itemsEl.innerHTML = cat.items.map(function (it, i) {
         var idx = String(i + 1).padStart(2, "0");
@@ -2457,8 +2469,8 @@
     } else if (!dirty && remote) state = remote;
     if (!remote && fileTag !== null) conflict = true;
     paintBoard();
-    if (conflict) foot(remote ? "草稿与文件不同，点击保存处理" : "文件读取失败，点击保存处理", "error");
-    else if (dirty) foot("浏览器草稿 · 待保存", "wait");
+    if (conflict) foot(remote ? "草稿与文件不同，点此处理" : "文件读取失败，点此处理", "error");
+    else if (dirty) save();
     else foot(remote ? "已载入" : "本地模式", remote ? "ok" : "wait");
   }
 
