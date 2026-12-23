@@ -6,6 +6,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data.json"
@@ -82,10 +83,22 @@ class Handler(BaseHTTPRequestHandler):
         self._send(204, b"", "text/plain; charset=utf-8")
 
 
+def already_running():
+    try:
+        with urlopen("http://127.0.0.1:%s/health" % PORT, timeout=0.4) as res:
+            return b'"app":"currency"' in res.read()
+    except Exception:
+        return False
+
+
 def main():
+    if already_running():
+        return
     try:
         httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError:
+        if already_running():
+            return
         sys.exit("127.0.0.1:8791 已被占用，数据写不进 data.json。")
     print("换算与物品  http://127.0.0.1:%s/" % PORT)
     print("数据文件  " + str(DATA))

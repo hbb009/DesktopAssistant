@@ -238,7 +238,7 @@ def scan(root):
 
     groups = {}
     for path, part in parts.items():
-        m = re.fullmatch(r"/\w+/(\d+)/pl/(avc1|hvc1|mp4a)/([\dx]+)/[^/]+\.m3u8", path)
+        m = re.fullmatch(r"/\w+/(\d+)/(?:pu/)?pl/(avc1|hvc1|mp4a)/([\dx]+)/[^/]+\.m3u8", path)
         if not m:
             continue
         mid, codec, quality = m.groups()
@@ -252,7 +252,7 @@ def scan(root):
             continue
         if "#EXT-X-ENDLIST" not in text or "#EXT-X-KEY" in text:
             continue
-        paths = re.findall(r'(/\w+/\d+/(?:vid|aud)/[\w./-]+\.(?:mp4|m4s))', text)
+        paths = re.findall(r'(/\w+/\d+/(?:pu/)?(?:vid|aud)/[\w./-]+\.(?:mp4|m4s))', text)
         times = re.findall(r"#EXTINF:(\d+(?:\.\d+)?)", text)
         if not times or len(paths) != len(times)+1 or not all(
                 s.split("/")[2] == mid for s in paths):
