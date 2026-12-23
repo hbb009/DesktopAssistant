@@ -40,6 +40,7 @@ try:
 except ImportError:
     HAS_REQUESTS = False
 
+from pages.download_log import DownloadLogBox
 from styles.style_all import (
     theme,
     fmt,
@@ -2990,7 +2991,7 @@ class PageDouyin(QWidget):
             title_row.addWidget(self.btn_clear_log, 0, Qt.AlignVCenter)
             head_l.addLayout(title_row)
 
-        self.log_box = QTextEdit()
+        self.log_box = DownloadLogBox(self._scroll_log_bottom)
         self.log_box.setObjectName("DouyinLogBox")  # 兼容旧滚动条选择器
         self.log_box.setReadOnly(True)
         self.log_box.setMinimumHeight(72)

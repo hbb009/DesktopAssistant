@@ -29,6 +29,7 @@ from PyQt5.QtWidgets import (
 
 from pages.page_douyin import DouyinProgressLine
 
+from pages.download_log import DownloadLogBox
 from styles.style_all import (
     ThemedTabPage,
     theme,
@@ -5025,7 +5026,7 @@ class _GalleryEHentaiPage(QWidget):
             title_row.addWidget(self.btn_clear_log, 0, Qt.AlignVCenter)
             head_l.addLayout(title_row)
 
-        self.log_box = QTextEdit()
+        self.log_box = DownloadLogBox(self._scroll_log_bottom)
         self.log_box.setObjectName("GalleryLogBox")
         self.log_box.setReadOnly(True)
         self.log_box.setMinimumHeight(72)
@@ -7806,7 +7807,7 @@ class _GalleryPixivPage(QWidget):
             title_row.addWidget(self.btn_clear_log, 0, Qt.AlignVCenter)
             head_l.addLayout(title_row)
 
-        self.log_box = QTextEdit()
+        self.log_box = DownloadLogBox(self._scroll_log_bottom)
         self.log_box.setObjectName("GalleryLogBox")
         self.log_box.setReadOnly(True)
         self.log_box.setMinimumHeight(72)

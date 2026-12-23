@@ -26,6 +26,7 @@ from PyQt5.QtWidgets import (
 from pages.page_douyin import MediaCard, MediaItem, _ElideLabel, DouyinProgressLine
 from utils.qt_safe import live, safe_delete_later, is_alive
 
+from pages.download_log import DownloadLogBox
 from styles.style_all import (
     theme,
     tk,
@@ -566,7 +567,7 @@ class PageLiblib(QWidget):
             title_row.addWidget(self.btn_clear_log, 0, Qt.AlignVCenter)
             head_l.addLayout(title_row)
 
-        self.log_box = QTextEdit()
+        self.log_box = DownloadLogBox(self._scroll_log_bottom)
         self.log_box.setObjectName("LiblibLogBox")
         self.log_box.setReadOnly(True)
         self.log_box.setMinimumHeight(72)

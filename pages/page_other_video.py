@@ -150,7 +150,7 @@ def _fetch_html(url: str, referer: str) -> str:
 
 
 class _HlsExpired(Exception):
-    """分片 / 清单返回 403、410：签名令牌过期。"""
+    """清单或分片不可用，可尝试重新解析。"""
 
 
 def _unique_path(path: str) -> str:
@@ -442,7 +442,7 @@ class OtherDownloadWorker(_JimengDownloadWorker):
         if not page_url:
             raise RuntimeError("地址已失效（HTTP 403/404/410），无法重新解析")
         plat = (job.get("platform") or "").strip()
-        self._emit("地址已过期，正在重新解析视频页…", "warn")
+        self._emit("正在重新解析视频页…", "warn")
         if plat in ("jimeng", "liblib"):
             if plat == "jimeng":
                 _, items = build_media_specs(load_jimeng_value(page_url))
@@ -525,14 +525,14 @@ class OtherDownloadWorker(_JimengDownloadWorker):
             url = ph_media_playlist(url)
             r = read(url)
         if r.status_code in (403, 404, 410):
-            raise _HlsExpired()
+            raise _HlsExpired(f"HTTP {r.status_code}")
         r.raise_for_status()
         text = r.text or ""
         if not text.lstrip("\ufeff \t\r\n").startswith("#EXTM3U"):
-            raise _HlsExpired()
+            raise _HlsExpired(f"HTTP {r.status_code}，响应不是 HLS 清单")
         return hls_segments(text, r.url or url), hls_is_fmp4(text)
 
-    def _hls_get_segment(self, url, headers, key, wd, stall_msg, client) -> bytes:
+    def _hls_get_segment(self, url, headers, key, wd, stall_msg, client, *, ts_index=None) -> bytes:
         """单个分片读入内存；网络错误最多试 3 次。403/404/410 交给上层重解析。"""
         last = None
         for attempt in range(3):
@@ -544,7 +544,7 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                 r = client.get(url, headers=headers, stream=True, timeout=(15, 30))
                 with r:
                     if r.status_code in (403, 404, 410):
-                        raise _HlsExpired()
+                        raise _HlsExpired(f"HTTP {r.status_code}")
                     r.raise_for_status()
                     wd.attach_socket(key, find_socket(r))
                     buf = bytearray()
@@ -559,6 +559,17 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                     if not buf:
                         raise RuntimeError("空分片")
                     dm.check_response(r.headers, len(buf))
+                    # 部分源文件在 TS 包中间截断，HTTP 长度仍正确。只保留完整包，
+                    # 要求每个包（包括残包）都有同步字节，避免把错误页当作视频。
+                    tail = len(buf) % 188
+                    if (ts_index is not None and tail and len(buf) >= 188 * 5
+                            and buf[0] == 0x47 and all(b == 0x47 for b in buf[::188])):
+                        del buf[-tail:]
+                        self._emit(
+                            f"HLS 分片 {ts_index} 末尾有 {tail} 字节不完整 TS 包，"
+                            "已保留完整包继续下载，此处可能有画面或声音缺失", "warn"
+                        )
+                        return bytes(buf)
                     if not (buf[4:8] in (b"ftyp", b"styp", b"moof", b"sidx", b"emsg",
                                          b"moov", b"mdat", b"free", b"prft")
                             or (buf[:1] == b"G" and len(buf) >= 188 and len(buf) % 188 == 0)
@@ -566,7 +577,10 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                         raise dm.InvalidMedia("分片不是有效的 MP4 或 TS 数据")
                     return bytes(buf)
             except dm.InvalidMedia as exc:
-                raise _HlsExpired() from exc
+                if attempt == 2:
+                    raise _HlsExpired(f"HTTP {r.status_code}，{exc}") from exc
+                self._emit(f"分片校验失败：{exc}，重试 {attempt + 1}/2", "warn")
+                time.sleep(0.5 * (2 ** attempt))
             except (InterruptedError, StalledDownloadError, _HlsExpired):
                 raise
             except Exception as e:
@@ -596,14 +610,15 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                 client = req_lib.Session()
             try:
                 segs, is_fmp4 = self._hls_playlist(url, headers, client)
-            except _HlsExpired:
+            except _HlsExpired as exc:
                 if not self._can_refresh(job):
-                    raise RuntimeError("地址已失效（HTTP 403/404/410）")
+                    raise RuntimeError(f"HLS 清单不可用：{exc}") from exc
+                self._emit(f"HLS 清单不可用：{exc}", "warn")
                 url = self._refresh_url(job)
                 try:
                     segs, is_fmp4 = self._hls_playlist(url, headers, client)
-                except _HlsExpired:
-                    raise RuntimeError("重新解析后地址仍被拒绝（HTTP 403/404/410）")
+                except _HlsExpired as exc:
+                    raise RuntimeError(f"重新解析后清单不可用：{exc}") from exc
             import tempfile
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out_path),
                                        suffix=".part.mp4" if is_fmp4 else ".part.ts")
@@ -614,6 +629,7 @@ class OtherDownloadWorker(_JimengDownloadWorker):
             )
             written = 0
             k = 0
+            refreshes = 0
             with open(tmp, "wb") as f:
                 while k < n:
                     if self._cancel and self._cancel[0]:
@@ -621,15 +637,21 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                     if wd.is_dead(key):
                         raise StalledDownloadError(stall_msg)
                     try:
-                        data = self._hls_get_segment(segs[k], headers, key, wd, stall_msg, client)
-                    except _HlsExpired:
-                        if not self._can_refresh(job):
-                            raise RuntimeError("分片地址已失效（HTTP 403/404/410）")
+                        data = self._hls_get_segment(
+                            segs[k], headers, key, wd, stall_msg, client,
+                            ts_index=None if is_fmp4 else k + 1,
+                        )
+                    except _HlsExpired as exc:
+                        reason = f"HLS 分片 {k + 1}/{n} 不可用：{exc}"
+                        if not self._can_refresh(job) or refreshes >= 3:
+                            raise RuntimeError(reason) from exc
+                        self._emit(reason, "warn")
+                        refreshes += 1
                         url = self._refresh_url(job)
                         try:
                             new_segs, new_fmp4 = self._hls_playlist(url, headers, client)
-                        except _HlsExpired:
-                            raise RuntimeError("重新解析后地址仍被拒绝（HTTP 403/404/410）")
+                        except _HlsExpired as err:
+                            raise RuntimeError(f"重新解析后清单不可用：{err}") from err
                         if new_fmp4 != is_fmp4:
                             # 同一档画质换了分片格式，继续拼会得到坏文件。
                             # 地址已刷新，重下即可拿到正确格式。
@@ -647,6 +669,8 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                         segs = new_segs
                         continue
                     f.write(data)
+                    # 成功推进后才允许下一个分片再次刷新，整段最多刷新三次。
+                    job.pop("_xv_refreshed", None)
                     written += len(data)
                     k += 1
                     wd.touch(key)

@@ -1,0 +1,2343 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>换算与物品</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23172a22'/%3E%3Cpath d='M8 12h16M8 16h10M8 20h13' stroke='%23e4c27a' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --paper: #f4f0e6;
+    --ink: #1c1915;
+    --muted: #6b6256;
+    --line: #ddd4c4;
+    --green: #1d6b48;
+    --green-soft: rgba(29, 107, 72, 0.14);
+    --danger: #9d3c32;
+    --night: #16211c;
+    --cream: #f6f1e6;
+    --gold: #e4c27a;
+    --gold-2: #f3d7a4;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    overflow: hidden;
+    color: var(--ink);
+    background: #e6e0d4;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 15px;
+  }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: 0.4; }
+  h1, h2, p { margin: 0; }
+
+  .board {
+    --col: 50%;
+    --row: 72%;
+    --row-r: 34%;
+    position: relative;
+    height: 100%;
+    display: grid;
+    grid-template-columns: var(--col) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .col {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: var(--row) minmax(0, 1fr);
+  }
+  .col-right { grid-template-rows: var(--row-r) minmax(0, 1fr); }
+  .split {
+    position: absolute;
+    z-index: 8;
+    touch-action: none;
+  }
+  .split-v {
+    top: 0;
+    bottom: 0;
+    left: var(--col);
+    width: 12px;
+    margin-left: -6px;
+    cursor: col-resize;
+  }
+  .split-h {
+    left: 0;
+    right: 0;
+    top: var(--row);
+    height: 12px;
+    margin-top: -6px;
+    cursor: row-resize;
+  }
+  .col-right .split-h { top: var(--row-r); }
+  .split::before {
+    content: "";
+    position: absolute;
+    background: transparent;
+  }
+  .split-v::before { top: 0; bottom: 0; left: 5px; width: 2px; }
+  .split-h::before { left: 0; right: 0; top: 5px; height: 2px; }
+  .split::after {
+    content: "";
+    position: absolute;
+    background: #fffdf8;
+    border: 1px solid #c9bfae;
+    border-radius: 99px;
+  }
+  .split-v::after {
+    width: 8px;
+    height: 28px;
+    left: 2px;
+    top: 50%;
+    margin-top: -14px;
+  }
+  .split-h::after {
+    width: 28px;
+    height: 8px;
+    top: 2px;
+    left: 50%;
+    margin-left: -14px;
+  }
+  .split:hover::before, .split.active::before { background: var(--gold); }
+  .split:hover::after, .split.active::after {
+    border-color: #b0893e;
+    background: var(--gold-2);
+  }
+  body.is-split-v, body.is-split-v * { cursor: col-resize !important; }
+  body.is-split-h, body.is-split-h * { cursor: row-resize !important; }
+  body.is-split-v, body.is-split-h { user-select: none; }
+  body.is-booting .board { visibility: hidden; }
+
+  .pane-set {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--paper);
+    border-right: 1px solid #d5cdbf;
+    border-bottom: 1px solid #d5cdbf;
+    color-scheme: light;
+  }
+  .head, .rule, .foot { padding-left: 18px; padding-right: 18px; }
+  .head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 12px;
+    padding-top: 12px;
+    padding-bottom: 8px;
+  }
+  .head-line {
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+  .head-line h1, .head-line h2 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .count {
+    flex: none;
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  h1 {
+    font-family: "Palatino Linotype", "Songti SC", "SimSun", serif;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+  }
+  .sub { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  #addBtn, #addCat, #addItem {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--green);
+    color: #fff;
+    padding: 0;
+    font-size: 16px;
+    line-height: 1;
+    font-weight: 650;
+  }
+  #addBtn:hover:not(:disabled),
+  #addCat:hover:not(:disabled),
+  #addItem:hover:not(:disabled) { background: #17583b; }
+  .rule {
+    padding-bottom: 10px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 0 12px 10px;
+  }
+  .unit {
+    padding: 6px 8px 5px;
+    border: 1px solid #e5dccb;
+    border-radius: 12px;
+    background: #fffdf8;
+  }
+  .unit-top, .pair {
+    display: grid;
+    gap: 6px;
+    align-items: center;
+  }
+  .unit-top { grid-template-columns: 24px minmax(0, 1fr) auto; }
+  .pair { grid-template-columns: auto 52px auto 76px minmax(0, 1fr) 24px; margin-top: 4px; }
+  .idx, .eq { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .measure { width: 100%; text-align: center; padding: 5px 2px; font-size: 13px; }
+  .measure-text { text-align: center; font-size: 13px; color: var(--ink); }
+  .idx { font-variant-numeric: tabular-nums; font-size: 12px; }
+  .name, .rate, .against, .extra-rate, .measure {
+    min-width: 0;
+    color: var(--ink);
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 5px 8px;
+  }
+  .name {
+    font-weight: 650;
+    background: transparent;
+    border-color: transparent;
+  }
+  .name:hover, .rate:hover, .extra-rate:hover, .measure:hover { border-color: var(--line); background: #fff; }
+  .name:focus, .rate:focus, .extra-rate:focus, .measure:focus, .against:focus, .val:focus {
+    outline: none;
+    border-color: var(--green);
+    background: #fff;
+    box-shadow: 0 0 0 3px var(--green-soft);
+  }
+  .rate {
+    width: 100%;
+    text-align: right;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  .against { width: 100%; }
+  .inverse {
+    margin: 3px 0 0 30px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .extra-block { margin-top: 4px; }
+  .extra { grid-template-columns: auto 52px auto 76px minmax(0, 1fr) 22px; }
+  .add-rule {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    border: 1px dashed #c9bfae;
+    background: transparent;
+    color: var(--green);
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1;
+    padding: 0;
+  }
+  .add-rule:hover:not(:disabled) { background: #fff; border-color: var(--green); }
+  .icon-x {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    padding: 0;
+  }
+  .icon-x svg { width: 12px; height: 12px; display: block; }
+  .icon-x:hover:not(:disabled) { color: var(--danger); background: rgba(157, 60, 50, 0.1); }
+  .pair.conflict .extra-rate,
+  .pair.conflict .against {
+    border-color: var(--danger);
+    background: #fff6f4;
+    color: var(--danger);
+  }
+  .pair.conflict .extra-rate:focus,
+  .pair.conflict .against:focus {
+    border-color: var(--danger);
+    box-shadow: 0 0 0 3px rgba(157, 60, 50, 0.16);
+  }
+  .conflict-note {
+    margin: 1px 0 0 46px;
+    color: var(--danger);
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .del {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    border-radius: 8px;
+    padding: 4px 0;
+  }
+  .del:hover:not(:disabled) { color: var(--danger); }
+  input.bad { border-color: var(--danger) !important; background: #fff6f4 !important; }
+  .foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 10px;
+    padding-bottom: 14px;
+    border-top: 1px solid #e3dacb;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.45;
+  }
+  .pane-calc {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    color: var(--cream);
+    color-scheme: dark;
+    background:
+      radial-gradient(520px 180px at 100% -20%, rgba(228, 194, 122, 0.16), transparent 60%),
+      var(--night);
+  }
+  .calc {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .pane-calc .head { padding-top: 12px; padding-bottom: 2px; }
+  .pane-calc h1 { color: var(--cream); font-size: 22px; }
+  .calc .rule { padding-top: 0; padding-bottom: 6px; color: rgba(246, 241, 230, 0.5); }
+  .amounts {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0 6px 8px;
+  }
+  .amt {
+    display: grid;
+    grid-template-columns: 16px minmax(72px, 160px) minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 10px;
+  }
+  .amt.active { background: rgba(228, 194, 122, 0.14); }
+  .amt.dragging, .cat.dragging, .card.dragging { opacity: 0.32; }
+  .grip, .uname { cursor: grab; touch-action: none; user-select: none; }
+  .grip {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    width: 11px;
+    height: 17px;
+    align-content: center;
+    opacity: 0.6;
+  }
+  .grip i {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .uname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 15px;
+  }
+  body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
+  body.is-dragging { user-select: none; }
+  .drag-card {
+    position: fixed;
+    z-index: 30;
+    margin: 10px 0 0 16px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: rgba(22, 33, 28, 0.72);
+    color: var(--cream);
+    border: 1px solid rgba(228, 194, 122, 0.9);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    font-size: 15px;
+    opacity: 0.82;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .drop-line {
+    position: fixed;
+    z-index: 29;
+    height: 2px;
+    margin-top: -1px;
+    background: var(--gold);
+    border-radius: 2px;
+    pointer-events: none;
+  }
+  .drop-line::before, .drop-line::after {
+    content: "";
+    position: absolute;
+    top: -3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--gold);
+  }
+  .drop-line::before { left: 0; }
+  .drop-line::after { right: 0; }
+  .drop-line.vertical { width: 2px; margin-top: 0; margin-left: -1px; }
+  .drop-line.vertical::before { left: -3px; top: 0; }
+  .drop-line.vertical::after { left: -3px; right: auto; top: auto; bottom: 0; }
+  .val {
+    width: 100%;
+    border: 0;
+    border-bottom: 1px solid rgba(246, 241, 230, 0.16);
+    background: transparent;
+    color: var(--cream);
+    text-align: right;
+    font-size: 15px;
+    font-weight: 560;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+    padding: 3px 2px;
+    border-radius: 0;
+  }
+  .amt.active .val { color: var(--gold-2); }
+  .val:focus { background: transparent; box-shadow: none; border-bottom-color: var(--gold); }
+  .pane-calc input.bad { border-bottom-color: #e07a72 !important; background: transparent !important; }
+
+  .goods-cats, .goods-items {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+  }
+  .goods-items {
+    background: #f7f3ea;
+  }
+  .goods-cats {
+    background: #ebe4d6;
+    border-bottom: 1px solid #d5cdbf;
+  }
+  .goods-items .head, .goods-cats .head, .pane-calc .head { padding-top: 12px; padding-bottom: 8px; }
+  .goods-items h2, .goods-cats h2 {
+    font-family: "Palatino Linotype", "Songti SC", "SimSun", serif;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+  }
+  .goods-items h2 { font-size: 22px; }
+  .goods-cats h2 { font-size: 22px; }
+  .cat {
+    display: grid;
+    gap: 6px;
+    align-items: center;
+    padding: 4px 8px;
+    border: 1px solid #e5dccb;
+    border-radius: 12px;
+    background: #fffdf8;
+  }
+  #cats {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, 300px);
+    gap: 8px;
+    align-content: start;
+    justify-content: start;
+  }
+  .cat {
+    width: 300px;
+    grid-template-columns: 16px minmax(0, 1fr) auto auto;
+    justify-content: start;
+    cursor: pointer;
+    user-select: none;
+  }
+  .cat .name { width: 100%; max-width: 100%; user-select: text; }
+  .list.cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 8px;
+    align-content: start;
+    justify-content: start;
+    align-items: start;
+    padding: 0 12px 10px;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 0;
+    padding: 6px 8px 6px;
+    border: 1px solid #e5dccb;
+    border-radius: 12px;
+    background: #fffdf8;
+    box-shadow: 0 6px 14px rgba(28, 25, 21, 0.06);
+    font-size: 15px;
+  }
+  .card.is-plain {
+    background: #e4e0d6;
+    border-color: #cfc9bd;
+    box-shadow: none;
+  }
+  .card-top { display: flex; align-items: center; gap: 6px; }
+  .card .grip { flex: none; cursor: grab; touch-action: none; }
+  .card-idx {
+    flex: none;
+    font-family: "Palatino Linotype", "Songti SC", "SimSun", serif;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    color: #8a6a32;
+  }
+  .card-top .card-name {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    font-size: 15px;
+    font-weight: 650;
+    padding: 0 1px 2px;
+    border: 0;
+    border-bottom: 1px solid transparent;
+    border-radius: 0;
+    background: transparent;
+  }
+  .qty-side {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+    flex: none;
+  }
+  .grade-side {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+  .marks {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    flex: none;
+  }
+  .mark {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #c8c0b2;
+    padding: 0;
+  }
+  .mark svg { width: 16px; height: 16px; display: block; }
+  .mark.moon { width: 20px; height: 20px; color: #5c564c; }
+  .mark.moon svg { width: 20px; height: 20px; }
+  .mark.on.star { color: #d4a017; }
+  .mark.on.moon { color: #f0b429; }
+  .mark:hover { background: rgba(212, 160, 23, 0.12); }
+  .card .piece-qty,
+  .card .piece-unit {
+    height: 26px;
+    padding: 0 2px;
+    border: 0;
+    border-bottom: 1px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+    appearance: none;
+  }
+  .card .piece-qty {
+    width: 3.4em;
+    text-align: right;
+    font-size: 15px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  .card .piece-unit {
+    width: 3.6em;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 650;
+  }
+  .card .piece-qty:hover, .card .piece-qty:focus,
+  .card .piece-unit:hover, .card .piece-unit:focus {
+    border-bottom-color: var(--line);
+  }
+  .card-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    flex: none;
+  }
+  .piece-copy {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink);
+    font-size: 14px;
+  }
+  .piece-copy:hover:not(:disabled) {
+    border-color: var(--green);
+    color: #0f3d28;
+  }
+  .card-name:hover, .card-name:focus { border-bottom-color: var(--line); background: #fff; }
+  .money {
+    display: grid;
+    grid-template-columns: auto minmax(calc(4em + 26px), 1fr) 4.6em 24px;
+    gap: 4px;
+    align-items: center;
+  }
+  .money-tag { color: var(--muted); font-size: 13px; }
+  .grade-word {
+    flex: none;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    color: #6b5428;
+  }
+  .grade-cycle {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #8a6a32;
+    flex: none;
+  }
+  .grade-cycle svg { width: 12px; height: 12px; display: block; }
+  .grade-cycle:hover { background: rgba(138, 106, 50, 0.12); }
+  .money-unit { width: 100%; min-width: 0; padding-left: 4px; padding-right: 18px; }
+  .money-pad { width: 24px; }
+  .card select, .card .money-val {
+    height: 26px;
+    padding: 0 4px;
+    line-height: 1.2;
+  }
+  .card .money-unit { min-width: calc(4em + 26px); padding-left: 4px; padding-right: 18px; }
+  .money-val {
+    width: 100%;
+    text-align: right;
+    font-size: 15px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  .note-block { display: flex; flex-direction: column; gap: 3px; }
+  .note-line { display: flex; align-items: center; gap: 8px; }
+  .card-note {
+    width: 100%;
+    min-height: 72px;
+    resize: vertical;
+    padding: 4px 6px;
+    border-radius: 8px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.45;
+    color: var(--ink);
+    background: #fff;
+    border: 1px solid var(--line);
+  }
+  .card-note:focus {
+    outline: none;
+    border-color: var(--green);
+    box-shadow: 0 0 0 3px var(--green-soft);
+  }
+  .cat .grip, .cat .cat-n { cursor: grab; touch-action: none; }
+  .cat.active {
+    border-color: var(--green);
+    background: #d7eadf;
+    box-shadow: inset 5px 0 0 var(--green), 0 0 0 2px rgba(29, 107, 72, 0.35);
+  }
+  .cat.active .cat-name { color: #0f3d28; font-weight: 750; }
+  .cat.active .cat-n { color: var(--green); font-weight: 700; }
+  .cat-n {
+    min-width: 1.6em;
+    text-align: right;
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .empty { margin: 6px 4px; color: var(--muted); font-size: 12px; }
+
+  @media (max-width: 860px) {
+    html, body { height: auto; min-height: 100%; overflow: auto; }
+    .board {
+      height: auto;
+      display: flex;
+      flex-direction: column;
+    }
+    .col { display: flex; flex-direction: column; height: auto; }
+    .col-left { order: 1; }
+    .col-right { order: 2; border-top: 1px solid #d5cdbf; }
+    .pane-set { min-height: 70vh; border-right: 0; }
+    .pane-calc { overflow: visible; }
+    .calc { overflow: visible; }
+    .goods-cats { min-height: 280px; }
+    .goods-items { min-height: 50vh; }
+    .list, .amounts { overflow: visible; flex: none; }
+    .split { display: none; }
+  }
+</style>
+</head>
+<body class="is-booting">
+  <div class="board">
+    <div class="col col-left">
+      <section class="pane-set" aria-label="换算单位">
+        <header class="head head-line">
+          <h1>换算单位</h1>
+          <span class="count" id="countText">8</span>
+          <button id="addBtn" type="button" aria-label="添加换算单位">+</button>
+        </header>
+        <div class="list" id="list"></div>
+        <footer class="foot">
+          <span id="foot">每 10 分钟写入一次 data.json。</span>
+        </footer>
+      </section>
+      <section class="pane-calc" aria-label="货币换算器">
+        <div class="calc">
+          <header class="head">
+            <h1>货币换算器</h1>
+          </header>
+          <div class="amounts" id="amounts"></div>
+        </div>
+      </section>
+      <div class="split split-h" id="splitH" role="separator" aria-orientation="horizontal" aria-label="调整换算单位与换算器的高度" title="拖动调整上下"></div>
+    </div>
+    <div class="col col-right">
+      <section class="goods-cats" aria-label="分类列表">
+        <header class="head head-line">
+          <h2>分类</h2>
+          <span class="count" id="catCount">4</span>
+          <button id="addCat" type="button" aria-label="加大类">+</button>
+        </header>
+        <div class="list" id="cats"></div>
+      </section>
+      <section class="goods-items" aria-label="小件列表">
+        <header class="head head-line">
+          <h1 id="catTitle">草药</h1>
+          <span class="count" id="itemCount">0</span>
+          <button id="addItem" type="button" aria-label="加小件">+</button>
+        </header>
+        <div class="list cards" id="items"></div>
+      </section>
+      <div class="split split-h" id="splitHR" role="separator" aria-orientation="horizontal" aria-label="调整分类与小件的高度" title="拖动调整上下"></div>
+    </div>
+    <div class="split split-v" id="splitV" role="separator" aria-orientation="vertical" aria-label="调整左右宽度" title="拖动调整左右"></div>
+  </div>
+  <noscript>请用浏览器打开这个页面，并允许网页脚本。</noscript>
+<script>
+(function () {
+  var KEY = "currency-board-v1";
+  var MAX_UNITS = 100;
+  var MIN_UNITS = 2;
+  var MAX_CATS = 40;
+  var MAX_ITEMS = 200;
+  var GRADE_WORD = ["下", "中", "上", "极"];
+  var GRADE_NUM = ["一", "二", "三", "四", "五"];
+
+  function defaultCategories() {
+    return [
+      { id: "herb", name: "草药", items: [] },
+      { id: "pill", name: "丹药", items: [] },
+      { id: "talisman", name: "符箓", items: [] },
+      { id: "treasure", name: "法宝", items: [] }
+    ];
+  }
+
+  function defaultState() {
+    return {
+      units: [
+        { id: "cny", name: "人民币", value: 1 },
+        { id: "usd", name: "美元", value: 7.1 },
+        { id: "eur", name: "欧元", value: 7.8 },
+        { id: "gbp", name: "英镑", value: 9.2 },
+        { id: "jpy", name: "日元", value: 0.048 },
+        { id: "hkd", name: "港币", value: 0.91 },
+        { id: "krw", name: "韩元", value: 0.0052 },
+        { id: "twd", name: "新台币", value: 0.22 }
+      ],
+      anchorId: "cny",
+      amount: "1",
+      categories: defaultCategories(),
+      activeCatId: "herb",
+      split: { col: 0.5, row: 0.72, rowRight: 0.34 }
+    };
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function unitName(u) {
+    var n = (u.name || "").trim();
+    return n || "未命名";
+  }
+
+  function measureWord(u) {
+    var n = u && typeof u.measure === "string" ? u.measure.trim() : "";
+    return n || "个";
+  }
+
+  function cleanNumber(n) {
+    return Math.round(n * 1e10) / 1e10;
+  }
+
+  function parseAmount(s) {
+    if (typeof s !== "string") return null;
+    var t = s.trim().replace(/。/g, ".").replace(/，/g, "").replace(/,/g, "").replace(/\s/g, "");
+    if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(t)) return null;
+    var n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function parsePrice(s) {
+    var n = parseAmount(s);
+    if (n == null || n < 0) return null;
+    return n;
+  }
+
+  function rateText(s) {
+    if (typeof s !== "string") return "";
+    return s.trim().replace(/。/g, ".").replace(/，/g, "").replace(/,/g, "").replace(/\s/g, "");
+  }
+
+  function parseRate(s) {
+    var t = rateText(s);
+    if (!/^(?:\d+\.?\d*|\.\d+)$/.test(t)) return null;
+    var n = Number(t);
+    if (!Number.isFinite(n) || n <= 0 || n > 1e12) return null;
+    return n;
+  }
+
+  function ratePending(s) {
+    var t = rateText(s);
+    if (t === "" || t === ".") return true;
+    if (!/^\d*\.?\d*$/.test(t)) return false;
+    var n = Number(t);
+    return !Number.isFinite(n) || n === 0;
+  }
+
+  function formatRate(n) {
+    if (!Number.isFinite(n) || n <= 0) return "";
+    var digits = Math.abs(n) >= 0.001 ? 4 : 6;
+    var s = n.toFixed(digits).replace(/0+$/, "").replace(/\.$/, "");
+    return s === "-0" ? "0" : s;
+  }
+
+  function formatDisplay(n) {
+    if (!Number.isFinite(n)) return "";
+    var abs = Math.abs(n);
+    if (abs !== 0 && (abs < 1e-6 || abs >= 1e12)) return n.toExponential(4);
+    var digits = abs >= 1000 ? 2 : (abs >= 1 ? 4 : 6);
+    return new Intl.NumberFormat("zh-CN", {
+      maximumFractionDigits: digits,
+      useGrouping: abs >= 10000
+    }).format(n);
+  }
+
+  function convert(amount, from, to) {
+    return amount * from.value / to.value;
+  }
+
+  function hasId(list, id) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return true;
+    return false;
+  }
+
+  function find(id) {
+    for (var i = 0; i < state.units.length; i++) {
+      if (state.units[i].id === id) return state.units[i];
+    }
+    return null;
+  }
+
+  function gradeSetName(it) {
+    if (!it) return "无";
+    if (it.gradeSet === "无" || it.gradeSet === "一二三四五" || it.gradeSet === "下中上极") return it.gradeSet;
+    if (GRADE_NUM.indexOf(it.grade) >= 0) return "一二三四五";
+    if (GRADE_WORD.indexOf(it.grade) >= 0) return "下中上极";
+    return "无";
+  }
+
+  function gradeValue(it) {
+    var setName = gradeSetName(it);
+    var grade = it && typeof it.grade === "string" ? it.grade : "";
+    if (setName === "一二三四五") return GRADE_NUM.indexOf(grade) >= 0 ? grade : "一";
+    if (setName === "下中上极") return GRADE_WORD.indexOf(grade) >= 0 ? grade : "下";
+    return "";
+  }
+
+  function iconX() {
+    return '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 2.2l7.6 7.6M9.8 2.2L2.2 9.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  }
+
+  function starSvg() {
+    return '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.3l1.76 3.57 3.94.57-2.85 2.78.67 3.92L8 10.28l-3.52 1.86.67-3.92L2.3 5.44l3.94-.57z"/></svg>';
+  }
+
+  function moonSvg() {
+    return '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  }
+
+  function triSvg() {
+    return '<svg viewBox="0 0 12 12" aria-hidden="true"><path fill="currentColor" d="M6 1.6l4.8 8.4H1.2z"/></svg>';
+  }
+
+  function gradeLabel(it) {
+    var setName = gradeSetName(it);
+    var grade = gradeValue(it);
+    if (setName === "一二三四五" || setName === "下中上极") return grade + "品";
+    return "";
+  }
+
+  function cleanQty(q) {
+    if (typeof q !== "string") return "1";
+    var t = q.trim().slice(0, 12);
+    if (t === "") return "";
+    return parsePrice(t) == null ? "1" : t;
+  }
+
+  function itemQtyUnit(it) {
+    var n = it && typeof it.qtyUnit === "string" ? it.qtyUnit.trim() : "";
+    return (n || "个").slice(0, 8);
+  }
+
+  function normalizeCategories(raw) {
+    if (!raw || !Array.isArray(raw.categories)) return defaultCategories();
+    var seen = {};
+    var categories = [];
+    raw.categories.forEach(function (c) {
+      if (!c || typeof c.id !== "string" || seen[c.id] || typeof c.name !== "string") return;
+      seen[c.id] = true;
+      var items = [];
+      var seenItem = {};
+      if (Array.isArray(c.items)) {
+        c.items.forEach(function (it) {
+          if (!it || typeof it.id !== "string" || seenItem[it.id] || typeof it.name !== "string") return;
+          seenItem[it.id] = true;
+          items.push({
+            id: it.id.slice(0, 40),
+            name: it.name.slice(0, 32),
+            mainId: typeof it.mainId === "string" ? it.mainId.slice(0, 40) : "",
+            subId: typeof it.subId === "string" ? it.subId.slice(0, 40) : "",
+            valueId: typeof it.valueId === "string" ? it.valueId.slice(0, 40) : "",
+            amount: typeof it.amount === "string" ? it.amount.slice(0, 40) : "",
+            note: typeof it.note === "string" ? it.note.slice(0, 400) : "",
+            gradeSet: gradeSetName(it),
+            grade: gradeValue(it),
+            qty: cleanQty(it.qty),
+            qtyUnit: itemQtyUnit(it),
+            subOn: it.subOn === true
+          });
+        });
+      }
+      categories.push({
+        id: c.id.slice(0, 40),
+        name: c.name.slice(0, 32),
+        items: items.slice(0, MAX_ITEMS)
+      });
+    });
+    return categories.slice(0, MAX_CATS);
+  }
+
+  function normalize(raw) {
+    if (!raw || !Array.isArray(raw.units)) return null;
+    var seen = {};
+    var units = [];
+    raw.units.forEach(function (u) {
+      if (!u || typeof u.id !== "string" || seen[u.id]) return;
+      if (typeof u.name !== "string") return;
+      var value = Number(u.value);
+      if (!Number.isFinite(value) || value <= 0) return;
+      seen[u.id] = true;
+      var againstId = typeof u.againstId === "string" ? u.againstId.slice(0, 40) : "";
+      var rules = [];
+      var seenRule = {};
+      if (Array.isArray(u.rules)) {
+        u.rules.forEach(function (r) {
+          if (!r || typeof r.againstId !== "string" || seenRule[r.id]) return;
+          var ruleRate = Number(r.rate);
+          if (!Number.isFinite(ruleRate) || ruleRate <= 0 || ruleRate > 1e12) return;
+          var ruleId = typeof r.id === "string" && r.id ? r.id.slice(0, 40) : "";
+          if (!ruleId || seenRule[ruleId]) return;
+          seenRule[ruleId] = true;
+          rules.push({ id: ruleId, againstId: r.againstId.slice(0, 40), rate: cleanNumber(ruleRate) });
+        });
+      }
+      units.push({
+        id: u.id.slice(0, 40),
+        name: u.name.slice(0, 32),
+        measure: (typeof u.measure === "string" && u.measure.trim()) ? u.measure.trim().slice(0, 8) : "个",
+        value: cleanNumber(value),
+        againstId: againstId,
+        rules: rules.slice(0, 12)
+      });
+    });
+    if (!units.length) return null;
+    units = units.slice(0, MAX_UNITS);
+    units.forEach(function (u) {
+      u.rules = u.rules.filter(function (r) {
+        return r.againstId !== u.id && hasId(units, r.againstId);
+      });
+    });
+    var anchorId = raw.anchorId;
+    if (!hasId(units, anchorId)) {
+      if (raw.amountSide === "to" && hasId(units, raw.toId)) anchorId = raw.toId;
+      else if (hasId(units, raw.fromId)) anchorId = raw.fromId;
+      else anchorId = units[0].id;
+    }
+    var amount = typeof raw.amount === "string" ? raw.amount.slice(0, 40) : "1";
+    var categories = normalizeCategories(raw);
+    fixItemCurrencies(categories, units);
+    var activeCatId = typeof raw.activeCatId === "string" ? raw.activeCatId.slice(0, 40) : "";
+    if (!hasId(categories, activeCatId)) activeCatId = categories.length ? categories[0].id : "";
+    return {
+      units: units,
+      anchorId: anchorId,
+      amount: amount,
+      categories: categories,
+      activeCatId: activeCatId,
+      split: normalizeSplit(raw && raw.split)
+    };
+  }
+
+  function fixItemCurrencies(categories, units) {
+    var first = units[0] ? units[0].id : "";
+    var second = units[1] ? units[1].id : first;
+    categories.forEach(function (c) {
+      c.items.forEach(function (it) {
+        if (!hasId(units, it.mainId)) it.mainId = first;
+        if (!hasId(units, it.subId) || it.subId === it.mainId) it.subId = it.mainId === first ? second : first;
+        if (!it.subId) it.subId = it.mainId;
+        if (!hasId(units, it.valueId)) it.valueId = it.mainId;
+      });
+    });
+  }
+
+  function normalizeSplit(split) {
+    function ratio(n, fallback) {
+      n = Number(n);
+      if (!Number.isFinite(n) || n < 0.12 || n > 0.88) return fallback;
+      return Math.round(n * 10000) / 10000;
+    }
+    split = split || {};
+    return { col: ratio(split.col, 0.5), row: ratio(split.row, 0.72), rowRight: ratio(split.rowRight, 0.34) };
+  }
+
+  function storedLocal() {
+    try {
+      return normalize(JSON.parse(localStorage.getItem(KEY) || "null"));
+    } catch (e) {}
+    return null;
+  }
+
+  function loadLocal() {
+    return storedLocal() || defaultState();
+  }
+
+  function openDb() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open("currency-board-dir", 1);
+      req.onupgradeneeded = function () {
+        if (!req.result.objectStoreNames.contains("handles")) req.result.createObjectStore("handles");
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+
+  function idbGet(key) {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var req = db.transaction("handles", "readonly").objectStore("handles").get(key);
+        req.onsuccess = function () { resolve(req.result || null); };
+        req.onerror = function () { reject(req.error); };
+      });
+    });
+  }
+
+  function readDataFile(dir) {
+    return dir.getFileHandle("data.json").then(function (fh) {
+      return fh.getFile();
+    }).then(function (file) {
+      return file.text();
+    }).then(function (text) {
+      if (!text || !String(text).trim()) return null;
+      return normalize(JSON.parse(text));
+    }).catch(function () { return null; });
+  }
+
+  function writeDataFile(dir, text) {
+    return dir.getFileHandle("data.json", { create: true }).then(function (fh) {
+      return fh.createWritable().then(function (stream) {
+        return stream.write(text).then(function () { return stream.close(); });
+      });
+    });
+  }
+
+  function dataUrl() {
+    if (location.protocol === "http:" || location.protocol === "https:") return "data.json";
+    return "http://127.0.0.1:8765/data.json";
+  }
+
+  var state = loadLocal();
+  var dirty = false;
+  var dirHandle = null;
+  var saveChain = Promise.resolve();
+  var SAVE_EVERY = 10 * 60 * 1000;
+  var listEl = document.getElementById("list");
+  var amountsEl = document.getElementById("amounts");
+  var addBtn = document.getElementById("addBtn");
+
+  function foot(text) {
+    var el = document.getElementById("foot");
+    if (el) el.textContent = text;
+  }
+
+  function writeState(pretty) {
+    if (dirHandle) return writeDataFile(dirHandle, pretty);
+    return fetch(dataUrl(), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Currency": "1" },
+      body: pretty,
+      keepalive: true
+    }).then(function (res) {
+      if (!res.ok) throw new Error(String(res.status));
+    });
+  }
+
+  function saveNow() {
+    if (!dirty) return;
+    var pretty = JSON.stringify(state, null, 2) + "\n";
+    var compact = JSON.stringify(state);
+    dirty = false;
+    saveChain = saveChain.then(function () {
+      return writeState(pretty).then(function () {
+        try { localStorage.setItem(KEY, compact); } catch (e) {}
+        foot("已写入 data.json。");
+      }).catch(function () {
+        dirty = true;
+        try { localStorage.setItem(KEY, compact); } catch (e) {}
+        foot("这次没能写入 data.json，改动仍留在这个浏览器里。");
+      });
+    });
+  }
+
+  function save() {
+    dirty = true;
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  setInterval(function () {
+    if (dirty) saveNow();
+  }, SAVE_EVERY);
+
+  window.addEventListener("pagehide", function () {
+    if (dirty) saveNow();
+  });
+
+  function paintCount() {
+    document.getElementById("countText").textContent = String(state.units.length);
+    addBtn.disabled = state.units.length >= MAX_UNITS;
+  }
+
+  function defaultAgainst(unit) {
+    if (unit.againstId && unit.againstId !== unit.id && find(unit.againstId)) return unit.againstId;
+    for (var i = 0; i < state.units.length; i++) {
+      if (state.units[i].id !== unit.id) return state.units[i].id;
+    }
+    return "";
+  }
+
+  function optionList(unit, selectedId) {
+    return state.units.filter(function (o) { return o.id !== unit.id; }).map(function (o) {
+      return '<option value="' + esc(o.id) + '"' + (o.id === selectedId ? " selected" : "") + ">" + esc(unitName(o)) + "</option>";
+    }).join("");
+  }
+
+  function findRule(unit, ruleId) {
+    if (!unit || !unit.rules) return null;
+    for (var i = 0; i < unit.rules.length; i++) {
+      if (unit.rules[i].id === ruleId) return unit.rules[i];
+    }
+    return null;
+  }
+
+  function ratesDisagree(claimed, implied) {
+    if (!(claimed > 0) || !(implied > 0)) return true;
+    var scale = Math.max(claimed, implied);
+    return Math.abs(claimed - implied) > Math.max(1e-6, scale * 0.0005);
+  }
+
+  function ruleConflicts(unit, rule) {
+    var other = find(rule.againstId);
+    if (!other || other.id === unit.id) return true;
+    return ratesDisagree(rule.rate, unit.value / other.value);
+  }
+
+  function renderUnits() {
+    var scroll = listEl.scrollTop;
+    var canDelete = state.units.length > MIN_UNITS;
+    listEl.innerHTML = state.units.map(function (u, i) {
+      var idx = String(i + 1).padStart(2, "0");
+      var againstId = defaultAgainst(u);
+      var other = find(againstId);
+      var rate = other ? formatRate(u.value / other.value) : "";
+      var back = other ? formatRate(other.value / u.value) : "";
+      var rules = u.rules || [];
+      var extras = rules.map(function (r) {
+        var conflict = ruleConflicts(u, r);
+        return '<div class="extra-block"><div class="pair extra' + (conflict ? " conflict" : "") + '"><span class="eq">1</span>' +
+          '<span class="measure-text" data-id="' + esc(u.id) + '">' + esc(measureWord(u)) + '</span><span class="eq">=</span>' +
+          '<input class="extra-rate" data-id="' + esc(u.id) + '" data-rule="' + esc(r.id) + '" data-against="' + esc(r.againstId) + '" value="' + esc(formatRate(r.rate)) + '" inputmode="decimal" aria-label="附加兑换数量" autocomplete="off" spellcheck="false">' +
+          '<select class="against extra-against" data-id="' + esc(u.id) + '" data-rule="' + esc(r.id) + '" aria-label="附加换成哪个单位">' + optionList(u, r.againstId) + "</select>" +
+          '<button class="icon-x rule-del" type="button" data-id="' + esc(u.id) + '" data-rule="' + esc(r.id) + '" aria-label="移除此条" title="移除此条">' + iconX() + "</button></div>" +
+          '<p class="conflict-note"' + (conflict ? "" : " hidden") + ">和当前换算不一致</p></div>";
+      }).join("");
+      var plusDisabled = rules.length >= 12 ? " disabled" : "";
+      return '<article class="unit"><div class="unit-top"><span class="idx">' + idx + "</span>" +
+        '<input class="name" data-id="' + esc(u.id) + '" value="' + esc(u.name) + '" maxlength="32" aria-label="名称" spellcheck="false" autocomplete="off">' +
+        '<button class="icon-x del" type="button" data-id="' + esc(u.id) + '" aria-label="删除单位" title="删除"' + (canDelete ? "" : " disabled") + ">" + iconX() + "</button></div>" +
+        '<div class="pair"><span class="eq">1</span>' +
+        '<input class="measure" data-id="' + esc(u.id) + '" value="' + esc(measureWord(u)) + '" maxlength="8" aria-label="单位" placeholder="个" spellcheck="false" autocomplete="off">' +
+        '<span class="eq">=</span>' +
+        '<input class="rate" data-id="' + esc(u.id) + '" data-against="' + esc(againstId) + '" value="' + esc(rate) + '" inputmode="decimal" aria-label="兑换数量" autocomplete="off" spellcheck="false">' +
+        '<select class="against" data-id="' + esc(u.id) + '" aria-label="换成哪个单位">' + optionList(u, againstId) + "</select>" +
+        '<button class="add-rule" type="button" data-id="' + esc(u.id) + '"' + plusDisabled + ' aria-label="再加一条兑换标准">+</button></div>' +
+        '<p class="inverse" data-id="' + esc(u.id) + '" data-against="' + esc(againstId) + '">1 ' + esc(other ? measureWord(other) : "") + " = " + esc(back) + " " + esc(unitName(u)) + "</p>" +
+        extras + "</article>";
+    }).join("");
+    listEl.scrollTop = scroll;
+  }
+
+  function renderAmounts() {
+    amountsEl.innerHTML = state.units.map(function (u) {
+      var active = u.id === state.anchorId ? " active" : "";
+      return '<div class="amt' + active + '"><span class="grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>' +
+        '<span class="uname" data-id="' + esc(u.id) + '" title="按住拖动排序">' + esc(unitName(u)) +
+        '</span><input class="val" data-id="' + esc(u.id) + '" inputmode="decimal" aria-label="' + esc(unitName(u)) + '的数值" autocomplete="off" spellcheck="false"></div>';
+    }).join("");
+    paintAmounts(true);
+  }
+
+  function paintNames() {
+    listEl.querySelectorAll(".name").forEach(function (input) {
+      var u = find(input.dataset.id);
+      if (!u || document.activeElement === input) return;
+      input.value = u.name;
+    });
+    amountsEl.querySelectorAll(".uname").forEach(function (el) {
+      var u = find(el.dataset.id);
+      if (!u) return;
+      el.textContent = unitName(u);
+    });
+    amountsEl.querySelectorAll(".val").forEach(function (input) {
+      var u = find(input.dataset.id);
+      if (u) input.setAttribute("aria-label", unitName(u) + "的数值");
+    });
+    listEl.querySelectorAll(".against option").forEach(function (opt) {
+      var u = find(opt.value);
+      if (u) opt.textContent = unitName(u);
+    });
+    if (itemsEl) {
+      itemsEl.querySelectorAll(".money-unit option").forEach(function (opt) {
+        var u = find(opt.value);
+        if (u) opt.textContent = unitName(u);
+      });
+    }
+    paintPairs();
+    paintExtras();
+  }
+
+  function paintPairs() {
+    listEl.querySelectorAll(".rate").forEach(function (input) {
+      if (document.activeElement === input) return;
+      var unit = find(input.dataset.id);
+      var other = find(input.dataset.against);
+      if (!unit || !other || !(other.value > 0)) return;
+      input.value = formatRate(unit.value / other.value);
+    });
+    listEl.querySelectorAll(".inverse").forEach(function (el) {
+      var unit = find(el.dataset.id);
+      var other = find(el.dataset.against);
+      if (!unit || !other || !(unit.value > 0)) return;
+      el.textContent = "1 " + measureWord(other) + " = " + formatRate(other.value / unit.value) + " " + unitName(unit);
+    });
+    listEl.querySelectorAll(".measure-text").forEach(function (el) {
+      var unit = find(el.dataset.id);
+      if (unit) el.textContent = measureWord(unit);
+    });
+    paintExtras();
+  }
+
+  function paintExtras() {
+    listEl.querySelectorAll(".extra-rate").forEach(function (input) {
+      var unit = find(input.dataset.id);
+      var rule = findRule(unit, input.dataset.rule);
+      if (!unit || !rule) return;
+      if (document.activeElement !== input) input.value = formatRate(rule.rate);
+      var conflict = ruleConflicts(unit, rule);
+      var pair = input.closest(".pair");
+      pair.classList.toggle("conflict", conflict);
+      var note = pair.parentElement.querySelector(".conflict-note");
+      if (note) note.hidden = !conflict;
+    });
+  }
+
+  function paintAmounts(force) {
+    var anchor = find(state.anchorId);
+    var n = parseAmount(state.amount);
+    amountsEl.querySelectorAll(".amt").forEach(function (row) {
+      var input = row.querySelector(".val");
+      var u = find(input.dataset.id);
+      if (!u) return;
+      var isAnchor = !!(anchor && u.id === anchor.id);
+      row.classList.toggle("active", isAnchor);
+      if (!force && document.activeElement === input) return;
+      if (isAnchor) input.value = state.amount;
+      else if (n == null || !anchor) input.value = "";
+      else input.value = formatDisplay(convert(n, anchor, u));
+    });
+    paintItemPrices();
+  }
+
+  function findItem(id) {
+    for (var i = 0; i < state.categories.length; i++) {
+      var items = state.categories[i].items;
+      for (var j = 0; j < items.length; j++) {
+        if (items[j].id === id) return items[j];
+      }
+    }
+    return null;
+  }
+
+  function itemAmount(it, unitId) {
+    var hold = find(it.valueId);
+    var unit = find(unitId);
+    var n = parsePrice(it.amount);
+    if (!hold || !unit || n == null || !(hold.value > 0) || !(unit.value > 0)) return "";
+    if (hold.id === unit.id) return it.amount;
+    return formatDisplay(convert(n, hold, unit));
+  }
+
+  function paintItemPrices() {
+    if (!itemsEl) return;
+    itemsEl.querySelectorAll(".card").forEach(function (card) {
+      var it = findItem(card.dataset.id);
+      if (!it) return;
+      var main = card.querySelector(".main-val");
+      var sub = card.querySelector(".sub-val");
+      if (main && document.activeElement !== main) main.value = itemAmount(it, it.mainId);
+      if (sub && document.activeElement !== sub) sub.value = itemAmount(it, it.subId);
+    });
+  }
+
+  function unitOptions(selectedId) {
+    return state.units.map(function (u) {
+      return '<option value="' + esc(u.id) + '"' + (u.id === selectedId ? " selected" : "") + ">" + esc(unitName(u)) + "</option>";
+    }).join("");
+  }
+
+  function releaseCurrency(removed) {
+    var fallback = null;
+    var spare = null;
+    for (var i = 0; i < state.units.length; i++) {
+      if (state.units[i].id === removed.id) continue;
+      if (!fallback) fallback = state.units[i];
+      else if (!spare) spare = state.units[i];
+    }
+    if (!fallback) return;
+    state.categories.forEach(function (c) {
+      c.items.forEach(function (it) {
+        if (it.valueId === removed.id) {
+          var n = parsePrice(it.amount);
+          it.amount = n == null ? "" : formatDisplay(convert(n, removed, fallback));
+          it.valueId = fallback.id;
+        }
+        if (it.mainId === removed.id) it.mainId = fallback.id;
+        if (it.subId === removed.id) it.subId = spare ? spare.id : fallback.id;
+        if (it.mainId === it.subId && spare) it.subId = spare.id;
+      });
+    });
+  }
+
+  function newId() {
+    return "u" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  listEl.addEventListener("input", function (e) {
+    var t = e.target;
+    if (t.classList.contains("name")) {
+      var named = find(t.dataset.id);
+      if (!named) return;
+      named.name = t.value;
+      save();
+      paintNames();
+      return;
+    }
+    if (t.classList.contains("measure")) {
+      var measured = find(t.dataset.id);
+      if (!measured) return;
+      measured.measure = t.value.slice(0, 8);
+      save();
+      paintPairs();
+      return;
+    }
+    if (t.classList.contains("extra-rate")) {
+      var owner = find(t.dataset.id);
+      var rule = findRule(owner, t.dataset.rule);
+      if (!owner || !rule) return;
+      var extraRate = parseRate(t.value);
+      t.classList.toggle("bad", !ratePending(t.value) && extraRate == null);
+      if (extraRate == null) return;
+      t.classList.remove("bad");
+      rule.rate = cleanNumber(extraRate);
+      save();
+      paintExtras();
+      return;
+    }
+    if (t.classList.contains("rate")) {
+      var unit = find(t.dataset.id);
+      var other = find(t.dataset.against);
+      if (!unit || !other) return;
+      var rate = parseRate(t.value);
+      t.classList.toggle("bad", !ratePending(t.value) && rate == null);
+      if (rate == null) return;
+      unit.value = cleanNumber(rate * other.value);
+      save();
+      paintPairs();
+      paintAmounts(false);
+    }
+  });
+
+  listEl.addEventListener("change", function (e) {
+    var t = e.target;
+    if (!t.classList.contains("against")) return;
+    if (t.classList.contains("extra-against")) {
+      var owner = find(t.dataset.id);
+      var rule = findRule(owner, t.dataset.rule);
+      if (!owner || !rule || t.value === owner.id || !find(t.value)) return;
+      rule.againstId = t.value;
+      t.closest(".pair").querySelector(".extra-rate").dataset.against = t.value;
+      save();
+      paintExtras();
+      return;
+    }
+    var unit = find(t.dataset.id);
+    if (!unit || t.value === unit.id || !find(t.value)) return;
+    unit.againstId = t.value;
+    var other = find(t.value);
+    var row = t.closest(".unit");
+    var rateInput = row.querySelector(".rate");
+    rateInput.dataset.against = t.value;
+    rateInput.value = formatRate(unit.value / other.value);
+    rateInput.classList.remove("bad");
+    row.querySelector(".inverse").dataset.against = t.value;
+    save();
+    paintPairs();
+  });
+
+  listEl.addEventListener("focusout", function (e) {
+    var t = e.target;
+    if (t.classList.contains("name")) {
+      var named = find(t.dataset.id);
+      if (!named) return;
+      named.name = named.name.trim().slice(0, 32);
+      t.value = named.name;
+      save();
+      paintNames();
+      return;
+    }
+    if (t.classList.contains("measure")) {
+      var measured = find(t.dataset.id);
+      if (!measured) return;
+      var word = t.value.trim().slice(0, 8) || "个";
+      measured.measure = word;
+      t.value = word;
+      save();
+      paintPairs();
+      return;
+    }
+    if (t.classList.contains("extra-rate")) {
+      var owner = find(t.dataset.id);
+      var rule = findRule(owner, t.dataset.rule);
+      if (!owner || !rule) return;
+      var extraRate = parseRate(t.value);
+      if (extraRate != null) rule.rate = cleanNumber(extraRate);
+      t.value = formatRate(rule.rate);
+      t.classList.remove("bad");
+      save();
+      paintExtras();
+      return;
+    }
+    if (t.classList.contains("rate")) {
+      var unit = find(t.dataset.id);
+      var other = find(t.dataset.against);
+      if (!unit || !other) return;
+      t.value = formatRate(unit.value / other.value);
+      t.classList.remove("bad");
+    }
+  });
+
+  function unusedAgainst(unit) {
+    var used = {};
+    var primary = defaultAgainst(unit);
+    if (primary) used[primary] = true;
+    (unit.rules || []).forEach(function (r) { if (r.againstId) used[r.againstId] = true; });
+    for (var i = 0; i < state.units.length; i++) {
+      if (state.units[i].id !== unit.id && !used[state.units[i].id]) return state.units[i];
+    }
+    return find(primary);
+  }
+
+  listEl.addEventListener("click", function (e) {
+    var plus = e.target.closest(".add-rule");
+    if (plus) {
+      var owner = find(plus.dataset.id);
+      if (!owner || (owner.rules || []).length >= 12) return;
+      var other = unusedAgainst(owner);
+      if (!other) return;
+      var rule = {
+        id: newId(),
+        againstId: other.id,
+        rate: cleanNumber(owner.value / other.value)
+      };
+      if (!owner.rules) owner.rules = [];
+      owner.rules.push(rule);
+      save();
+      renderUnits();
+      var created = listEl.querySelector('.extra-rate[data-rule="' + rule.id + '"]');
+      if (created) {
+        created.closest(".extra-block").scrollIntoView({ block: "nearest" });
+        created.focus();
+        created.select();
+      }
+      return;
+    }
+    var ruleBtn = e.target.closest(".rule-del");
+    if (ruleBtn) {
+      var ruled = find(ruleBtn.dataset.id);
+      if (!ruled || !ruled.rules) return;
+      ruled.rules = ruled.rules.filter(function (r) { return r.id !== ruleBtn.dataset.rule; });
+      save();
+      renderUnits();
+      return;
+    }
+    var btn = e.target.closest(".del");
+    if (!btn || btn.disabled || state.units.length <= MIN_UNITS) return;
+    var id = btn.dataset.id;
+    var old = find(id);
+    if (!old) return;
+    var n = parseAmount(state.amount);
+    state.units = state.units.filter(function (u) { return u.id !== id; });
+    state.units.forEach(function (u) {
+      if (u.againstId === id) u.againstId = "";
+      if (u.rules) u.rules = u.rules.filter(function (r) { return r.againstId !== id; });
+    });
+    if (state.anchorId === id) {
+      state.anchorId = state.units[0].id;
+      if (n != null) state.amount = formatDisplay(convert(n, old, state.units[0]));
+    }
+    releaseCurrency(old);
+    save();
+    renderUnits();
+    renderAmounts();
+    paintCount();
+    renderItems();
+  });
+
+  addBtn.addEventListener("click", function () {
+    if (state.units.length >= MAX_UNITS) return;
+    var id = newId();
+    state.units.push({ id: id, name: "新单位", measure: "个", value: 1, rules: [] });
+    save();
+    renderUnits();
+    renderAmounts();
+    paintCount();
+    renderItems();
+    var input = listEl.querySelector('.name[data-id="' + id + '"]');
+    if (!input) return;
+    input.closest(".unit").scrollIntoView({ block: "nearest" });
+    input.focus();
+    input.select();
+  });
+
+  var drag = null;
+
+  function placeLine(clientX, clientY) {
+    var rows = Array.prototype.slice.call(drag.host.querySelectorAll(drag.rowClass));
+    var host = drag.host.getBoundingClientRect();
+    if (drag.kind === "cat" || drag.kind === "item") {
+      var index = rows.length;
+      var mark = null;
+      for (var i = 0; i < rows.length; i++) {
+        var rect = rows[i].getBoundingClientRect();
+        if (clientY < rect.top || (clientY < rect.bottom && clientX < rect.left + rect.width / 2)) {
+          index = i;
+          mark = rect;
+          break;
+        }
+      }
+      if (!mark && rows.length) {
+        mark = rows[rows.length - 1].getBoundingClientRect();
+        drag.line.style.left = (mark.right + 6) + "px";
+      } else if (mark) {
+        drag.line.style.left = (mark.left - 4) + "px";
+      } else {
+        drag.line.style.left = host.left + "px";
+        mark = { top: host.top, height: 28 };
+      }
+      drag.index = index;
+      drag.line.style.top = mark.top + "px";
+      drag.line.style.width = "2px";
+      drag.line.style.height = mark.height + "px";
+      return;
+    }
+    var index = rows.length;
+    var y = host.bottom;
+    for (var j = 0; j < rows.length; j++) {
+      var rowRect = rows[j].getBoundingClientRect();
+      if (clientY < rowRect.top + rowRect.height / 2) {
+        index = j;
+        y = rowRect.top;
+        break;
+      }
+    }
+    if (index === rows.length && rows.length) y = rows[rows.length - 1].getBoundingClientRect().bottom;
+    drag.index = index;
+    drag.line.style.left = host.left + "px";
+    drag.line.style.width = host.width + "px";
+    drag.line.style.height = "2px";
+    drag.line.style.top = y + "px";
+  }
+
+  function clearDrag() {
+    if (!drag) return;
+    if (drag.card) drag.card.remove();
+    if (drag.line) drag.line.remove();
+    if (drag.row) drag.row.classList.remove("dragging");
+    document.body.classList.remove("is-dragging");
+    window.removeEventListener("pointermove", onDragMove);
+    window.removeEventListener("pointerup", onDragEnd);
+    window.removeEventListener("pointercancel", onDragEnd);
+    drag = null;
+  }
+
+  function onDragMove(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    if (!drag.active) {
+      if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) < 5) return;
+      drag.active = true;
+      drag.row.classList.add("dragging");
+      document.body.classList.add("is-dragging");
+      drag.card = document.createElement("div");
+      drag.card.className = "drag-card";
+      drag.card.textContent = drag.label;
+      document.body.appendChild(drag.card);
+      drag.line = document.createElement("div");
+      drag.line.className = drag.kind === "unit" ? "drop-line" : "drop-line vertical";
+      document.body.appendChild(drag.line);
+    }
+    drag.card.style.left = e.clientX + "px";
+    drag.card.style.top = e.clientY + "px";
+    var pane = drag.host;
+    var paneRect = pane.getBoundingClientRect();
+    if (e.clientY < paneRect.top + 40) pane.scrollTop -= 16;
+    else if (e.clientY > paneRect.bottom - 40) pane.scrollTop += 16;
+    placeLine(e.clientX, e.clientY);
+  }
+
+  function onDragEnd(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    var active = drag.active;
+    var fromId = drag.id;
+    var to = drag.index;
+    var kind = drag.kind;
+    clearDrag();
+    if (!active || to < 0) return;
+    var list = state.units;
+    if (kind === "cat") list = state.categories;
+    else if (kind === "item") {
+      var owner = activeCat();
+      if (!owner) return;
+      list = owner.items;
+    }
+    var from = -1;
+    for (var i = 0; i < list.length; i++) if (list[i].id === fromId) from = i;
+    if (from < 0) return;
+    if (to > from) to -= 1;
+    if (to === from) return;
+    var item = list.splice(from, 1)[0];
+    list.splice(to, 0, item);
+    save();
+    if (kind === "cat") renderCats();
+    else if (kind === "item") renderItems();
+    else {
+      renderUnits();
+      renderAmounts();
+    }
+  }
+
+  amountsEl.addEventListener("pointerdown", function (e) {
+    if (e.button !== 0 || drag) return;
+    var handle = e.target.closest(".grip, .uname");
+    if (!handle || e.target.closest(".val")) return;
+    var row = handle.closest(".amt");
+    if (!row) return;
+    e.preventDefault();
+    drag = {
+      kind: "unit",
+      id: row.querySelector(".val").dataset.id,
+      label: unitName(find(row.querySelector(".val").dataset.id)),
+      host: amountsEl,
+      rowClass: ".amt",
+      startX: e.clientX,
+      startY: e.clientY,
+      pointerId: e.pointerId,
+      row: row,
+      active: false,
+      card: null,
+      line: null,
+      index: -1
+    };
+    try { row.setPointerCapture(e.pointerId); } catch (err) {}
+    window.addEventListener("pointermove", onDragMove);
+    window.addEventListener("pointerup", onDragEnd);
+    window.addEventListener("pointercancel", onDragEnd);
+  });
+
+  amountsEl.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t.classList.contains("val")) return;
+    state.anchorId = t.dataset.id;
+    state.amount = t.value;
+    var empty = t.value.trim() === "";
+    t.classList.toggle("bad", !empty && parseAmount(t.value) == null);
+    save();
+    paintAmounts(false);
+  });
+
+  amountsEl.addEventListener("focusout", function (e) {
+    var t = e.target;
+    if (!t.classList.contains("val") || t.dataset.id !== state.anchorId) return;
+    var n = parseAmount(state.amount);
+    state.amount = state.amount.trim() === "" || n == null ? "" : formatDisplay(n);
+    t.classList.remove("bad");
+    save();
+    paintAmounts(true);
+  });
+
+  var catsEl = document.getElementById("cats");
+  var itemsEl = document.getElementById("items");
+  var addCatBtn = document.getElementById("addCat");
+  var addItemBtn = document.getElementById("addItem");
+
+  function findCat(id) {
+    for (var i = 0; i < state.categories.length; i++) {
+      if (state.categories[i].id === id) return state.categories[i];
+    }
+    return null;
+  }
+
+  function activeCat() {
+    return findCat(state.activeCatId) || state.categories[0] || null;
+  }
+
+  function renderCats() {
+    var scroll = catsEl.scrollTop;
+    if (!state.categories.length) {
+      catsEl.innerHTML = '<p class="empty">还没有大类。</p>';
+    } else {
+      catsEl.innerHTML = state.categories.map(function (c) {
+        var on = c.id === state.activeCatId ? " active" : "";
+        return '<div class="cat' + on + '" data-id="' + esc(c.id) + '">' +
+          '<span class="grip" aria-hidden="true" title="按住拖动排序"><i></i><i></i><i></i><i></i><i></i><i></i></span>' +
+          '<input class="name cat-name" data-id="' + esc(c.id) + '" value="' + esc(c.name) + '" maxlength="32" aria-label="大类名称" spellcheck="false" autocomplete="off">' +
+          '<span class="cat-n">' + c.items.length + "</span>" +
+          '<button class="icon-x del cat-del" type="button" data-id="' + esc(c.id) + '" aria-label="删除分类" title="删除">' + iconX() + "</button></div>";
+      }).join("");
+    }
+    catsEl.scrollTop = scroll;
+    document.getElementById("catCount").textContent = String(state.categories.length);
+    addCatBtn.disabled = state.categories.length >= MAX_CATS;
+  }
+
+  function renderItems() {
+    var cat = activeCat();
+    state.activeCatId = cat ? cat.id : "";
+    var title = document.getElementById("catTitle");
+    var count = document.getElementById("itemCount");
+    var scroll = itemsEl.scrollTop;
+    if (!cat) {
+      title.textContent = "小件";
+      count.textContent = "0";
+      addItemBtn.disabled = true;
+      itemsEl.innerHTML = '<p class="empty">先在左边加一个大类。</p>';
+      return;
+    }
+    title.textContent = (cat.name || "").trim() || "未命名";
+    count.textContent = String(cat.items.length);
+    addItemBtn.disabled = cat.items.length >= MAX_ITEMS;
+    if (!cat.items.length) {
+      itemsEl.innerHTML = '<p class="empty">这一类还没有小件。</p>';
+    } else {
+      itemsEl.innerHTML = cat.items.map(function (it, i) {
+        var idx = String(i + 1).padStart(2, "0");
+        var shown = (it.name || "").trim() || "未命名";
+        var gradeSet = gradeSetName(it);
+        var grade = gradeValue(it);
+        var starOn = gradeSet === "一二三四五";
+        var moonOn = gradeSet === "下中上极";
+        var markList = starOn ? GRADE_NUM : moonOn ? GRADE_WORD : [];
+        var lit = markList.indexOf(grade) + 1;
+        var kind = starOn ? "star" : "moon";
+        var marks = markList.length ? '<span class="marks">' + markList.map(function (_, n) {
+          var num = n + 1;
+          var word = kind === "star" ? "颗星" : "个月亮";
+          return '<button class="mark ' + kind + (num <= lit ? " on" : "") + '" type="button" data-id="' + esc(it.id) + '" data-n="' + num + '" aria-label="点亮前' + num + word + '">' + (kind === "star" ? starSvg() : moonSvg()) + "</button>";
+        }).join("") + "</span>" : "";
+        var gradeText = gradeLabel(it);
+        var plain = parsePrice(it.amount) == null;
+        var subOn = it.subOn === true;
+        var subSlot = subOn
+          ? '<span class="money-pad"></span>'
+          : '<button class="add-rule add-sub" type="button" data-id="' + esc(it.id) + '" aria-label="加次价格">+</button>';
+        var subRow = subOn
+          ? '<div class="money"><span class="money-tag">次</span>' +
+            '<select class="money-unit sub-unit" data-id="' + esc(it.id) + '" aria-label="' + esc(shown) + '的次货币">' + unitOptions(it.subId) + "</select>" +
+            '<input class="money-val sub-val" data-id="' + esc(it.id) + '" value="' + esc(itemAmount(it, it.subId)) + '" inputmode="decimal" aria-label="' + esc(shown) + '的次货币数值" autocomplete="off" spellcheck="false">' +
+            '<button class="icon-x rule-del sub-del" type="button" data-id="' + esc(it.id) + '" aria-label="去掉次价格" title="去掉次价格">' + iconX() + "</button></div>"
+          : "";
+        return '<article class="card' + (plain ? " is-plain" : "") + '" data-id="' + esc(it.id) + '">' +
+          '<div class="card-top"><span class="grip" aria-hidden="true" title="按住拖动排序"><i></i><i></i><i></i><i></i><i></i><i></i></span>' +
+          '<span class="card-idx">' + idx + "</span>" +
+          '<input class="name card-name piece-name" data-id="' + esc(it.id) + '" value="' + esc(it.name) + '" maxlength="32" aria-label="小件名称" spellcheck="false" autocomplete="off">' +
+          '<span class="qty-side">' +
+          '<input class="piece-qty" data-id="' + esc(it.id) + '" value="' + esc(it.qty == null ? "1" : it.qty) + '" inputmode="decimal" maxlength="12" aria-label="' + esc(shown) + '的数量" autocomplete="off" spellcheck="false">' +
+          '<input class="piece-unit" data-id="' + esc(it.id) + '" value="' + esc(itemQtyUnit(it)) + '" maxlength="8" aria-label="' + esc(shown) + '的数量单位" placeholder="个" spellcheck="false" autocomplete="off"></span></div>' +
+          '<div class="money"><span class="money-tag">主</span>' +
+          '<select class="money-unit main-unit" data-id="' + esc(it.id) + '" aria-label="' + esc(shown) + '的主货币">' + unitOptions(it.mainId) + "</select>" +
+          '<input class="money-val main-val" data-id="' + esc(it.id) + '" value="' + esc(itemAmount(it, it.mainId)) + '" inputmode="decimal" aria-label="' + esc(shown) + '的主货币数值" autocomplete="off" spellcheck="false">' +
+          subSlot + "</div>" +
+          subRow +
+          '<div class="note-block"><div class="note-line"><span class="money-tag">备注</span></div>' +
+          '<textarea class="card-note piece-note" data-id="' + esc(it.id) + '" maxlength="400" rows="3" aria-label="' + esc(shown) + '的备注" placeholder="写一点说明">' + esc(it.note || "") + "</textarea>" +
+          '<div class="card-actions"><span class="grade-side">' +
+          '<button class="grade-cycle" type="button" data-id="' + esc(it.id) + '" aria-label="切换品极" title="切换品极">' + triSvg() + "</button>" +
+          marks +
+          (gradeText ? '<span class="grade-word">' + esc(gradeText) + "</span>" : "") +
+          '</span><span class="card-tools"><button class="piece-copy" type="button" data-id="' + esc(it.id) + '"' + (cat.items.length >= MAX_ITEMS ? " disabled" : "") + ' aria-label="复制小件">复制</button>' +
+          '<button class="icon-x del piece-del" type="button" data-id="' + esc(it.id) + '" aria-label="删除小件" title="删除">' + iconX() + "</button></span></div></div>" +
+          "</article>";
+      }).join("");
+    }
+    itemsEl.scrollTop = scroll;
+  }
+
+  catsEl.addEventListener("pointerdown", function (e) {
+    if (e.button !== 0 || drag) return;
+    if (e.target.closest("input, button")) return;
+    var row = e.target.closest(".cat");
+    if (!row) return;
+    var cat = findCat(row.dataset.id);
+    if (!cat) return;
+    drag = {
+      kind: "cat",
+      id: cat.id,
+      label: (cat.name || "").trim() || "未命名",
+      host: catsEl,
+      rowClass: ".cat",
+      startX: e.clientX,
+      startY: e.clientY,
+      pointerId: e.pointerId,
+      row: row,
+      active: false,
+      card: null,
+      line: null,
+      index: -1
+    };
+    try { row.setPointerCapture(e.pointerId); } catch (err) {}
+    window.addEventListener("pointermove", onDragMove);
+    window.addEventListener("pointerup", onDragEnd);
+    window.addEventListener("pointercancel", onDragEnd);
+  });
+
+  catsEl.addEventListener("focusin", function (e) {
+    var input = e.target.closest(".cat-name");
+    if (!input || state.activeCatId === input.dataset.id) return;
+    state.activeCatId = input.dataset.id;
+    catsEl.querySelectorAll(".cat").forEach(function (row) {
+      row.classList.toggle("active", row.dataset.id === state.activeCatId);
+    });
+    save();
+    renderItems();
+  });
+
+  catsEl.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t.classList.contains("cat-name")) return;
+    var cat = findCat(t.dataset.id);
+    if (!cat) return;
+    cat.name = t.value;
+    if (cat.id === state.activeCatId) {
+      document.getElementById("catTitle").textContent = t.value.trim() || "未命名";
+    }
+    save();
+  });
+
+  catsEl.addEventListener("click", function (e) {
+    var del = e.target.closest(".cat-del");
+    if (del) {
+      var id = del.dataset.id;
+      var idx = -1;
+      state.categories.forEach(function (c, i) { if (c.id === id) idx = i; });
+      if (idx < 0) return;
+      state.categories.splice(idx, 1);
+      if (state.activeCatId === id) {
+        var next = state.categories[idx] || state.categories[idx - 1] || null;
+        state.activeCatId = next ? next.id : "";
+      }
+      save();
+      renderCats();
+      renderItems();
+      return;
+    }
+    var row = e.target.closest(".cat");
+    if (!row || e.target.closest("input, button")) return;
+    if (state.activeCatId === row.dataset.id) return;
+    state.activeCatId = row.dataset.id;
+    save();
+    renderCats();
+    renderItems();
+  });
+
+  itemsEl.addEventListener("input", function (e) {
+    var t = e.target;
+    if (t.classList.contains("piece-name")) {
+      var named = findItem(t.dataset.id);
+      if (!named) return;
+      named.name = t.value;
+      save();
+      return;
+    }
+    if (t.classList.contains("piece-note")) {
+      var noted = findItem(t.dataset.id);
+      if (!noted) return;
+      noted.note = t.value;
+      save();
+      return;
+    }
+    if (t.classList.contains("piece-qty")) {
+      var counted = findItem(t.dataset.id);
+      if (!counted) return;
+      var emptyQty = t.value.trim() === "";
+      var qty = parsePrice(t.value);
+      t.classList.toggle("bad", !emptyQty && qty == null);
+      if (emptyQty || qty != null) {
+        counted.qty = t.value.slice(0, 12);
+        save();
+      }
+      return;
+    }
+    if (t.classList.contains("piece-unit")) {
+      var united = findItem(t.dataset.id);
+      if (!united) return;
+      united.qtyUnit = t.value.slice(0, 8);
+      save();
+      return;
+    }
+    if (!t.classList.contains("money-val")) return;
+    var it = findItem(t.dataset.id);
+    if (!it) return;
+    var sideId = t.classList.contains("main-val") ? it.mainId : it.subId;
+    var n = parsePrice(t.value);
+    var empty = t.value.trim() === "";
+    t.classList.toggle("bad", !empty && n == null);
+    if (empty || n != null) {
+      it.amount = t.value;
+      it.valueId = sideId;
+      save();
+      paintItemPrices();
+    }
+    var card = t.closest(".card");
+    if (card) {
+      var written = t.classList.contains("main-val") ? parsePrice(t.value) : parsePrice(it.amount);
+      card.classList.toggle("is-plain", written == null);
+    }
+  });
+
+  itemsEl.addEventListener("focusout", function (e) {
+    var t = e.target;
+    if (t.classList.contains("piece-qty")) {
+      var counted = findItem(t.dataset.id);
+      if (!counted) return;
+      var qty = parsePrice(counted.qty);
+      if (String(counted.qty || "").trim() === "") counted.qty = "";
+      else if (qty != null) counted.qty = formatDisplay(qty);
+      t.classList.remove("bad");
+      t.value = counted.qty;
+      save();
+      return;
+    }
+    if (t.classList.contains("piece-unit")) {
+      var united = findItem(t.dataset.id);
+      if (!united) return;
+      var word = t.value.trim().slice(0, 8) || "个";
+      united.qtyUnit = word;
+      t.value = word;
+      save();
+      return;
+    }
+    if (!t.classList.contains("money-val")) return;
+    var it = findItem(t.dataset.id);
+    if (!it) return;
+    var sideId = t.classList.contains("main-val") ? it.mainId : it.subId;
+    var n = parsePrice(it.amount);
+    if (it.amount.trim() === "") it.amount = "";
+    else if (n != null && it.valueId === sideId) it.amount = formatDisplay(n);
+    t.classList.remove("bad");
+    t.value = itemAmount(it, sideId);
+    var card = t.closest(".card");
+    if (card) card.classList.toggle("is-plain", parsePrice(it.amount) == null);
+    save();
+    paintItemPrices();
+  });
+
+  itemsEl.addEventListener("change", function (e) {
+    var t = e.target;
+    if (!t.classList.contains("money-unit")) return;
+    var it = findItem(t.dataset.id);
+    var next = find(t.value);
+    if (!it || !next) return;
+    if (t.classList.contains("main-unit")) {
+      if (next.id === it.subId) it.subId = it.mainId;
+      it.mainId = next.id;
+    } else {
+      if (next.id === it.mainId) it.mainId = it.subId;
+      it.subId = next.id;
+    }
+    if (!find(it.valueId)) it.valueId = it.mainId;
+    save();
+    renderItems();
+  });
+
+  itemsEl.addEventListener("pointerdown", function (e) {
+    if (e.button !== 0 || drag) return;
+    if (e.target.closest("input, textarea, select, button")) return;
+    var row = e.target.closest(".card");
+    if (!row) return;
+    var it = findItem(row.dataset.id);
+    if (!it) return;
+    drag = {
+      kind: "item",
+      id: it.id,
+      label: (it.name || "").trim() || "未命名",
+      host: itemsEl,
+      rowClass: ".card",
+      startX: e.clientX,
+      startY: e.clientY,
+      pointerId: e.pointerId,
+      row: row,
+      active: false,
+      card: null,
+      line: null,
+      index: -1
+    };
+    try { row.setPointerCapture(e.pointerId); } catch (err) {}
+    window.addEventListener("pointermove", onDragMove);
+    window.addEventListener("pointerup", onDragEnd);
+    window.addEventListener("pointercancel", onDragEnd);
+  });
+
+  function otherUnit(id) {
+    for (var i = 0; i < state.units.length; i++) {
+      if (state.units[i].id !== id) return state.units[i].id;
+    }
+    return id;
+  }
+
+  itemsEl.addEventListener("click", function (e) {
+    var cycle = e.target.closest(".grade-cycle");
+    if (cycle) {
+      var picked = findItem(cycle.dataset.id);
+      if (!picked) return;
+      var setName = gradeSetName(picked);
+      if (setName === "无") {
+        picked.gradeSet = "一二三四五";
+        picked.grade = "一";
+      } else if (setName === "一二三四五") {
+        picked.gradeSet = "下中上极";
+        picked.grade = "下";
+      } else {
+        picked.gradeSet = "无";
+        picked.grade = "";
+      }
+      save();
+      renderItems();
+      return;
+    }
+    var mark = e.target.closest(".mark");
+    if (mark) {
+      var marked = findItem(mark.dataset.id);
+      if (!marked) return;
+      var list = marked.gradeSet === "一二三四五" ? GRADE_NUM : GRADE_WORD;
+      var n = parseInt(mark.dataset.n, 10);
+      if (n >= 1 && n <= list.length) marked.grade = list[n - 1];
+      save();
+      renderItems();
+      return;
+    }
+    var addSub = e.target.closest(".add-sub");
+    if (addSub) {
+      var opened = findItem(addSub.dataset.id);
+      if (!opened || opened.subOn) return;
+      opened.subOn = true;
+      if (!find(opened.subId) || opened.subId === opened.mainId) opened.subId = otherUnit(opened.mainId);
+      save();
+      renderItems();
+      return;
+    }
+    var closeSub = e.target.closest(".sub-del");
+    if (closeSub) {
+      var closed = findItem(closeSub.dataset.id);
+      if (!closed) return;
+      if (closed.valueId === closed.subId) {
+        var held = parsePrice(closed.amount);
+        var from = find(closed.subId);
+        var onto = find(closed.mainId);
+        if (held != null && from && onto) closed.amount = formatDisplay(convert(held, from, onto));
+        closed.valueId = closed.mainId;
+      }
+      closed.subOn = false;
+      save();
+      renderItems();
+      return;
+    }
+    var copyBtn = e.target.closest(".piece-copy");
+    if (copyBtn) {
+      var copyCat = activeCat();
+      var src = findItem(copyBtn.dataset.id);
+      if (!copyCat || !src || copyCat.items.length >= MAX_ITEMS) return;
+      var copyId = newId();
+      var at = -1;
+      for (var ci = 0; ci < copyCat.items.length; ci++) if (copyCat.items[ci].id === src.id) at = ci;
+      copyCat.items.splice(at + 1, 0, {
+        id: copyId,
+        name: src.name,
+        mainId: src.mainId,
+        subId: src.subId,
+        valueId: src.valueId,
+        amount: src.amount,
+        note: src.note,
+        gradeSet: src.gradeSet,
+        grade: src.grade,
+        qty: src.qty,
+        qtyUnit: src.qtyUnit,
+        subOn: src.subOn
+      });
+      save();
+      renderCats();
+      renderItems();
+      var copiedName = itemsEl.querySelector('.piece-name[data-id="' + copyId + '"]');
+      if (copiedName) { copiedName.focus(); copiedName.select(); }
+      return;
+    }
+    var del = e.target.closest(".piece-del");
+    if (!del) return;
+    var cat = activeCat();
+    var it = findItem(del.dataset.id);
+    if (!cat || !it) return;
+    var label = (it.name || "").trim() || "未命名";
+    if (!confirm("删除「" + label + "」？这件会从当前分类里去掉。")) return;
+    cat.items = cat.items.filter(function (item) { return item.id !== it.id; });
+    save();
+    renderCats();
+    renderItems();
+  });
+
+  addCatBtn.addEventListener("click", function () {
+    if (state.categories.length >= MAX_CATS) return;
+    var id = newId();
+    state.categories.push({ id: id, name: "新大类", items: [] });
+    state.activeCatId = id;
+    save();
+    renderCats();
+    renderItems();
+    var input = catsEl.querySelector('.cat-name[data-id="' + id + '"]');
+    if (input) { input.focus(); input.select(); }
+  });
+
+  addItemBtn.addEventListener("click", function () {
+    var cat = activeCat();
+    if (!cat || cat.items.length >= MAX_ITEMS) return;
+    var id = newId();
+    var mainId = state.units[0] ? state.units[0].id : "";
+    var subId = state.units[1] ? state.units[1].id : mainId;
+    cat.items.push({ id: id, name: "新小件", mainId: mainId, subId: subId, valueId: mainId, amount: "", note: "", gradeSet: "无", grade: "", qty: "1", qtyUnit: "个", subOn: false });
+    save();
+    renderCats();
+    renderItems();
+    var input = itemsEl.querySelector('.piece-name[data-id="' + id + '"]');
+    if (input) { input.focus(); input.select(); }
+  });
+
+  var boardEl = document.querySelector(".board");
+  function clampTrack(ratio, total, minA, minB) {
+    var max = total - minB;
+    if (max < minA) return Math.max(0, total * minA / (minA + minB));
+    var n = ratio * total;
+    if (n < minA) return minA;
+    if (n > max) return max;
+    return n;
+  }
+  function applySplit() {
+    if (!boardEl || window.innerWidth <= 860) return;
+    var rect = boardEl.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+    var col = clampTrack(state.split.col, rect.width, 300, 260);
+    var row = clampTrack(state.split.row, rect.height, 180, 140);
+    var rowR = clampTrack(state.split.rowRight, rect.height, 140, 200);
+    boardEl.style.setProperty("--col", col + "px");
+    boardEl.style.setProperty("--row", row + "px");
+    boardEl.style.setProperty("--row-r", rowR + "px");
+  }
+  function bindSplit(el, axis) {
+    el.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0 || window.innerWidth <= 860) return;
+      e.preventDefault();
+      var bodyClass = axis === "col" ? "is-split-v" : "is-split-h";
+      document.body.classList.add(bodyClass);
+      el.classList.add("active");
+      try { el.setPointerCapture(e.pointerId); } catch (err) {}
+      function move(ev) {
+        if (ev.pointerId !== e.pointerId) return;
+        var rect = boardEl.getBoundingClientRect();
+        if (axis === "col") {
+          var x = clampTrack((ev.clientX - rect.left) / rect.width, rect.width, 300, 260);
+          state.split.col = Math.round(x / rect.width * 10000) / 10000;
+          boardEl.style.setProperty("--col", x + "px");
+        } else if (axis === "rowRight") {
+          var right = clampTrack((ev.clientY - rect.top) / rect.height, rect.height, 140, 200);
+          state.split.rowRight = Math.round(right / rect.height * 10000) / 10000;
+          boardEl.style.setProperty("--row-r", right + "px");
+        } else {
+          var y = clampTrack((ev.clientY - rect.top) / rect.height, rect.height, 180, 140);
+          state.split.row = Math.round(y / rect.height * 10000) / 10000;
+          boardEl.style.setProperty("--row", y + "px");
+        }
+      }
+      function end(ev) {
+        if (ev.pointerId !== e.pointerId) return;
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("pointerup", end);
+        el.removeEventListener("pointercancel", end);
+        document.body.classList.remove(bodyClass);
+        el.classList.remove("active");
+        save();
+      }
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", end);
+      el.addEventListener("pointercancel", end);
+    });
+  }
+  bindSplit(document.getElementById("splitV"), "col");
+  bindSplit(document.getElementById("splitH"), "row");
+  bindSplit(document.getElementById("splitHR"), "rowRight");
+  window.addEventListener("resize", applySplit);
+
+  function paintBoard() {
+    renderUnits();
+    renderAmounts();
+    paintCount();
+    renderCats();
+    renderItems();
+    applySplit();
+    document.body.classList.remove("is-booting");
+  }
+
+  function adopt(remote) {
+    var local = storedLocal();
+    if (!dirty && local) {
+      state = local;
+      if (!remote || JSON.stringify(local) !== JSON.stringify(remote)) dirty = true;
+    } else if (!dirty && remote) state = remote;
+    paintBoard();
+    foot("每 10 分钟写入一次 data.json。");
+  }
+
+  function pullRemote() {
+    var fromDir = dirHandle ? readDataFile(dirHandle) : Promise.resolve(null);
+    return fromDir.then(function (data) {
+      if (data) return data;
+      return fetch(dataUrl(), { cache: "no-store" }).then(function (res) {
+        if (!res.ok) return null;
+        return res.json();
+      }).then(function (raw) {
+        return raw ? normalize(raw) : null;
+      }).catch(function () { return null; });
+    });
+  }
+
+  function boot() {
+    var task = idbGet("dir").then(function (dir) {
+      if (!dir || !dir.queryPermission) return null;
+      return dir.queryPermission({ mode: "readwrite" }).then(function (q) {
+        if (q !== "granted") return null;
+        dirHandle = dir;
+        return pullRemote();
+      });
+    }).then(function (data) {
+      if (data) return data;
+      return pullRemote();
+    });
+    var finished = false;
+    var timer = setTimeout(function () {
+      if (finished) return;
+      finished = true;
+      adopt(null);
+    }, 4000);
+    task.then(function (remote) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      adopt(remote);
+    }).catch(function () {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      adopt(null);
+    });
+  }
+  boot();
+})();
+</script>
+</body>
+</html>

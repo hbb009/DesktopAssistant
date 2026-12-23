@@ -1,0 +1,99 @@
+# -*- coding: utf-8 -*-
+"""本机落盘：页面每 10 分钟把全部状态 PUT 到同目录的 data.json。"""
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "data.json"
+INDEX = ROOT / "index.html"
+HOST = "127.0.0.1"
+PORT = 8765
+MAX_BYTES = 2 * 1024 * 1024
+
+
+def write_data(raw):
+    value = json.loads(raw.decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("not an object")
+    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    tmp = DATA.with_suffix(".json.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, DATA)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, status, body, mime):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Currency")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.end_headers()
+        if data and self.command != "HEAD":
+            self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self._send(204, b"", "text/plain; charset=utf-8")
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path in ("/", "/index.html"):
+            self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
+            return
+        if path == "/data.json":
+            if not DATA.is_file():
+                self._send(404, b"", "application/json; charset=utf-8")
+                return
+            self._send(200, DATA.read_bytes(), "application/json; charset=utf-8")
+            return
+        if path == "/health":
+            self._send(200, b'{"ok":true,"app":"currency"}', "application/json; charset=utf-8")
+            return
+        self._send(404, b"", "text/plain; charset=utf-8")
+
+    def do_PUT(self):
+        path = urlsplit(self.path).path
+        if path != "/data.json" or self.headers.get("X-Currency") != "1":
+            self._send(403, b"", "text/plain; charset=utf-8")
+            return
+        length = self.headers.get("Content-Length", "")
+        if not length.isdigit() or int(length) == 0 or int(length) > MAX_BYTES:
+            self._send(413, b"", "text/plain; charset=utf-8")
+            return
+        raw = self.rfile.read(int(length))
+        try:
+            write_data(raw)
+        except (ValueError, UnicodeError, json.JSONDecodeError, OSError):
+            self._send(400, b"", "text/plain; charset=utf-8")
+            return
+        self._send(204, b"", "text/plain; charset=utf-8")
+
+
+def main():
+    try:
+        httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError:
+        sys.exit("127.0.0.1:8765 已被占用，数据写不进 data.json。")
+    print("换算与物品  http://127.0.0.1:%s/" % PORT)
+    print("数据文件  " + str(DATA))
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        return
+
+
+if __name__ == "__main__":
+    main()

@@ -28,6 +28,7 @@ from utils.xvideos import looks_like_xvideos as _looks_like_xvideos
 from utils.missav import looks_like_missav as _looks_like_missav
 from utils.xcom import looks_like_xcom as _looks_like_xcom
 
+from pages.download_log import DownloadLogBox
 from styles.style_all import (
     theme,
     tk,
@@ -2215,7 +2216,7 @@ class PageYoutube(QWidget):
             title_row.addWidget(self.btn_clear_log, 0, Qt.AlignVCenter)
             head_l.addLayout(title_row)
 
-        self.log_box = QTextEdit()
+        self.log_box = DownloadLogBox(self._scroll_log_bottom)
         self.log_box.setObjectName("YoutubeLogBox")
         self.log_box.setReadOnly(True)
         self.log_box.setMinimumHeight(72)

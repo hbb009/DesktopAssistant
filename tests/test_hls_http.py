@@ -69,3 +69,54 @@ class PlaylistTests(unittest.TestCase):
             self.assertEqual((Path(folder) / "test.mp4").read_bytes(), init + segment)
             self.assertEqual(client.get.call_count, 4)
             client.close.assert_called_once()
+
+    def test_invalid_segment_retries_without_refresh(self, sleep):
+        worker = OtherDownloadWorker([], ".", [False])
+        client, wd = Mock(), Mock()
+        wd.is_dead.return_value = False
+        ts = b"G" + bytes(187)
+        client.get.side_effect = [response(b"broken"), response(ts)]
+        self.assertEqual(worker._hls_get_segment(URL, {}, "k", wd, "", client), ts)
+        self.assertEqual(client.get.call_count, 2)
+
+    def test_persistent_segment_error_reports_position_and_status(self, sleep):
+        job = dict(platform="missav", page_url="https://missav.live/cn/test-123", label="1080p")
+        manifest = b"#EXTM3U\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n#EXT-X-ENDLIST"
+        ts = b"G" + bytes(187)
+        with tempfile.TemporaryDirectory() as folder, patch("requests.Session") as factory, \
+                patch("pages.page_other_video.parse_missav") as parse:
+            parse.return_value = ({}, [{"label":"1080p", "url":URL}])
+            client = factory.return_value
+            client.get.side_effect = [response(manifest), response(ts), response(b"", 404),
+                                      response(manifest), response(b"", 404)]
+            worker = OtherDownloadWorker([], folder, [False])
+            wd = Mock()
+            wd.is_dead.return_value = False
+            with self.assertRaisesRegex(RuntimeError, "2/2.*HTTP 404"):
+                worker._fetch_hls(job, URL, str(Path(folder)/"test.mp4"), "k", {}, wd, "")
+            parse.assert_called_once()
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_ts_partial_tail_only_after_sync_and_length_checks(self, sleep):
+        worker = OtherDownloadWorker([], ".", [False])
+        worker._emit = Mock()
+        client, wd = Mock(), Mock()
+        wd.is_dead.return_value = False
+        packet = b"G" + bytes(187)
+        full = packet * 5555
+        data = full + packet[:140]
+        client.get.return_value = response(data)
+        self.assertEqual(worker._hls_get_segment(URL, {}, "k", wd, "", client, ts_index=222), full)
+        self.assertIn("140", worker._emit.call_args.args[0])
+        client.get.assert_called_once()
+        from pages.page_other_video import _HlsExpired
+        for payload, index, length in [
+            (data, None, len(data)),
+            (data, 222, len(data)+48),
+            (packet + bytes(188) + data, 222, len(data)+376),
+            (full+b"error", 222, len(full)+5),
+        ]:
+            client.get.return_value = response(payload)
+            client.get.return_value.headers["Content-Length"] = str(length)
+            with self.assertRaises(_HlsExpired):
+                worker._hls_get_segment(URL, {}, "k", wd, "", client, ts_index=index)

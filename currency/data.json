@@ -1,0 +1,22 @@
+{
+  "units": [
+    { "id": "cny", "name": "人民币", "value": 1 },
+    { "id": "usd", "name": "美元", "value": 7.1 },
+    { "id": "eur", "name": "欧元", "value": 7.8 },
+    { "id": "gbp", "name": "英镑", "value": 9.2 },
+    { "id": "jpy", "name": "日元", "value": 0.048 },
+    { "id": "hkd", "name": "港币", "value": 0.91 },
+    { "id": "krw", "name": "韩元", "value": 0.0052 },
+    { "id": "twd", "name": "新台币", "value": 0.22 }
+  ],
+  "anchorId": "cny",
+  "amount": "1",
+  "categories": [
+    { "id": "herb", "name": "草药", "items": [] },
+    { "id": "pill", "name": "丹药", "items": [] },
+    { "id": "talisman", "name": "符箓", "items": [] },
+    { "id": "treasure", "name": "法宝", "items": [] }
+  ],
+  "activeCatId": "herb",
+  "split": { "col": 0.5, "row": 0.72, "rowRight": 0.34 }
+}
