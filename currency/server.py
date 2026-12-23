@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""本机落盘：页面每 10 分钟把全部状态 PUT 到同目录的 data.json。"""
+"""本机落盘：接收页面保存请求，原子更新同目录的 data.json。"""
+import hashlib
 import json
 import os
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -16,14 +18,26 @@ PORT = 8791
 MAX_BYTES = 2 * 1024 * 1024
 
 
+DATA_LOCK = threading.Lock()
+
+
+def etag(raw):
+    return '"' + hashlib.sha256(raw).hexdigest() + '"'
+
+
 def write_data(raw):
     value = json.loads(raw.decode("utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError("not an object")
-    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    if not isinstance(value, dict) or not isinstance(value.get("units"), list) or len(value["units"]) < 2:
+        raise ValueError("invalid currency data")
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     tmp = DATA.with_suffix(".json.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, DATA)
+    payload = text.encode("utf-8")
+    try:
+        tmp.write_bytes(payload)
+        os.replace(tmp, DATA)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return etag(payload)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -32,16 +46,28 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, status, body, mime):
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        port = self.server.server_port
+        host = self.headers.get("Host", "").lower()
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or (
+                self.headers.get("Origin") not in (None, "http://" + host)):
+            self.send_error(403)
+            return False
+        return True
+
+    def _send(self, status, body, mime, tag=None):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, PUT, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Currency")
-        self.send_header("Access-Control-Allow-Private-Network", "true")
+        if tag:
+            self.send_header("ETag", tag)
+        if status >= 400:
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.end_headers()
         if data and self.command != "HEAD":
             self.wfile.write(data)
@@ -58,7 +84,9 @@ class Handler(BaseHTTPRequestHandler):
             if not DATA.is_file():
                 self._send(404, b"", "application/json; charset=utf-8")
                 return
-            self._send(200, DATA.read_bytes(), "application/json; charset=utf-8")
+            with DATA_LOCK:
+                raw = DATA.read_bytes()
+            self._send(200, raw, "application/json; charset=utf-8", etag(raw))
             return
         if path == "/health":
             self._send(200, b'{"ok":true,"app":"currency"}', "application/json; charset=utf-8")
@@ -76,11 +104,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         raw = self.rfile.read(int(length))
         try:
-            write_data(raw)
-        except (ValueError, UnicodeError, json.JSONDecodeError, OSError):
+            with DATA_LOCK:
+                expected = self.headers.get("If-Match")
+                if expected and (not DATA.exists() or etag(DATA.read_bytes()) != expected):
+                    self._send(412, b"", "text/plain")
+                    return
+                if self.headers.get("If-None-Match") == "*" and DATA.exists():
+                    self._send(412, b"", "text/plain")
+                    return
+                tag = write_data(raw)
+        except (ValueError, RecursionError):
             self._send(400, b"", "text/plain; charset=utf-8")
             return
-        self._send(204, b"", "text/plain; charset=utf-8")
+        except OSError:
+            self._send(500, b"", "text/plain")
+            return
+        self._send(204, b"", "text/plain; charset=utf-8", tag)
 
 
 def already_running():

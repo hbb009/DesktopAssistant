@@ -65,8 +65,8 @@
       "rules": []
     }
   ],
-  "anchorId": "cny",
-  "amount": "1",
+  "anchorId": "usd",
+  "amount": "200",
   "categories": [
     {
       "id": "herb",
@@ -92,7 +92,7 @@
   "activeCatId": "herb",
   "split": {
     "col": 0.2786,
-    "row": 0.6527,
+    "row": 0.5489,
     "rowRight": 0.34
   }
 }

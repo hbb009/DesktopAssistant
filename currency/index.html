@@ -4,28 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>换算与物品</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23172a22'/%3E%3Cpath d='M8 12h16M8 16h10M8 20h13' stroke='%23e4c27a' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230078ed'/%3E%3Cpath d='M8 12h16l-4-4M24 20H8l4 4' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
-  :root {
-    --paper: #f4f0e6;
-    --ink: #1c1915;
-    --muted: #6b6256;
-    --line: #ddd4c4;
-    --green: #1d6b48;
-    --green-soft: rgba(29, 107, 72, 0.14);
-    --danger: #9d3c32;
-    --night: #16211c;
-    --cream: #f6f1e6;
-    --gold: #e4c27a;
-    --gold-2: #f3d7a4;
-  }
-
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body {
     overflow: hidden;
     color: var(--ink);
-    background: #e6e0d4;
+    background: var(--base);
     font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     font-size: 15px;
   }
@@ -84,7 +70,7 @@
   .split::after {
     content: "";
     position: absolute;
-    background: #fffdf8;
+    background: var(--paper);
     border: 1px solid #c9bfae;
     border-radius: 99px;
   }
@@ -117,11 +103,11 @@
     flex-direction: column;
     min-height: 0;
     background: var(--paper);
-    border-right: 1px solid #d5cdbf;
-    border-bottom: 1px solid #d5cdbf;
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
     color-scheme: light;
   }
-  .head, .rule, .foot { padding-left: 18px; padding-right: 18px; }
+  .head, .rule { padding-left: 18px; padding-right: 18px; }
   .head {
     display: flex;
     align-items: flex-start;
@@ -148,7 +134,7 @@
     font-variant-numeric: tabular-nums;
   }
   h1 {
-    font-family: "Palatino Linotype", "Songti SC", "SimSun", serif;
+    font-family: var(--font);
     font-size: 22px;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -187,9 +173,9 @@
   }
   .unit {
     padding: 6px 8px 5px;
-    border: 1px solid #e5dccb;
+    border: 1px solid var(--line);
     border-radius: 12px;
-    background: #fffdf8;
+    background: var(--paper);
   }
   .unit-top, .pair {
     display: grid;
@@ -290,28 +276,11 @@
   }
   .del:hover:not(:disabled) { color: var(--danger); }
   input.bad { border-color: var(--danger) !important; background: #fff6f4 !important; }
-  .foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding-top: 10px;
-    padding-bottom: 14px;
-    border-top: 1px solid #e3dacb;
-    color: var(--muted);
-    font-size: 11px;
-    line-height: 1.45;
-  }
   .pane-calc {
     display: flex;
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
-    color: var(--cream);
-    color-scheme: dark;
-    background:
-      radial-gradient(520px 180px at 100% -20%, rgba(228, 194, 122, 0.16), transparent 60%),
-      var(--night);
   }
   .calc {
     flex: 1;
@@ -428,15 +397,15 @@
     min-width: 0;
   }
   .goods-items {
-    background: #f7f3ea;
+    background: var(--paper);
   }
   .goods-cats {
-    background: #ebe4d6;
-    border-bottom: 1px solid #d5cdbf;
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
   }
   .goods-items .head, .goods-cats .head, .pane-calc .head { padding-top: 12px; padding-bottom: 8px; }
   .goods-items h2, .goods-cats h2 {
-    font-family: "Palatino Linotype", "Songti SC", "SimSun", serif;
+    font-family: var(--font);
     font-weight: 600;
     letter-spacing: 0.06em;
   }
@@ -447,9 +416,9 @@
     gap: 6px;
     align-items: center;
     padding: 4px 8px;
-    border: 1px solid #e5dccb;
+    border: 1px solid var(--line);
     border-radius: 12px;
-    background: #fffdf8;
+    background: var(--paper);
   }
   #cats {
     display: grid;
@@ -481,22 +450,17 @@
     gap: 4px;
     min-height: 0;
     padding: 6px 8px 6px;
-    border: 1px solid #e5dccb;
+    border: 1px solid var(--line);
     border-radius: 12px;
-    background: #fffdf8;
+    background: var(--paper);
     box-shadow: 0 6px 14px rgba(28, 25, 21, 0.06);
     font-size: 15px;
-  }
-  .card.is-plain {
-    background: #e4e0d6;
-    border-color: #cfc9bd;
-    box-shadow: none;
   }
   .card-top { display: flex; align-items: center; gap: 6px; }
   .card .grip { flex: none; cursor: grab; touch-action: none; }
   .card-idx {
     flex: none;
-    font-family: "Palatino Linotype", "Songti SC", "SimSun", serif;
+    font-family: var(--font);
     font-size: 12px;
     letter-spacing: 0.04em;
     color: #8a6a32;
@@ -601,7 +565,7 @@
   }
   .piece-copy:hover:not(:disabled) {
     border-color: var(--green);
-    color: #0f3d28;
+    color: var(--green);
   }
   .card-name:hover, .card-name:focus { border-bottom-color: var(--line); background: #fff; }
   .money {
@@ -669,13 +633,6 @@
     box-shadow: 0 0 0 3px var(--green-soft);
   }
   .cat .grip, .cat .cat-n { cursor: grab; touch-action: none; }
-  .cat.active {
-    border-color: var(--green);
-    background: #d7eadf;
-    box-shadow: inset 5px 0 0 var(--green), 0 0 0 2px rgba(29, 107, 72, 0.35);
-  }
-  .cat.active .cat-name { color: #0f3d28; font-weight: 750; }
-  .cat.active .cat-n { color: var(--green); font-weight: 700; }
   .cat-n {
     min-width: 1.6em;
     text-align: right;
@@ -694,7 +651,7 @@
     }
     .col { display: flex; flex-direction: column; height: auto; }
     .col-left { order: 1; }
-    .col-right { order: 2; border-top: 1px solid #d5cdbf; }
+    .col-right { order: 2; border-top: 1px solid var(--line); }
     .pane-set { min-height: 70vh; border-right: 0; }
     .pane-calc { overflow: visible; }
     .calc { overflow: visible; }
@@ -703,26 +660,138 @@
     .list, .amounts { overflow: visible; flex: none; }
     .split { display: none; }
   }
+  /* macOS-style workspace */
+  :root {
+    color-scheme: light;
+    --paper:#fff; --ink:#1d2028; --muted:#646c7c; --line:#dce0e8;
+    --green:#006ddd; --green-soft:#007aff24; --danger:#cd3636;
+    --base:#eef1f6; --field:#f5f6f9; --tint:#e5f1ff; --glass:#ffffffc9;
+    --gold:var(--green); --gold-2:var(--green); --cream:var(--ink);
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  }
+  @media (prefers-color-scheme:dark) {
+    :root {color-scheme:dark;--base:#17191f;--paper:#272a32;--ink:#f5f6fb;--muted:#b2b9ca;--line:#414551;--field:#323640;--tint:#173958;--green:#69b5ff;--green-soft:#3397ff48;--glass:#24262de6;--danger:#ff817b}
+  }
+  body {background:var(--base);font:14px var(--font);font-variant-numeric:tabular-nums}
+  .toolbar {height:60px;display:flex;align-items:center;gap:10px;padding:0 20px;background:var(--glass);backdrop-filter:blur(22px);border-bottom:1px solid var(--line)}
+  .logo {background:linear-gradient(155deg,#4cc9ff,#047aff 58%,#1852d9);border-radius:9px;padding:5px;color:white;box-shadow:inset 0 1px 1px #ffffff80,0 2px 4px #005ec425}
+  .toolbar strong {font-size:17px;letter-spacing:.01em;white-space:nowrap}
+  #foot {margin-left:auto;color:var(--muted);font-size:12px;display:flex;gap:6px;align-items:center}
+  #foot:before {content:"";background:#2db66b;width:7px;height:7px;border-radius:50%;flex:none}
+  #foot[data-mode=wait]:before {background:#ec9e17}
+  #foot[data-mode=error]:before {background:var(--danger)}
+  .tool,.primary {display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 12px;height:30px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);box-shadow:0 1px 2px #13244b0b;font-size:13px;white-space:nowrap}
+  .primary {color:white;background:linear-gradient(#1688ff,#006ae1);border-color:#006ce6;box-shadow:inset 0 1px #ffffff28,0 2px 3px #007aff20}
+  button:hover:not(:disabled) {filter:brightness(.95)}
+  button:active:not(:disabled) {transform:translateY(1px)}
+  button:focus-visible,.split:focus-visible {outline:3px solid var(--green);outline-offset:1px}
+  .board {height:calc(100% - 72px);margin:6px}
+  .col>section {margin:6px;overflow:hidden;border-radius:15px;box-shadow:0 2px 5px #1d305409,0 1px 1px #1d305405;border:1px solid var(--line);background:var(--paper);color:var(--ink);color-scheme:inherit}
+  .col .head {padding:0 16px;height:55px;flex:none;align-items:center;gap:8px}
+  .col .head h1,.col .head h2,.drag-card {font:600 16px var(--font);color:var(--ink);letter-spacing:0}
+  .drag-card {background:var(--paper);box-shadow:0 5px 22px #0002}
+  .head>svg {color:var(--green);flex:none}
+  .goods-cats .head>svg {color:#9371ef}
+  .pane-calc .head>svg {color:#0ba581}
+  .count {padding:1px 7px;border-radius:10px;background:var(--field);color:var(--muted);font-weight:600}
+  #addBtn,#addCat,#addItem {margin-left:auto;border-radius:8px;background:var(--tint);color:var(--green);font:400 21px/1 Arial}
+  #addBtn:hover:not(:disabled),#addCat:hover:not(:disabled),#addItem:hover:not(:disabled) {background:#087af5;color:white}
+  .split::after {background:var(--muted);opacity:.34;border:none}
+  .split-v::after {width:4px;left:4px}
+  .split-h::after {height:4px;top:4px}
+  .split:hover::after,.split.active::after {opacity:1;background:var(--green)}
+  .list,.amounts {scrollbar-width:thin;scrollbar-color:var(--line) transparent;padding:0 14px 14px}
+  .unit {padding:6px 4px 10px;border:0;border-bottom:1px solid var(--line);background:transparent;border-radius:0}
+  .unit:first-child {padding-top:0}
+  .unit-top {grid-template-columns:24px minmax(0,1fr) auto}
+  .idx,.card-idx {background:var(--field);border-radius:6px;font:600 11px/21px var(--font);color:var(--muted);text-align:center}
+  .card-idx {padding:0 5px}
+  .pair {grid-template-columns:auto minmax(32px,14%) auto minmax(50px,25%) minmax(0,1fr) 24px}
+  .inverse {margin:5px 0 0 16px}
+  .measure,.rate,.against,.extra-rate,.card-note,.card select,.card .money-val {border-radius:7px;background:var(--field);border:1px solid var(--line);color:var(--ink);font-size:13px;height:30px;padding:3px 6px;min-width:0}
+  .card-note {height:76px;padding:8px}
+  .card input,.name {color:var(--ink)}
+  .add-rule,.piece-copy {background:var(--tint);color:var(--green);border:0}
+  .add-rule:hover:not(:disabled),.piece-copy:hover:not(:disabled) {background:var(--green-soft)}
+  .icon-x {color:var(--muted);opacity:.68}
+  .icon-x:hover {opacity:1}
+  .amounts {padding:0 10px 12px}
+  .amt {min-height:35px;grid-template-columns:12px minmax(70px,42%) minmax(0,1fr);border-radius:8px}
+  .amt.active {background:var(--tint);color:var(--green)}
+  .uname,.val {font-size:14px}
+  .val {border:1px solid transparent;border-radius:6px;padding:5px}
+  .grip {color:var(--muted);opacity:.5}
+  #cats {grid-template-columns:repeat(auto-fill,minmax(min(202px,100%),1fr));gap:10px;padding:0 16px 14px}
+  .cat {width:auto;min-width:0;grid-template-columns:30px minmax(0,1fr) auto 20px;background:var(--field);border:1px solid transparent;padding:10px;gap:4px;border-radius:11px}
+  .cat .grip {width:30px;height:26px;opacity:1;display:flex;align-items:center}
+  .cat .grip i {display:none}
+  .cat .grip svg {pointer-events:none}
+  .cat .name {padding:5px 4px;font-size:14px}
+  .cat:hover {border-color:var(--line)}
+  .cat.active {border-color:var(--green);background:var(--tint);box-shadow:0 0 0 1px var(--green)}
+  .cat.active .cat-name,.cat.active .cat-n {color:var(--green);font-weight:600}
+  .list.cards {grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px;padding:0 16px 16px}
+  .card,.card.is-plain {background:var(--paper);border:1px solid var(--line);box-shadow:0 2px 6px #101c420a;gap:9px;padding:12px;font-size:14px}
+  .card .card-name {border-radius:5px;padding:4px}
+  .money-tag,.grade-word,.grade-cycle,.card .piece-unit,.card .piece-qty {color:var(--muted)}
+  .name:hover,.card-name:hover,.rate:hover,.measure:hover,.extra-rate:hover,.card .piece-unit:hover {background:var(--field)}
+  body :is(input,select,textarea):focus {outline:none!important;background:var(--paper)!important;border-color:var(--green)!important;box-shadow:0 0 0 3px var(--green-soft)!important;color:var(--ink)}
+  body input.bad {color:#ba2020}
+  .empty {grid-column:1/-1;text-align:center;font-size:13px;margin:12px auto}
+  #items:has(.empty) {align-content:center}
+  .empty-state {display:flex;flex-direction:column;align-items:center;gap:9px;padding:18px 0}
+  .empty-state strong {font-size:17px;font-weight:600;color:var(--ink)}
+  .empty-state button {margin-top:7px}
+  @media(max-width:860px) {
+    .toolbar {position:sticky;top:0;z-index:20;padding:0 12px;gap:8px;flex-wrap:wrap;height:auto;min-height:54px;padding-block:10px}
+    .board {height:auto;margin:3px}
+    .col-right {border:0}
+    .col>section {min-height:auto;overflow:visible}
+    .pane-set .list {max-height:46vh;overflow:auto}
+    .goods-items {min-height:300px!important}
+    .amounts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr))}
+    .tool {padding:0 7px}
+    #cats {grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}
+  }
+  @media(max-width:560px) {
+    #foot {order:4;width:100%;font-size:11px}
+    #resetLayout {display:none}
+    #saveBtn {margin-left:auto}
+    .list.cards,#cats {padding-inline:10px}
+    .card {padding:8px}
+  }
+  dialog {width:min(380px,92vw);border:1px solid var(--line);padding:22px;border-radius:17px;background:var(--paper);color:var(--ink);box-shadow:0 15px 60px #0003}
+  dialog::backdrop {background:#12182942;backdrop-filter:blur(3px)}
+  dialog p {margin:12px 0 20px;line-height:1.65;color:var(--muted)}
+  dialog form {display:flex;gap:7px;flex-wrap:wrap;justify-content:end}
+  .mark:not(.on) {color:var(--muted)}
+  .card .piece-qty {color:var(--ink)}
+  .card .money-val {text-align:right}
+  @media(max-width:360px){.grade-side {flex-wrap:wrap;max-width:115px}.card .piece-qty,.card .piece-unit {width:2.5em}}
 </style>
 </head>
 <body class="is-booting">
+  <header class="toolbar">
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="blueFolder" x2="0" y2="1"><stop stop-color="#87ddff"/><stop offset="1" stop-color="#45aff7"/></linearGradient></defs></svg>
+    <svg class="logo" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16l-4-4M20 16H4l4 4"/></svg><strong>换算与物品</strong>
+    <span id="foot" role="status" data-mode="wait">正在读取…</span>
+    <button type="button" class="tool" id="resetLayout" title="恢复默认分栏比例"><svg class="" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 4h18v16H3zM11 4v16M3 13h8M11 10h10"/></svg>重置布局</button>
+    <button type="button" class="primary" id="saveBtn" title="保存到 data.json (Ctrl / ⌘ + S)"><svg class="" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>保存</button>
+  </header>
   <div class="board">
     <div class="col col-left">
       <section class="pane-set" aria-label="换算单位">
         <header class="head head-line">
-          <h1>换算单位</h1>
+          <svg class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 4h4v6H8zM13 14h4v6h-4z"/></svg><h1>换算单位</h1>
           <span class="count" id="countText">8</span>
           <button id="addBtn" type="button" aria-label="添加换算单位">+</button>
         </header>
         <div class="list" id="list"></div>
-        <footer class="foot">
-          <span id="foot">每 10 分钟写入一次 data.json。</span>
-        </footer>
       </section>
       <section class="pane-calc" aria-label="货币换算器">
         <div class="calc">
           <header class="head">
-            <h1>货币换算器</h1>
+            <svg class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16l-4-4M20 16H4l4 4"/></svg><h1>货币换算器</h1>
           </header>
           <div class="amounts" id="amounts"></div>
         </div>
@@ -732,7 +801,7 @@
     <div class="col col-right">
       <section class="goods-cats" aria-label="分类列表">
         <header class="head head-line">
-          <h2>分类</h2>
+          <svg class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><h2>分类</h2>
           <span class="count" id="catCount">4</span>
           <button id="addCat" type="button" aria-label="加大类">+</button>
         </header>
@@ -740,7 +809,7 @@
       </section>
       <section class="goods-items" aria-label="小件列表">
         <header class="head head-line">
-          <h1 id="catTitle">草药</h1>
+          <svg class="" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></svg><h1 id="catTitle">草药</h1>
           <span class="count" id="itemCount">0</span>
           <button id="addItem" type="button" aria-label="加小件">+</button>
         </header>
@@ -750,6 +819,15 @@
     </div>
     <div class="split split-v" id="splitV" role="separator" aria-orientation="vertical" aria-label="调整左右宽度" title="拖动调整左右"></div>
   </div>
+  <dialog id="conflictBox" aria-labelledby="conflictTitle">
+    <h2 id="conflictTitle">文件与当前编辑不同</h2>
+    <p>载入文件会放弃当前编辑。覆盖文件会用当前页面的内容替换磁盘上的数据。</p>
+    <form method="dialog">
+      <button class="tool" value="cancel" autofocus>取消</button>
+      <button class="tool" value="load">载入文件</button>
+      <button class="primary" value="replace">覆盖文件</button>
+    </form>
+  </dialog>
   <noscript>请用浏览器打开这个页面，并允许网页脚本。</noscript>
 <script>
 (function () {
@@ -1113,56 +1191,126 @@
   var dirty = false;
   var dirHandle = null;
   var saveChain = Promise.resolve();
-  var SAVE_EVERY = 10 * 60 * 1000;
+  var saveTimer, revision = 0, pending = 0, fileTag, conflict = false;
   var listEl = document.getElementById("list");
   var amountsEl = document.getElementById("amounts");
   var addBtn = document.getElementById("addBtn");
 
-  function foot(text) {
+  function foot(text, mode) {
     var el = document.getElementById("foot");
-    if (el) el.textContent = text;
+    el.textContent = text;
+    el.dataset.mode = mode || "ok";
   }
 
   function writeState(pretty) {
     if (dirHandle) return writeDataFile(dirHandle, pretty);
+    var headers = { "Content-Type": "application/json", "X-Currency": "1" };
+    if (fileTag) headers["If-Match"] = fileTag;
+    if (fileTag === null) headers["If-None-Match"] = "*";
     return fetch(dataUrl(), {
       method: "PUT",
-      headers: { "Content-Type": "application/json", "X-Currency": "1" },
+      headers: headers,
       body: pretty,
-      keepalive: true
+      keepalive: new Blob([pretty]).size < 60000
     }).then(function (res) {
+      if (res.status === 412) conflict = true;
       if (!res.ok) throw new Error(String(res.status));
+      fileTag = res.headers.get("ETag") || undefined;
     });
   }
 
   function saveNow() {
-    if (!dirty) return;
+    clearTimeout(saveTimer);
+    if (!dirty || conflict) return saveChain;
+    var version = revision;
     var pretty = JSON.stringify(state, null, 2) + "\n";
-    var compact = JSON.stringify(state);
     dirty = false;
+    pending++;
+    foot("正在保存…", "wait");
     saveChain = saveChain.then(function () {
-      return writeState(pretty).then(function () {
-        try { localStorage.setItem(KEY, compact); } catch (e) {}
-        foot("已写入 data.json。");
-      }).catch(function () {
-        dirty = true;
-        try { localStorage.setItem(KEY, compact); } catch (e) {}
-        foot("这次没能写入 data.json，改动仍留在这个浏览器里。");
-      });
-    });
+      if (conflict) throw new Error("conflict");
+      return writeState(pretty);
+    }).then(function () {
+      if (version === revision) {
+        try {
+          var stored = localStorage.getItem(KEY);
+          if (stored === JSON.stringify(state)) localStorage.setItem(KEY + "-sync", stored);
+        } catch (e) {}
+        foot("已保存");
+      }
+    }).catch(function () {
+      if (version !== revision) return;
+      dirty = true;
+      if (conflict) {
+        foot("文件已更新，点击保存处理冲突", "error");
+        return;
+      }
+      foot("写入失败，请重试", "error");
+      saveTimer = setTimeout(saveNow, 30000);
+    }).finally(function () { pending--; });
+    return saveChain;
   }
 
   function save() {
+    revision++;
     dirty = true;
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+    if (conflict) { foot("文件已更新，点击保存处理冲突", "error"); return; }
+    foot("待保存", "wait");
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 1200);
   }
 
-  setInterval(function () {
-    if (dirty) saveNow();
-  }, SAVE_EVERY);
-
-  window.addEventListener("pagehide", function () {
-    if (dirty) saveNow();
+  var conflictBox = document.getElementById("conflictBox");
+  conflictBox.addEventListener("close", async function () {
+    if (conflictBox.returnValue === "replace") {
+      conflict = false;
+      fileTag = undefined;
+      save();
+      saveNow();
+    } else if (conflictBox.returnValue === "load") {
+      var before = revision;
+      var latest = await pullRemote();
+      if (!latest || revision !== before) {
+        foot("未载入文件，当前编辑已保留", "error");
+        return;
+      }
+      state = latest;
+      dirty = conflict = false;
+      try {
+        localStorage.setItem(KEY, JSON.stringify(state));
+        localStorage.setItem(KEY + "-sync", JSON.stringify(state));
+      } catch (e) {}
+      paintBoard();
+      foot("已载入");
+    }
+  });
+  function manualSave() {
+    if (document.body.classList.contains("is-booting") || conflictBox.open) return;
+    if (conflict) {
+      conflictBox.returnValue = "cancel";
+      conflictBox.showModal();
+      return;
+    }
+    if (!dirty && !pending) save();
+    saveNow();
+  }
+  document.getElementById("saveBtn").addEventListener("click", manualSave);
+  document.getElementById("resetLayout").addEventListener("click", function () {
+    if (document.body.classList.contains("is-booting")) return;
+    state.split = { col: 0.32, row: 0.6, rowRight: 0.28 };
+    applySplit();
+    save();
+  });
+  window.addEventListener("keydown", function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      manualSave();
+    }
+  });
+  window.addEventListener("pagehide", saveNow);
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) saveNow();
   });
 
   function paintCount() {
@@ -1780,7 +1928,7 @@
       catsEl.innerHTML = state.categories.map(function (c) {
         var on = c.id === state.activeCatId ? " active" : "";
         return '<div class="cat' + on + '" data-id="' + esc(c.id) + '">' +
-          '<span class="grip" aria-hidden="true" title="按住拖动排序"><i></i><i></i><i></i><i></i><i></i><i></i></span>' +
+          '<span class="grip" aria-hidden="true" title="按住拖动排序"><svg width="30" height="26" viewBox="0 0 32 26" aria-hidden="true"><path fill="#2996eb" d="M1 5Q1 2 4 2H12L15 5H28Q31 5 31 8V20Q31 24 28 24H4Q1 24 1 21Z"/><rect x="3" y="7" width="26" height="12" rx="2" fill="#dbf6ff"/><rect x="1" y="9" width="30" height="15" rx="3" fill="url(#blueFolder)"/></svg></span>' +
           '<input class="name cat-name" data-id="' + esc(c.id) + '" value="' + esc(c.name) + '" maxlength="32" aria-label="大类名称" spellcheck="false" autocomplete="off">' +
           '<span class="cat-n">' + c.items.length + "</span>" +
           '<button class="icon-x del cat-del" type="button" data-id="' + esc(c.id) + '" aria-label="删除分类" title="删除">' + iconX() + "</button></div>";
@@ -1801,14 +1949,14 @@
       title.textContent = "小件";
       count.textContent = "0";
       addItemBtn.disabled = true;
-      itemsEl.innerHTML = '<p class="empty">先在左边加一个大类。</p>';
+      itemsEl.innerHTML = '<p class="empty">请先在分类区添加分类。</p>';
       return;
     }
     title.textContent = (cat.name || "").trim() || "未命名";
     count.textContent = String(cat.items.length);
     addItemBtn.disabled = cat.items.length >= MAX_ITEMS;
     if (!cat.items.length) {
-      itemsEl.innerHTML = '<p class="empty">这一类还没有小件。</p>';
+      itemsEl.innerHTML = '<div class="empty empty-state"><svg width="120" height="94" viewBox="0 0 120 94" aria-hidden="true"><ellipse cx="60" cy="84" rx="42" ry="5" fill="#3284cf" opacity=".12"/><path fill="#329beb" d="M15 26Q15 18 23 18H46L56 26H97Q105 26 105 34V74H15Z"/><g transform="rotate(-9 60 44)"><rect x="30" y="10" width="61" height="60" rx="6" fill="#d7ebfc"/><rect x="30" y="8" width="61" height="60" rx="6" fill="white" stroke="#cee3ff"/><path d="M40 20h26M40 28h39M40 36h35" stroke="#bedfff" stroke-width="4" stroke-linecap="round"/></g><path fill="url(#blueFolder)" d="M12 48Q11 40 20 40H100Q109 40 108 48L104 76Q103 83 96 83H24Q17 83 16 76Z"/><path d="M52 58h16" stroke="white" stroke-width="4" stroke-linecap="round" opacity=".8"/></svg><strong>分类中还没有物品</strong><span>添加物品后，可记录数量、价格和备注。</span><button class="primary" type="button" data-create="item">＋ 添加物品</button></div>';
     } else {
       itemsEl.innerHTML = cat.items.map(function (it, i) {
         var idx = String(i + 1).padStart(2, "0");
@@ -2086,6 +2234,7 @@
   }
 
   itemsEl.addEventListener("click", function (e) {
+    if (e.target.closest("[data-create]")) { addItemBtn.click(); return; }
     var cycle = e.target.closest(".grade-cycle");
     if (cycle) {
       var picked = findItem(cycle.dataset.id);
@@ -2223,7 +2372,7 @@
     if (!boardEl || window.innerWidth <= 860) return;
     var rect = boardEl.getBoundingClientRect();
     if (rect.width < 40 || rect.height < 40) return;
-    var col = clampTrack(state.split.col, rect.width, 300, 260);
+    var col = clampTrack(state.split.col, rect.width, 345, 350);
     var row = clampTrack(state.split.row, rect.height, 180, 140);
     var rowR = clampTrack(state.split.rowRight, rect.height, 140, 200);
     boardEl.style.setProperty("--col", col + "px");
@@ -2231,6 +2380,15 @@
     boardEl.style.setProperty("--row-r", rowR + "px");
   }
   function bindSplit(el, axis) {
+    el.tabIndex = 0;
+    el.addEventListener("keydown", function (e) {
+      var keys = axis === "col" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+      if (!keys.includes(e.key)) return;
+      e.preventDefault();
+      state.split[axis] = Math.max(0.12, Math.min(0.88, state.split[axis] + (e.key === keys[0] ? -0.03 : 0.03)));
+      applySplit();
+      save();
+    });
     el.addEventListener("pointerdown", function (e) {
       if (e.button !== 0 || window.innerWidth <= 860) return;
       e.preventDefault();
@@ -2242,7 +2400,7 @@
         if (ev.pointerId !== e.pointerId) return;
         var rect = boardEl.getBoundingClientRect();
         if (axis === "col") {
-          var x = clampTrack((ev.clientX - rect.left) / rect.width, rect.width, 300, 260);
+          var x = clampTrack((ev.clientX - rect.left) / rect.width, rect.width, 345, 350);
           state.split.col = Math.round(x / rect.width * 10000) / 10000;
           boardEl.style.setProperty("--col", x + "px");
         } else if (axis === "rowRight") {
@@ -2286,12 +2444,22 @@
 
   function adopt(remote) {
     var local = storedLocal();
-    if (!dirty && local) {
+    var synced = false;
+    try { synced = local && localStorage.getItem(KEY + "-sync") === localStorage.getItem(KEY); } catch (e) {}
+    if (!dirty && remote && synced) {
+      state = remote;
+    } else if (!dirty && local) {
       state = local;
-      if (!remote || JSON.stringify(local) !== JSON.stringify(remote)) dirty = true;
+      if (!remote || JSON.stringify(local) !== JSON.stringify(remote)) {
+        dirty = true;
+        conflict = !!remote;
+      }
     } else if (!dirty && remote) state = remote;
+    if (!remote && fileTag !== null) conflict = true;
     paintBoard();
-    foot("每 10 分钟写入一次 data.json。");
+    if (conflict) foot(remote ? "草稿与文件不同，点击保存处理" : "文件读取失败，点击保存处理", "error");
+    else if (dirty) foot("浏览器草稿 · 待保存", "wait");
+    else foot(remote ? "已载入" : "本地模式", remote ? "ok" : "wait");
   }
 
   function pullRemote() {
@@ -2299,7 +2467,9 @@
     return fromDir.then(function (data) {
       if (data) return data;
       return fetch(dataUrl(), { cache: "no-store" }).then(function (res) {
+        if (res.status === 404) fileTag = null;
         if (!res.ok) return null;
+        fileTag = res.headers.get("ETag") || undefined;
         return res.json();
       }).then(function (raw) {
         return raw ? normalize(raw) : null;
@@ -2308,14 +2478,14 @@
   }
 
   function boot() {
-    var task = idbGet("dir").then(function (dir) {
+    var task = idbGet("dir").catch(function () { return null; }).then(function (dir) {
       if (!dir || !dir.queryPermission) return null;
       return dir.queryPermission({ mode: "readwrite" }).then(function (q) {
         if (q !== "granted") return null;
         dirHandle = dir;
         return pullRemote();
       });
-    }).then(function (data) {
+    }).catch(function () { return null; }).then(function (data) {
       if (data) return data;
       return pullRemote();
     });
