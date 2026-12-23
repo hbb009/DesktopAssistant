@@ -754,6 +754,7 @@
 <script>
 (function () {
   var KEY = "currency-board-v1";
+  if (location.protocol === "file:") location.replace("http://127.0.0.1:8791/");
   var MAX_UNITS = 100;
   var MIN_UNITS = 2;
   var MAX_CATS = 40;
@@ -1105,7 +1106,7 @@
 
   function dataUrl() {
     if (location.protocol === "http:" || location.protocol === "https:") return "data.json";
-    return "http://127.0.0.1:8765/data.json";
+    return "http://127.0.0.1:8791/data.json";
   }
 
   var state = loadLocal();

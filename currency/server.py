@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data.json"
 INDEX = ROOT / "index.html"
 HOST = "127.0.0.1"
-PORT = 8765
+PORT = 8791
 MAX_BYTES = 2 * 1024 * 1024
 
 
@@ -86,7 +86,7 @@ def main():
     try:
         httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError:
-        sys.exit("127.0.0.1:8765 已被占用，数据写不进 data.json。")
+        sys.exit("127.0.0.1:8791 已被占用，数据写不进 data.json。")
     print("换算与物品  http://127.0.0.1:%s/" % PORT)
     print("数据文件  " + str(DATA))
     try:
