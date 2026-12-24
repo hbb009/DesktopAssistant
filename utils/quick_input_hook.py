@@ -765,7 +765,7 @@ class KeyboardComposer(QObject):
         self._check_layout()
         self._prefetch_focus()
 
-    def _prefetch_focus(self):
+    def _prefetch_focus(self, *, after_click=False):
         """焦点一变就在后台查输入框。按键回调里不再等待这次查询。"""
         worker = getattr(self, "_focus_worker", None)
         if worker is None:
@@ -777,7 +777,11 @@ class KeyboardComposer(QObject):
         self._warm_timer.stop()
         self._warm_target = int(fg)
         self._warm_attempt = 0
-        self._warm_focus()
+        if after_click:
+            # 鼠标钩子先于网页处理点击，等焦点落定后再查。正常焦点通知可提前触发。
+            self._warm_timer.start(40)
+        else:
+            self._warm_focus()
 
     def _warm_focus(self):
         """焦点刚切换时旧查询可能还在运行。只重试当前窗口，不缓存按键。"""
@@ -816,12 +820,15 @@ class KeyboardComposer(QObject):
             if code == 0 and wparam in WM_MOUSE_DOWN:
                 self.right_tap = False
                 self.english_at = None
-            if code == 0 and wparam in WM_MOUSE_DOWN and self.code:
-                pt = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents.pt
-                under = user32.WindowFromPoint(pt)
-                own = int(self.window.winId()) if self.window.isVisible() else 0
-                if not own or int(under or 0) != own:
-                    self._cancel()
+                candidate_click = False
+                if self.code and self.window.isVisible():
+                    pt = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents.pt
+                    candidate_click = int(user32.WindowFromPoint(pt) or 0) == int(self.window.winId())
+                if not candidate_click:
+                    if self.code:
+                        self._cancel()
+                    # Chromium 在同一 HWND 内切换编辑区域时不一定发出焦点通知。
+                    self._prefetch_focus(after_click=True)
         except Exception:
             pass
         return user32.CallNextHookEx(None, code, wparam, lparam)

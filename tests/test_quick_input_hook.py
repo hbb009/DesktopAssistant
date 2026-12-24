@@ -257,6 +257,27 @@ class ComposerTests(unittest.TestCase):
                     self.press(0xDC, msg=h.WM_KEYUP)
                     self.c._warm_timer.stop()
 
+    def test_click_in_same_window_refreshes_cached_focus(self):
+        worker = self.c._focus_worker = Mock()
+        self.api.GetForegroundWindow.return_value = 1
+        self.c._on_mouse(0, 0x0201, 0)
+        worker.invalidate.assert_called_once()
+        worker.query.assert_not_called()
+        self.assertTrue(self.c._warm_timer.isActive())
+        self.c._warm_timer.stop()
+        self.c._warm_focus()
+        worker.query.assert_called_once_with(1, 0)
+
+    def test_click_candidate_keeps_composition_and_focus(self):
+        self.ni()
+        worker = self.c._focus_worker = Mock()
+        event = h.MSLLHOOKSTRUCT()
+        with patch.object(self.c.window, "isVisible", return_value=True):
+            self.api.WindowFromPoint.return_value = int(self.c.window.winId())
+            self.c._on_mouse(0, 0x0201, h.ctypes.addressof(event))
+        worker.invalidate.assert_not_called()
+        self.assertEqual(self.c.code, "ni")
+
     def test_focus_prefetch_retries_busy_but_never_reuses_old_window(self):
         worker = self.c._focus_worker = Mock()
         self.api.GetForegroundWindow.return_value = 7
