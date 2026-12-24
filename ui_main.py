@@ -12,7 +12,7 @@ from PyQt5.QtCore import (
     pyqtProperty, QEvent, QObject, QMimeData, pyqtSignal,
 )
 from PyQt5.QtGui import (
-    QIcon, QDesktopServices, QFont, QFontMetrics, QPixmap, QColor, QPainter,
+    QIcon, QCursor, QDesktopServices, QFont, QFontMetrics, QPixmap, QColor, QPainter,
     QPen, QBrush, QLinearGradient, QRadialGradient, QPolygonF, QRegion,
     QStandardItem, QStandardItemModel,
 )
@@ -1830,12 +1830,18 @@ from styles.glass_window import GlassWindow, DragBar, TitleStrip, brand_mark
 
 class SideMenuButton(QPushButton):
     """当前页不响应重复按下，仍允许侧栏事件过滤器处理拖动排序。"""
+    _row_hovered = False
+
     def hitButton(self, pos):
         return not self.property("active") and super().hitButton(pos)
 
     def paintEvent(self, event):
         opt = QStyleOptionButton()
         self.initStyleOption(opt)
+        # 滚动后 Qt 的 underMouse 可能仍指向上一行。
+        opt.state &= ~QStyle.State_MouseOver
+        if self._row_hovered and self.isEnabled():
+            opt.state |= QStyle.State_MouseOver
         painter = QPainter(self)
         self.style().drawControl(QStyle.CE_PushButtonBevel, opt, painter, self)
         cy = self.height() // 2
@@ -2190,6 +2196,9 @@ class MainWindow(GlassWindow):
         self.btn_theme.clicked.connect(self._toggle_theme)
         foot.addWidget(self.btn_theme, 0, Qt.AlignRight | Qt.AlignVCenter)
         side.addLayout(foot)
+        self._hovered_side_button = None
+        self.side_wrap.setAttribute(Qt.WA_Hover, True)
+        self.side_wrap.installEventFilter(self)
         self._apply_chrome_metrics()
         self._reposition_leds()
 
@@ -4944,6 +4953,30 @@ class MainWindow(GlassWindow):
         self._reposition_download_prog()
         self._raise_side_leds()
         self._clip_nav_overlays()
+        if self.side_wrap.underMouse():
+            self._sync_side_hover(self.side_wrap.mapFromGlobal(QCursor.pos()))
+
+    def _sync_side_hover(self, pos):
+        # 浮动开关与菜单是兄弟控件。直接在列表内命中行，保留开关的点击行为。
+        button = None
+        if pos is not None:
+            viewport = self.nav_scroll.viewport()
+            if viewport.rect().contains(viewport.mapFrom(self.side_wrap, pos)):
+                hit = self.nav_container.childAt(self.nav_container.mapFrom(self.side_wrap, pos))
+                if isinstance(hit, SideMenuButton):
+                    button = hit
+            elif self.btn_overview.isVisible() and self.btn_overview.geometry().contains(pos):
+                button = self.btn_overview
+        old = self._hovered_side_button
+        if old is button:
+            return
+        self._hovered_side_button = button
+        if old is not None:
+            old._row_hovered = False
+            old.update()
+        if button is not None:
+            button._row_hovered = True
+            button.update()
 
     @staticmethod
     def _align_nav_overlay(btn, overlay, gap):
@@ -5061,6 +5094,11 @@ class MainWindow(GlassWindow):
 
     def eventFilter(self, obj, event):
         nav = getattr(self, "nav_scroll", None)
+        if obj is getattr(self, "side_wrap", None):
+            if event.type() in (QEvent.HoverEnter, QEvent.HoverMove):
+                self._sync_side_hover(event.pos())
+            elif event.type() in (QEvent.Leave, QEvent.Hide):
+                self._sync_side_hover(None)
         if obj is getattr(self, "nav_container", None) and event.type() in (QEvent.Resize, QEvent.LayoutRequest):
             self._nav_align_timer.start(0)
         if obj is nav and event.type() == QEvent.Resize:
