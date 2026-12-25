@@ -75,6 +75,12 @@ _MIGRATED_VC = False
 _MIGRATED_VE = False
 _MIGRATED_FLAT = False
 _MIGRATED_USERDATA = False
+_LAYOUT_ENSURED_ROOTS: dict[str, dict[str, str]] = {}
+
+
+def reset_data_layout_cache() -> None:
+    """Clear cached layout paths (for tests or after changing app_root)."""
+    _LAYOUT_ENSURED_ROOTS.clear()
 
 
 def _norm(path: str) -> str:
@@ -1109,7 +1115,7 @@ def cleanup_temp_once() -> None:
         pass
 
 
-def ensure_data_layout() -> str:
+def ensure_data_layout(*, force: bool = False) -> str:
     """One-shot migrates + ensure userdata/ / log/ / model/ exist.
 
     Directory roles（备注）:
@@ -1119,6 +1125,11 @@ def ensure_data_layout() -> str:
       records/  = 已废弃，迁出后删除，不再创建
       data/     = 已废弃（旧日志目录），迁入 log/ 后删除
     """
+    root_key = _norm(app_root())
+    if not force:
+        cached = _LAYOUT_ENSURED_ROOTS.get(root_key)
+        if cached is not None:
+            return cached["log"]
     _migrate_legacy_data_once()
     _migrate_gameassist_once()
     _migrate_voice_clone_once()
@@ -1129,17 +1140,19 @@ def ensure_data_layout() -> str:
     _remove_empty_records_dir()
     cleanup_temp_once()
     d = _log_root_dir()
+    user_d = _userdata_root_dir()
     try:
         os.makedirs(d, exist_ok=True)
     except Exception:
         pass
     try:
-        os.makedirs(_userdata_root_dir(), exist_ok=True)
+        os.makedirs(user_d, exist_ok=True)
     except Exception:
         pass
-    model_dir()
+    model_d = model_dir()
+    voice_d = os.path.join(app_root(), "VoiceEdit")
     try:
-        voice_edit_dir()
+        voice_d = voice_edit_dir()
     except Exception:
         pass
     try:
@@ -1147,6 +1160,12 @@ def ensure_data_layout() -> str:
         migrate_legacy_download_records()
     except Exception:
         pass
+    _LAYOUT_ENSURED_ROOTS[root_key] = {
+        "log": d,
+        "userdata": user_d,
+        "model": model_d,
+        "voice_edit": voice_d,
+    }
     return d
 
 
@@ -1284,7 +1303,14 @@ def _migrate_userdata_once() -> None:
 
 def userdata_dir() -> str:
     """Unified user-data folder (prefs + records). Prefer this for backup."""
+    root_key = _norm(app_root())
+    cached = _LAYOUT_ENSURED_ROOTS.get(root_key)
+    if cached is not None:
+        return cached["userdata"]
     ensure_data_layout()
+    cached = _LAYOUT_ENSURED_ROOTS.get(root_key)
+    if cached is not None:
+        return cached["userdata"]
     d = _userdata_root_dir()
     try:
         os.makedirs(d, exist_ok=True)
@@ -1375,6 +1401,9 @@ def model_dir() -> str:
     faster-whisper-*（语音转写）也放这里。
     不纳入 local_data_roots（体积大，导出/重置不管）。
     """
+    cached = _LAYOUT_ENSURED_ROOTS.get(_norm(app_root()))
+    if cached is not None:
+        return cached["model"]
     d = os.path.join(app_root(), "model")
     try:
         os.makedirs(d, exist_ok=True)
@@ -1420,6 +1449,9 @@ def voice_edit_dir() -> str:
 
     放程序根目录 VoiceEdit/（同 gameassist/、model/），随程序一起移动。
     """
+    cached = _LAYOUT_ENSURED_ROOTS.get(_norm(app_root()))
+    if cached is not None:
+        return cached["voice_edit"]
     d = os.path.join(app_root(), "VoiceEdit")
     try:
         os.makedirs(d, exist_ok=True)

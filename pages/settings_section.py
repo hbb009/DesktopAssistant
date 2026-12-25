@@ -387,6 +387,7 @@ class SettingsSection(QWidget):
         self._loading = False
         self._guide_paths: List[str] = []
         self._guide_pixmaps: Dict[int, QPixmap] = {}
+        self._guide_loaded = False
         self._guide_index = 0
         self._guide_pix_full = None  # type: QPixmap | None  # 当前显示的原图
         self._guide_dots: List[GuidePageDot] = []
@@ -440,11 +441,10 @@ class SettingsSection(QWidget):
         root.addWidget(self.right_panel, 1)
         root.addWidget(self.left_panel, 1)
 
-        # 看图里按 / 会改 user.txt 的自适应。开着的总览跟着改勾选。
+        # 看图里按 / 会改 user.txt 的自适应。只在设置卡可见时低频检查，避免后台空转读盘。
         self._pv_fit_timer = QTimer(self)
-        self._pv_fit_timer.setInterval(250)
+        self._pv_fit_timer.setInterval(1500)
         self._pv_fit_timer.timeout.connect(self._poll_pv_auto_fit)
-        self._pv_fit_timer.start()
 
     def take_public_save_card(self):
         """从本栏取出「公共保存」卡，供总览挂到热键占用下方（只取一次）。"""
@@ -606,6 +606,15 @@ class SettingsSection(QWidget):
         self._guide_dot_group.setExclusive(True)
         box.addWidget(self._guide_dot_host)
 
+        # 冷启动先出壳再扫功能图目录，避免阻塞主窗口首帧显示。
+        self._style_guide_placeholder()
+        QTimer.singleShot(0, self._ensure_guide_images_loaded)
+        return card
+
+    def _ensure_guide_images_loaded(self):
+        if getattr(self, "_guide_loaded", False):
+            return
+        self._guide_loaded = True
         self._load_guide_images()
         self._rebuild_guide_dots()
         self._apply_guide_index(0)
@@ -613,7 +622,20 @@ class SettingsSection(QWidget):
         self._style_guide_dots()
         self._restart_guide_carousel()
         QTimer.singleShot(0, self._fit_guide_image)
-        return card
+
+    def _sync_pv_fit_timer(self):
+        timer = getattr(self, "_pv_fit_timer", None)
+        if timer is None:
+            return
+        panel = getattr(self, "left_panel", None)
+        visible = bool(panel.isVisible()) if getattr(self, "_installed_split", False) and panel is not None else bool(self.isVisible())
+        if visible:
+            if not timer.isActive():
+                timer.start()
+                QTimer.singleShot(0, self._poll_pv_auto_fit)
+        else:
+            if timer.isActive():
+                timer.stop()
 
     def _load_guide_images(self):
         """只记路径。原图大约一百多 MB，轮到哪张再读哪张。"""
@@ -801,18 +823,38 @@ class SettingsSection(QWidget):
         except Exception:
             pass
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_pv_fit_timer()
+        self._ensure_guide_images_loaded()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._sync_pv_fit_timer()
+
     def eventFilter(self, obj, event):
         # 拆列后右栏 resize 不再经过本控件，靠 filter 缩放功能图
-        if obj is self.right_panel and event.type() == QEvent.Resize:
-            try:
-                self._fit_guide_image()
-            except Exception:
-                pass
-        if obj is self.left_panel and event.type() in (QEvent.Resize, QEvent.LayoutRequest):
-            try:
-                self._sync_guide_to_settings_height()
-            except Exception:
-                pass
+        if obj is self.right_panel:
+            if event.type() == QEvent.Resize:
+                try:
+                    self._fit_guide_image()
+                except Exception:
+                    pass
+            elif event.type() == QEvent.Show:
+                self._ensure_guide_images_loaded()
+                if self._guide_count() >= 2 and not self._guide_carousel.isActive():
+                    self._guide_carousel.start()
+            elif event.type() == QEvent.Hide:
+                if self._guide_carousel.isActive():
+                    self._guide_carousel.stop()
+        if obj is self.left_panel:
+            if event.type() in (QEvent.Resize, QEvent.LayoutRequest):
+                try:
+                    self._sync_guide_to_settings_height()
+                except Exception:
+                    pass
+            elif event.type() in (QEvent.Show, QEvent.Hide):
+                self._sync_pv_fit_timer()
         return super().eventFilter(obj, event)
 
     def _card_content_height(self, w, col_w: int) -> int:

@@ -671,11 +671,29 @@ def _normalize_record(r: dict) -> dict:
     return r
 
 
+_RECORD_CACHE = {"path": None, "mark": None, "records": None}
+
+
+def _record_file_mark(path: str):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_size)
+
+
 def _load_records() -> list:
-    if not os.path.exists(RECORD_FILE):
+    path = RECORD_FILE
+    mark = _record_file_mark(path)
+    if mark is None:
+        _RECORD_CACHE["path"] = path
+        _RECORD_CACHE["mark"] = None
+        _RECORD_CACHE["records"] = []
         return []
+    if _RECORD_CACHE["path"] == path and _RECORD_CACHE["mark"] == mark and _RECORD_CACHE["records"] is not None:
+        return [dict(r) for r in _RECORD_CACHE["records"]]
     records = []
-    with open(RECORD_FILE, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -688,6 +706,9 @@ def _load_records() -> list:
     if records and all(int(r.get("order") or 0) == 0 for r in records):
         for i, r in enumerate(records):
             r["order"] = i
+    _RECORD_CACHE["path"] = path
+    _RECORD_CACHE["mark"] = mark
+    _RECORD_CACHE["records"] = [dict(r) for r in records]
     return records
 
 
@@ -699,6 +720,9 @@ def _save_records(records: list):
         for r in records:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     os.replace(tmp, RECORD_FILE)
+    _RECORD_CACHE["path"] = RECORD_FILE
+    _RECORD_CACHE["mark"] = _record_file_mark(RECORD_FILE)
+    _RECORD_CACHE["records"] = [dict(r) for r in records]
 
 
 def _sorted_by_order(records: list) -> list:
@@ -3406,7 +3430,7 @@ class PagePaste(QWidget):
 
     def _on_save_clicked(self):
         """保存 / 替换内容。替换要先点按钮，再点右侧的卡。"""
-        if getattr(self, "_assist_watch", False):
+        if getattr(self, "_assist_watch", False) or getattr(self, "_saving", False):
             return
         if self._replace_armed:
             self._replace_armed = False
@@ -3463,7 +3487,11 @@ class PagePaste(QWidget):
         self._after_record_write(records, f"已替换「{name}」")
 
     def _after_record_write(self, records, hint: str):
-        _save_records(records)
+        self._saving = True
+        try:
+            _save_records(records)
+        finally:
+            self._saving = False
         self._selected_id = None
         self._editing_id = None
         self._replace_armed = False

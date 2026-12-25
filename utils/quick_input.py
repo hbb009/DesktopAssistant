@@ -6,8 +6,11 @@ from functools import lru_cache
 import gzip
 import math
 from pathlib import Path
+import logging
+import queue
 import re
 import sqlite3
+import threading
 
 COMMON_TERMS = """相似字	xiang si zi	3000
 解决问题	jie jue wen ti	3500
@@ -200,6 +203,19 @@ def word_import_notice(filename, result):
     return short, full, kind
 
 
+class PendingLearn:
+    """后台学习句柄：界面线程不等待落盘，需要撤销时可短暂等待结果。"""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.result = None
+        self.error = None
+
+    def wait(self, timeout=None):
+        self.done.wait(timeout)
+        return self.result
+
+
 class InputEngine:
     def __init__(self, resources, memory):
         self.tables = {}
@@ -270,7 +286,20 @@ class InputEngine:
         self.wubi_codes = sorted(self.tables["wubi"])
         # 仅缓存静态字典的展开和排序。个人学习、置顶和词库编辑每次仍然实时读取。
         self._base_words = lru_cache(maxsize=128)(self._dictionary_words)
-        self.db = sqlite3.connect(memory)
+        # 完整候选结果的内存缓存。任何写入（学习、置顶、自定义词等）都会改变
+        # total_changes，缓存随之失效，避免在键盘钩子里反复查询机械硬盘上的 SQLite。
+        self._candidate_cache = {}
+        self._candidate_stamp = None
+        self._memory_path = str(memory)
+        self._is_memory_db = self._memory_path == ":memory:"
+        self._db_lock = threading.RLock()
+        self._write_version = 0
+        self._learn_queue = queue.Queue()
+        self._learn_thread = None
+        self._learn_closed = False
+        self._writer_db = None
+        self.db = sqlite3.connect(memory, check_same_thread=False, timeout=5.0)
+        self._configure_db(self.db)
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS overridden_words(word TEXT PRIMARY KEY)")
             self.db.execute("""CREATE TABLE IF NOT EXISTS custom_words(
@@ -410,14 +439,25 @@ class InputEngine:
             self.db.execute("DELETE FROM candidate_order WHERE word=?", (word,))
             self._store_word(word, codes)
 
-    def _share(self, code, word, fuzzy):
-        for reading in self.readings_for(word):
-            if matches_reading(code, reading, fuzzy):
-                self.db.execute("INSERT OR REPLACE INTO shared_pinyin VALUES(?,?,?)",
-                                (reading[0], reading, word))
+    def _configure_db(self, conn):
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            if not self._is_memory_db:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.Error:
+            pass
 
-    def readings_for(self, word):
-        personal = self.db.execute("SELECT reading FROM phrases WHERE word=? AND hits>=2", (word,))
+    def _share(self, code, word, fuzzy, *, conn=None):
+        db = conn or self.db
+        for reading in self.readings_for(word, conn=db):
+            if matches_reading(code, reading, fuzzy):
+                db.execute("INSERT OR REPLACE INTO shared_pinyin VALUES(?,?,?)",
+                           (reading[0], reading, word))
+
+    def readings_for(self, word, *, conn=None):
+        db = conn or self.db
+        personal = db.execute("SELECT reading FROM phrases WHERE word=? AND hits>=2", (word,))
         return self.word_readings.get(word, set()).union(r for r, in personal)
 
     def reading_for_input(self, code, word):
@@ -472,8 +512,9 @@ class InputEngine:
             words.insert(0, recent)
         return words
 
-    def recent(self, context, default=None):
-        row = self.db.execute("SELECT word FROM recent_choices WHERE context=?", (context,)).fetchone()
+    def recent(self, context, default=None, *, conn=None):
+        db = conn or self.db
+        row = db.execute("SELECT word FROM recent_choices WHERE context=?", (context,)).fetchone()
         return row[0] if row else default
 
     def remember(self, context, word):
@@ -575,36 +616,60 @@ class InputEngine:
     def candidates(self, code, mode="混输", fuzzy=False):
         if not code:
             return []
+        with self._db_lock:
+            return self._candidates_cached(code, mode, fuzzy)
+
+    def _candidates_cached(self, code, mode, fuzzy):
+        stamp = (self.db.total_changes, self._write_version)
+        if stamp != self._candidate_stamp:
+            self._candidate_cache.clear()
+            self._candidate_stamp = stamp
+        key = (code, mode, bool(fuzzy))
+        cached = self._candidate_cache.get(key)
+        if cached is not None:
+            self._candidate_cache.pop(key)
+            self._candidate_cache[key] = cached
+            return list(cached)
+        result = self._candidates_uncached(code, mode, fuzzy)
+        # 计算过程中若写入了数据库，不缓存这次结果。
+        if (self.db.total_changes, self._write_version) == stamp:
+            self._candidate_cache[key] = tuple(result)
+            while len(self._candidate_cache) > 256:
+                self._candidate_cache.pop(next(iter(self._candidate_cache)))
+        return result
+
+    def _candidates_uncached(self, code, mode="混输", fuzzy=False, *, conn=None):
+        db = conn or self.db
         words = self._base_words(code, mode, fuzzy)
         use_pinyin = mode in ("混输", "拼音")
         if use_pinyin:
-            rows = self.db.execute("SELECT reading,word FROM phrases WHERE initial=? AND hits>=2 ORDER BY hits DESC,rowid DESC", (code[0],))
+            rows = db.execute("SELECT reading,word FROM phrases WHERE initial=? AND hits>=2 ORDER BY hits DESC,rowid DESC", (code[0],))
             personal = [word for reading, word in rows if matches_reading(code, reading, fuzzy)]
             if personal:
                 words = [word for word in words if word not in personal]
                 words = (words[:1] or [code]) + personal + words[1:]
-        learned = self.db.execute("""SELECT word,pinned,hits FROM learned
+        learned = db.execute("""SELECT word,pinned,hits FROM learned
             WHERE code=? ORDER BY pinned DESC,hits DESC, rowid""", (code,)).fetchall()
         preferred = [w for w, pin, hits in learned if (pin or hits >= 1)
                      and (mode == "混输" or w in words or pin)]
         pinned = [w for w, pin, _ in learned if pin]
-        mode_recent = self.recent("mode/"+mode+"/"+code)
-        recent = mode_recent or self.recent(code)
+        mode_recent = self.recent("mode/"+mode+"/"+code, conn=db)
+        recent = mode_recent or self.recent(code, conn=db)
         latest = [recent] if recent in preferred else []
         shared = []
         if use_pinyin:
-            rows = self.db.execute("""SELECT reading,word FROM shared_pinyin WHERE initial=?
+            rows = db.execute("""SELECT reading,word FROM shared_pinyin WHERE initial=?
                 AND NOT EXISTS(SELECT 1 FROM options WHERE name=? || shared_pinyin.word)
                 ORDER BY rowid DESC""", (code[0], "forget/"+code+"/"))
             shared = [word for reading, word in rows if matches_reading(code, reading, fuzzy)]
-        exact, prefix = self._custom_matches(code)
-        overridden = {w for w, in self.db.execute("SELECT word FROM overridden_words")}
+        exact, prefix = self._custom_matches(code, conn=db)
+        overridden = {w for w, in db.execute("SELECT word FROM overridden_words")}
         allowed = set(exact) | set(prefix)
         ordered = [w for w in dict.fromkeys(pinned + exact + latest + shared + preferred + words)
                    if w not in overridden or w in allowed]
         ordered = self._place_custom_prefix(ordered, pinned + exact, prefix, len(code))
         # 自定义编码和拼音共享只决定初始位置。最终排序按当前编码独立学习。
-        saved = self._saved_order(code, mode)
+        saved = self._saved_order(code, mode, conn=db)
         if not saved:
             # 旧词库中被自定义编码压住的最近选择，按原始顺序补一次。
             # 不写库，反复展开候选不会累加。
@@ -619,15 +684,17 @@ class InputEngine:
         head = dict.fromkeys(w for w in pinned + missing + saved if w in available)
         return list(head) + [w for w in ordered if w not in head]
 
-    def _saved_order(self, code, mode):
-        return [w for w, in self.db.execute(
+    def _saved_order(self, code, mode, *, conn=None):
+        db = conn or self.db
+        return [w for w, in db.execute(
             "SELECT word FROM candidate_order WHERE code=? AND mode=? ORDER BY position",
             (code, mode))]
 
-    def _save_order(self, code, mode, words):
-        self.db.execute("DELETE FROM candidate_order WHERE code=? AND mode=?", (code, mode))
-        self.db.executemany("INSERT INTO candidate_order(code,mode,word,position) VALUES(?,?,?,?)",
-                            ((code, mode, word, i) for i, word in enumerate(words)))
+    def _save_order(self, code, mode, words, *, conn=None):
+        db = conn or self.db
+        db.execute("DELETE FROM candidate_order WHERE code=? AND mode=?", (code, mode))
+        db.executemany("INSERT INTO candidate_order(code,mode,word,position) VALUES(?,?,?,?)",
+                       ((code, mode, word, i) for i, word in enumerate(words)))
 
     @staticmethod
     def _advance(words, word, fixed):
@@ -636,14 +703,15 @@ class InputEngine:
             words[index - 1], words[index] = words[index], words[index - 1]
         return index
 
-    def _custom_matches(self, code):
+    def _custom_matches(self, code, *, conn=None):
         """精确编码在前。打到两个字母后，编码以已输入内容开头的词也算上。"""
+        db = conn or self.db
         # 自定义编码只含小写英文字母，按主键范围查前缀，避免每次按键扫描整表。
         if len(code) == 1:
-            rows = self.db.execute(
+            rows = db.execute(
                 "SELECT word,code FROM custom_words WHERE code=? ORDER BY rowid DESC", (code,))
         else:
-            rows = self.db.execute(
+            rows = db.execute(
                 """SELECT word,code FROM custom_words WHERE code>=? AND code<?
                    ORDER BY length(code), rowid DESC""", (code, code + "{"))
         exact, prefix, seen = [], [], set()
@@ -673,33 +741,116 @@ class InputEngine:
             return tail[:head] + prefix + tail[head:]
         return tail[:1] + prefix + tail[1:]
 
-    def learn(self, code, word, mode="混输", fuzzy=False):
-        with self.db:
+    def _learn_on(self, conn, code, word, mode="混输", fuzzy=False):
+        with conn:
             # 必须先读选择前的顺序，再更新命中次数及共享拼音，否则会跳到首位。
-            old_order = self._saved_order(code, mode)
-            words = self.candidates(code, mode, fuzzy)
+            old_order = self._saved_order(code, mode, conn=conn)
+            words = self._candidates_uncached(code, mode, fuzzy, conn=conn)
             if word in words:
-                pin = self.db.execute("SELECT word FROM learned WHERE code=? AND pinned=1", (code,)).fetchone()
+                pin = conn.execute("SELECT word FROM learned WHERE code=? AND pinned=1", (code,)).fetchone()
                 fixed = int(bool(pin and words[0] == pin[0]))
                 index = self._advance(words, word, fixed)
                 # 只记受影响的前段；保留以前从后页逐次移上来的候选进度。
                 end = max(index + 1, len(old_order))
                 order = words[:end]
                 if order != old_order:
-                    self._save_order(code, mode, order)
-            previous = self.recent(code)
+                    self._save_order(code, mode, order, conn=conn)
+            previous = self.recent(code, conn=conn)
             context = "mode/"+mode+"/"+code
-            previous_mode = self.recent(context)
-            old_hits = self.db.execute("SELECT hits FROM learned WHERE code=? AND word=?", (code, word)).fetchone()
-            old_shared = list(self.db.execute("SELECT rowid,* FROM shared_pinyin WHERE word=?", (word,)))
-            self.db.execute("DELETE FROM options WHERE name=?", ("forget/"+code+"/"+word,))
-            self.db.execute("""INSERT INTO learned(code,word,hits) VALUES(?,?,1)
+            previous_mode = self.recent(context, conn=conn)
+            old_hits = conn.execute("SELECT hits FROM learned WHERE code=? AND word=?", (code, word)).fetchone()
+            old_shared = list(conn.execute("SELECT rowid,* FROM shared_pinyin WHERE word=?", (word,)))
+            conn.execute("DELETE FROM options WHERE name=?", ("forget/"+code+"/"+word,))
+            conn.execute("""INSERT INTO learned(code,word,hits) VALUES(?,?,1)
                 ON CONFLICT(code,word) DO UPDATE SET hits=hits+1""", (code, word))
-            self.db.execute("INSERT OR REPLACE INTO recent_choices VALUES(?,?)", (code, word))
-            self.db.execute("INSERT OR REPLACE INTO recent_choices VALUES(?,?)", (context, word))
+            conn.execute("INSERT OR REPLACE INTO recent_choices VALUES(?,?)", (code, word))
+            conn.execute("INSERT OR REPLACE INTO recent_choices VALUES(?,?)", (context, word))
             if mode in ("混输", "拼音"):
-                self._share(code, word, fuzzy)
-            return code, word, previous, old_hits, old_shared, context, previous_mode, mode, old_order
+                self._share(code, word, fuzzy, conn=conn)
+        self._write_version += 1
+        return code, word, previous, old_hits, old_shared, context, previous_mode, mode, old_order
+
+    def learn(self, code, word, mode="混输", fuzzy=False):
+        if self._learn_thread is not None and self._learn_thread.is_alive():
+            self.flush_learning(timeout=2.0)
+        with self._db_lock:
+            return self._learn_on(self.db, code, word, mode, fuzzy)
+
+    def _ensure_learn_worker(self):
+        with self._db_lock:
+            if self._learn_closed:
+                return False
+            if self._learn_thread is None or not self._learn_thread.is_alive():
+                self._learn_thread = threading.Thread(
+                    target=self._learn_worker_loop,
+                    name="quick-input-learn",
+                    daemon=True,
+                )
+                self._learn_thread.start()
+            return True
+
+    def _learn_worker_loop(self):
+        while True:
+            item = self._learn_queue.get()
+            try:
+                kind = item[0]
+                if kind == "stop":
+                    ev = item[1]
+                    if ev is not None:
+                        ev.set()
+                    return
+                if kind == "flush":
+                    item[1].set()
+                    continue
+                _, code, word, mode, fuzzy, pending = item
+                try:
+                    with self._db_lock:
+                        pending.result = self._learn_on(self.db, code, word, mode, fuzzy)
+                except Exception as exc:
+                    pending.error = exc
+                    logging.exception("急速输入法后台学习写入失败")
+                finally:
+                    pending.done.set()
+            finally:
+                self._learn_queue.task_done()
+
+    def learn_async(self, code, word, mode="混输", fuzzy=False):
+        """把学习写库放进单一后台线程顺序执行，不阻塞界面线程。"""
+        pending = PendingLearn()
+        if not self._ensure_learn_worker():
+            try:
+                pending.result = self.learn(code, word, mode, fuzzy)
+            except Exception as exc:
+                pending.error = exc
+            finally:
+                pending.done.set()
+            return pending
+        self._learn_queue.put(("learn", code, word, mode, fuzzy, pending))
+        return pending
+
+    def flush_learning(self, timeout=2.0):
+        """等待所有已排队的后台学习写盘完成。"""
+        t = self._learn_thread
+        if t is None or not t.is_alive():
+            return True
+        ev = threading.Event()
+        self._learn_queue.put(("flush", ev))
+        return bool(ev.wait(timeout))
+
+    def close(self):
+        """停掉后台学习线程并关闭数据库连接。"""
+        with self._db_lock:
+            self._learn_closed = True
+            t = self._learn_thread
+        if t is not None and t.is_alive():
+            ev = threading.Event()
+            self._learn_queue.put(("stop", ev))
+            ev.wait(2.0)
+            t.join(timeout=1.0)
+        try:
+            self.db.close()
+        except Exception:
+            pass
 
     def undo_choice(self, change):
         code, word, previous, old_hits, old_shared, context, previous_mode, mode, old_order = change

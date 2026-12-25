@@ -202,6 +202,7 @@ def _fold_download_nav_keys(keys):
     return out
 # 窗口显示后立刻补建，F4 / 粘贴热键 / 截图 / 区域录屏不用等用户点进去
 _HOTKEY_PAGE_KEYS = ("fast", "paste", "shot", "region_rec")
+_IDLE_PREBUILD_PAGE_KEYS = ("quick_input", "prompt", "download")
 
 # 分区默认标题可由 ui.section_names 覆盖。
 _DEFAULT_SECTION_TITLES = {sec: title for sec, title, _ in _SIDE_SECTIONS if title}
@@ -2414,6 +2415,10 @@ class MainWindow(GlassWindow):
             log.exception("系统总览 on_enter 失败")
 
         log.info("主窗口外壳就绪 pages=%s", self.stack.count())
+        self._pending_nav_seq = 0
+        self._idle_prebuild_started = False
+        self._idle_prebuild_keys = []
+        self._closing = False
         self._deferred_page_keys = [
             k for k in _HOTKEY_PAGE_KEYS if self._page_enabled(k)
         ]
@@ -2757,8 +2762,33 @@ class MainWindow(GlassWindow):
         """只过滤主菜单重复激活，快捷键和程序内部跳转仍可调用页面入口。"""
         if self._record_home_lock is not None:
             return
+        spec = _PAGE_LOADERS.get(key)
+        target = getattr(self, spec[2], None) if spec is not None else None
         current = self.stack.currentWidget()
-        if current is not None and current is getattr(self, _PAGE_LOADERS[key][2], None):
+        if current is not None and target is not None and current is target:
+            return
+        # 页面尚未创建时，先立刻点亮侧栏按钮，再在下一帧建页，避免点击后毫无反馈地卡顿。
+        if target is None and key != "overview":
+            self._pending_nav_seq = getattr(self, "_pending_nav_seq", 0) + 1
+            seq = self._pending_nav_seq
+            btn = getattr(self, _NAV_BTN_ATTR.get(key, ""), None)
+            if btn is not None:
+                self._highlight(btn)
+                btn.repaint()
+            QTimer.singleShot(0, lambda s=seq, k=key: self._finish_side_page_click(s, k))
+            return
+        self._pending_nav_seq = getattr(self, "_pending_nav_seq", 0) + 1
+        if key == "download":
+            self.open_download("home")
+        elif key == "overview":
+            self._goto_overview_page()
+        else:
+            self._open_page(key)
+
+    def _finish_side_page_click(self, seq: int, key: str):
+        if seq != getattr(self, "_pending_nav_seq", 0):
+            return
+        if self._record_home_lock is not None or getattr(self, "_closing", False):
             return
         if key == "download":
             self.open_download("home")
@@ -2870,6 +2900,35 @@ class MainWindow(GlassWindow):
             log.info("中转站预创建完成 %.0fms", (time.perf_counter() - t0) * 1000)
         except Exception:
             log.exception("中转站预创建收尾失败")
+        self._start_idle_prebuild_pages()
+
+    def _start_idle_prebuild_pages(self):
+        """热键页与中转站完成后，空闲时逐个预创建首开较慢的常用页面。"""
+        if getattr(self, "_idle_prebuild_started", False) or getattr(self, "_closing", False):
+            return
+        self._idle_prebuild_started = True
+        self._idle_prebuild_keys = [
+            k for k in _IDLE_PREBUILD_PAGE_KEYS if self._page_enabled(k)
+        ]
+        if self._idle_prebuild_keys:
+            QTimer.singleShot(1200, self._idle_prebuild_step)
+
+    def _idle_prebuild_step(self):
+        if getattr(self, "_closing", False):
+            return
+        keys = getattr(self, "_idle_prebuild_keys", None) or []
+        while keys:
+            key = keys.pop(0)
+            spec = _PAGE_LOADERS.get(key)
+            if spec is not None and getattr(self, spec[2], None) is not None:
+                continue
+            try:
+                self._ensure_page(key)
+            except Exception:
+                log.exception("空闲预创建页面失败 key=%s", key)
+            if keys:
+                QTimer.singleShot(1200, self._idle_prebuild_step)
+            return
 
     def _deferred_page_step(self):
         """窗口已经显示：一次补一个热键页，避免再卡住第一帧。"""
@@ -2888,6 +2947,8 @@ class MainWindow(GlassWindow):
                         about._refresh_hotkey_card()
             except Exception:
                 log.exception("热键页就绪后安排轻量重挂失败")
+            if not self._page_enabled("yun"):
+                self._start_idle_prebuild_pages()
             return
         key = keys.pop(0)
         try:
@@ -2929,6 +2990,7 @@ class MainWindow(GlassWindow):
     def _switch(self, index, btn):
         if self._record_home_lock is not None:
             return
+        self._pending_nav_seq = getattr(self, "_pending_nav_seq", 0) + 1
         if self.stack.currentIndex() != index:
             self._end_points_record_edit()
         self.stack.setCurrentIndex(index)
@@ -3523,7 +3585,8 @@ class MainWindow(GlassWindow):
         if store is None:
             return
         try:
-            ok = store.enqueue(plat, text)
+            enqueue_fn = getattr(store, "enqueue_async", None) or store.enqueue
+            ok = enqueue_fn(plat, text)
         except OSError:
             log.exception("剪贴板预下载入队保存失败 platform=%s", plat)
             self._show_pre_dl_switch_toast(
@@ -5572,7 +5635,14 @@ class MainWindow(GlassWindow):
                 event.ignore()
                 return
 
-        # 关窗前落盘用户习惯（速存/截图路径与开关等）
+        self._closing = True
+        # 关窗前落盘用户习惯（速存/截图路径与开关等）与后台写入队列
+        try:
+            store = getattr(self, "_pre_dl_store", None)
+            if store is not None and hasattr(store, "flush"):
+                store.flush(timeout=2.0)
+        except Exception:
+            log.exception("关窗刷盘预下载队列失败")
         try:
             self._save_user_prefs()
         except Exception:
@@ -5612,6 +5682,7 @@ class MainWindow(GlassWindow):
             getattr(self, "page_shot", None),
             getattr(self, "page_region_rec", None),
             getattr(self, "page_paste", None),
+            getattr(self, "page_quick_input", None),
             getattr(self, "page_img_proc", None),
             getattr(self, "page_video_proc", None),
         )
@@ -5631,7 +5702,7 @@ class MainWindow(GlassWindow):
         if getattr(self, "page_yun", None) is None:
             try:
                 from utils import yun_host
-                yun_host.shutdown()
+                yun_host.shutdown(timeout=0.6)
             except Exception:
                 log.exception("关窗停止中转站失败")
 

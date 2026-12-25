@@ -698,7 +698,7 @@ def _ensure_locked() -> dict:
             return {"ok": False, "owned": False, "message": exc.message}
 
 
-def shutdown() -> None:
+def shutdown(timeout: float = 0.6) -> None:
     """只停本程序拉起的中转站。已经在跑的 Yun 不动。"""
     clear_station_cache()
     thread = None
@@ -709,7 +709,7 @@ def shutdown() -> None:
             return
         station.stop.set()
     if thread is not None:
-        thread.join(timeout=3)
+        thread.join(timeout=max(0.0, min(float(timeout), 1.0)))
 
 
 def upload(path: Path, on_progress=None) -> dict:

@@ -112,41 +112,29 @@ _FALLBACK_AUDIO = ("仅音频 (m4a/mp3)", "ba/bestaudio/b/best", True)
 #  2) 画质 build_quality_options(info)
 #     · 用解析结果里的真实 format_id 生成选项（默认第一项=最佳）
 #  3) 下载 download（复用 extract_profile + 选中 format_id）
-#     · 先用同一策略；googlevideo 403（网页端 HTTPS 常要 PO Token）时
-#       再换 android_vr / tv 等客户端，避免整单失败
+#     · 先用同一策略；googlevideo 403 时再换另一个客户端，避免整单失败
 # ═══════════════════════════════════════════════════════════════════════════
 
 # 策略：全部尝试后选「探测仍可用的最高分辨率」。
-# web/默认客户端常列出 720p+ 自适应，但 HTTPS 直链缺 PO Token 会 403；
-# android_vr / tv / web_safari(HLS) 更可能真下到文件。
+# 2026-12 起 android / tv / 默认的 tv_samsung、visionos 会要求登录，只剩缩略图。
+# web_embedded 的 HLS 仍能下到。默认客户端留给 yt-dlp 以后换默认值时再用。
 EXTRACT_STRATEGIES = [
+    {
+        "name": "web_embedded",
+        "use_cookie": False,
+        "extractor_args": {"youtube": {"player_client": ["web_embedded"]}},
+    },
     {
         "name": "默认客户端",
         "use_cookie": False,
         "extractor_args": None,
     },
-    {
-        "name": "android_vr",
-        "use_cookie": False,
-        "extractor_args": {"youtube": {"player_client": ["android_vr"]}},
-    },
-    {
-        "name": "tv+web_embedded",
-        "use_cookie": False,
-        "extractor_args": {"youtube": {"player_client": ["tv", "web_embedded"]}},
-    },
-    {
-        "name": "仅 Android",
-        "use_cookie": False,
-        "extractor_args": {"youtube": {"player_client": ["android"]}},
-    },
 ]
 
-# 下载 403 时优先换这些客户端（不锁解析时的 136+140）
+# 下载 403 时优先换这些客户端（不锁解析时的 format_id）
 _403_FALLBACK_ORDER = (
-    "android_vr",
+    "web_embedded",
     "默认客户端",
-    "tv+web_embedded",
 )
 _403_FALLBACK_FMT = "bv*+ba/b/bestvideo*+bestaudio/best/18/best"
 
@@ -905,9 +893,8 @@ def _friendly_ytdlp_error(msg: str) -> str:
         tips.append("年龄限制内容需要登录，公开解析无法下载。")
     if "403" in low and "forbidden" in low:
         tips.append(
-            "googlevideo 拒绝了媒体地址（HTTP 403）。网页端/默认客户端列出的 "
-            "720p+ 自适应流现在常要 PO Token，Range 探测也可能骗过、整段下载才 403。"
-            "程序会自动换 android_vr / tv 等客户端重试；仍失败请：\n"
+            "googlevideo 拒绝了媒体地址（HTTP 403）。"
+            "程序会自动换客户端重试；仍失败请：\n"
             "  pip install -U yt-dlp yt-dlp-ejs"
         )
 

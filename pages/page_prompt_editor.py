@@ -2947,10 +2947,10 @@ class _PromptSheet(QWidget):
                 self._clip_on = True
             except Exception:
                 pass
+        self._paste_btns_state = None
         self._clip_timer = QTimer(self)
         self._clip_timer.setInterval(500)
         self._clip_timer.timeout.connect(self._refresh_preset_paste_btns)
-        self._clip_timer.start()
 
     @staticmethod
     def _make_pair_row(left, mid, right, align_top: bool = False) -> QHBoxLayout:
@@ -3907,19 +3907,33 @@ class _PromptSheet(QWidget):
         except Exception:
             return False
 
-    def _refresh_preset_paste_btns(self):
-        for btn in list(getattr(self, "_preset_paste_btns", []) or []):
+    def _refresh_preset_paste_btns(self, *, force: bool = False):
+        btns = list(getattr(self, "_preset_paste_btns", []) or [])
+        clip_has = self._clipboard_has_text()
+        state = (
+            clip_has,
+            frozenset(getattr(self, "_frozen_keys", set()) or ()),
+            frozenset(getattr(self, "_locked_keys", set()) or ()),
+            bool(theme.is_dark),
+            len(btns),
+        )
+        if not force and state == getattr(self, "_paste_btns_state", None):
+            return
+        self._paste_btns_state = state
+        for btn in btns:
             try:
                 btn.objectName()
             except RuntimeError:
                 continue
-            self._style_preset_paste_btn(btn)
+            self._style_preset_paste_btn(btn, clip_has=clip_has)
 
-    def _style_preset_paste_btn(self, btn: QPushButton):
+    def _style_preset_paste_btn(self, btn: QPushButton, *, clip_has=None):
         key = str(btn.property("presetKey") or "")
         frozen = key in getattr(self, "_frozen_keys", set())
         locked = key in getattr(self, "_locked_keys", set())
-        has = (not frozen) and (not locked) and self._clipboard_has_text()
+        if clip_has is None:
+            clip_has = self._clipboard_has_text()
+        has = (not frozen) and (not locked) and bool(clip_has)
         btn.setEnabled(has)
         btn.setCursor(Qt.PointingHandCursor if has else Qt.ArrowCursor)
         h = self._hot_colors()
@@ -6257,10 +6271,17 @@ class _PromptSheet(QWidget):
         if not self._click_filter_on:
             QApplication.instance().installEventFilter(self)
             self._click_filter_on = True
+        timer = getattr(self, "_clip_timer", None)
+        if timer is not None and not timer.isActive():
+            timer.start()
+        self._refresh_preset_paste_btns()
         if getattr(self, "_theme_pending", False):
             self.restyle_theme()
 
     def hideEvent(self, event):
+        timer = getattr(self, "_clip_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
         if self._click_filter_on:
             QApplication.instance().removeEventFilter(self)
             self._click_filter_on = False

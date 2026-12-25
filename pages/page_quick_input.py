@@ -1176,7 +1176,10 @@ class PageQuickInput(QWidget):
         self.last_learning = None
         if removed and start <= pos < end and pos + removed <= end:
             if choice:
-                self.engine.undo_choice(choice)
+                if hasattr(choice, "wait"):
+                    choice = choice.wait(1.0)
+                if choice:
+                    self.engine.undo_choice(choice)
             self.engine.undo_observations(observations, run)
 
     def commit(self, word, learn=True):
@@ -1212,6 +1215,11 @@ class PageQuickInput(QWidget):
         self.prediction_context = "next/" + word[-1:]
         predictions = self.engine.predictions(word)
         self.refresh("", predictions)
+
+    def shutdown(self):
+        flush = getattr(self.engine, "flush_learning", None)
+        if callable(flush):
+            flush(timeout=2.0)
 
     def choose(self, slot):
         if self.direct_preview is not None:

@@ -14,7 +14,9 @@ import logging
 import os
 import time
 from datetime import datetime
-from logging.handlers import RotatingFileHandler
+import atexit
+import queue
+from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from typing import Optional
 
 _LOG_RETENTION_HOURS = 24.0
@@ -24,6 +26,20 @@ _CRASH_NAME_LEN = len("crash_YYYYMMDD_HHMMSS.log")
 
 _CONFIGURED = False
 _FILE_LOGGING_SUSPENDED = False
+_LOG_QUEUE = None
+_LOG_LISTENER = None
+_LOG_FILE_HANDLER = None
+_ATEXIT_REGISTERED = False
+
+
+class _NonBlockingQueueHandler(QueueHandler):
+    """QueueHandler that never blocks the caller thread if the queue is full."""
+
+    def enqueue(self, record):
+        try:
+            self.queue.put_nowait(record)
+        except queue.Full:
+            pass
 _LOG_DIR: Optional[str] = None
 
 
@@ -260,6 +276,49 @@ def install_exception_hooks(logger: Optional[logging.Logger] = None) -> None:
     sys.unraisablehook = _unraisable
 
 
+def flush_logging(timeout: float = 2.0) -> None:
+    """等待后台日志队列写完并刷盘，避免退出或切文件时丢日志。"""
+    q = _LOG_QUEUE
+    if q is not None:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while not q.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    fh = _LOG_FILE_HANDLER
+    if fh is not None:
+        try:
+            fh.flush()
+        except Exception:
+            pass
+
+
+def _stop_async_listener() -> None:
+    global _LOG_QUEUE, _LOG_LISTENER, _LOG_FILE_HANDLER
+    listener = _LOG_LISTENER
+    _LOG_LISTENER = None
+    if listener is not None:
+        try:
+            listener.stop()
+        except Exception:
+            pass
+    fh = _LOG_FILE_HANDLER
+    _LOG_FILE_HANDLER = None
+    if fh is not None:
+        try:
+            fh.flush()
+        except Exception:
+            pass
+        try:
+            fh.close()
+        except Exception:
+            pass
+    _LOG_QUEUE = None
+
+
+def shutdown_logging() -> None:
+    """进程退出前收尾后台日志线程并关闭文件句柄。"""
+    _stop_async_listener()
+
+
 def suspend_file_logging() -> None:
     """关掉 app.log 并拦住重新打开。导入 / 重置要替换或删除这个文件。
 
@@ -271,6 +330,10 @@ def suspend_file_logging() -> None:
     root = logging.getLogger("deskassist")
     for handler in list(root.handlers):
         try:
+            root.removeHandler(handler)
+        except Exception:
+            pass
+        try:
             handler.flush()
         except Exception:
             pass
@@ -278,10 +341,7 @@ def suspend_file_logging() -> None:
             handler.close()
         except Exception:
             pass
-        try:
-            root.removeHandler(handler)
-        except Exception:
-            pass
+    _stop_async_listener()
     if not any(isinstance(handler, logging.NullHandler) for handler in root.handlers):
         root.addHandler(logging.NullHandler())
     _CONFIGURED = False
@@ -303,7 +363,7 @@ def resume_file_logging() -> None:
 
 
 def _ensure_root_configured() -> None:
-    global _CONFIGURED
+    global _CONFIGURED, _LOG_QUEUE, _LOG_LISTENER, _LOG_FILE_HANDLER, _ATEXIT_REGISTERED
     if _FILE_LOGGING_SUSPENDED:
         return
     if _CONFIGURED:
@@ -331,7 +391,18 @@ def _ensure_root_configured() -> None:
             "%(asctime)s [%(levelname)s] %(name)s:%(lineno)d — %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         ))
-        root.addHandler(fh)
+        q = queue.Queue(maxsize=8192)
+        qh = _NonBlockingQueueHandler(q)
+        qh.setLevel(logging.DEBUG)
+        listener = QueueListener(q, fh, respect_handler_level=True)
+        listener.start()
+        _LOG_QUEUE = q
+        _LOG_FILE_HANDLER = fh
+        _LOG_LISTENER = listener
+        if not _ATEXIT_REGISTERED:
+            atexit.register(shutdown_logging)
+            _ATEXIT_REGISTERED = True
+        root.addHandler(qh)
     except Exception:
         # 写盘失败时至少不拖垮启动
         sh = logging.StreamHandler()

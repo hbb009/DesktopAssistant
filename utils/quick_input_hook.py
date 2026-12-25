@@ -28,6 +28,14 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x2, 0x4
 VK_BACK, VK_RETURN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_ESCAPE, VK_SPACE = 8, 13, 0x10, 0x11, 0x12, 0x1B, 0x20
 VK_PRIOR, VK_NEXT, VK_LWIN, VK_RWIN, VK_CAPITAL = 0x21, 0x22, 0x5B, 0x5C, 0x14
+VK_TAB = 0x09
+# 焦点还没确认时，开头的小写字母最多暂存这么久、这么多个。
+BUFFER_MS = 220
+BUFFER_MAX = 6
+BUFFER_POLL_MS = 30
+HOOK_CHECK_MS = 15000
+# 自己补发的按键带这个标记，钩子看到后直接放行。
+REPLAY_MARK = 0x5155494D
 # 美式键盘上的标点键 -> (不按 Shift, 按 Shift)
 PUNCT = {0xBA: (";", ":"), 0xBB: ("=", "+"), 0xBC: (",", "<"), 0xBD: ("-", "_"), 0xBE: (".", ">"),
          0xBF: ("/", "?"), 0xC0: ("`", "~"), 0xDB: ("[", "{"), 0xDC: ("\\", "|"), 0xDD: ("]", "}"),
@@ -337,7 +345,8 @@ def probe_caret(hwnd=None, *, native_only=False):
             return result
     if native_only:
         return None  # 仍需 UIA/MSAA 确认的控件交给工作线程。
-    if not result["editable"]:
+    caret_only = bool(result["editable"]) and result["source"] == "caret"
+    if not result["editable"] or caret_only:
         try:
             focus_pid = wintypes.DWORD()
             user32.GetWindowThreadProcessId(focus, ctypes.byref(focus_pid))
@@ -349,8 +358,14 @@ def probe_caret(hwnd=None, *, native_only=False):
             result["password"] = password
             result["role"] = f"uia{kind}"
             if blocked or password:
+                # 有系统光标也不能说明可以输入：密码框、只读、禁用一律不接管。
+                result["editable"] = False
+                result["rect"] = None
                 return result
-            if editable:
+            if caret_only:
+                # 光标位置已经可用；UIA 只用来排除密码、只读和禁用。
+                found = None
+            elif editable:
                 result["editable"] = True
                 result["source"] = "uia"
                 if rect:
@@ -362,6 +377,8 @@ def probe_caret(hwnd=None, *, native_only=False):
     render = user32.FindWindowExW(focus, None, "Chrome_RenderWidgetHostHWND", None)
     if render and found is not None:
         return result  # Chromium 以 UIA 为准；MSAA 的 accFocus 在网页里会误报（焦点不在输入框也返回 text）
+    if caret_only and found is not None:
+        return result  # UIA 已确认不是密码、只读或禁用；不再用 MSAA 改写光标判断
     try:
         found = msaa_focus(render or focus)
     except OSError:
@@ -374,6 +391,11 @@ def probe_caret(hwnd=None, *, native_only=False):
         result["password"] = password
         if state & (STATE_READONLY | STATE_UNAVAILABLE):
             result["editable"] = False
+        if caret_only:
+            if password or state & (STATE_PROTECTED | STATE_READONLY | STATE_UNAVAILABLE):
+                result["editable"] = False
+                result["rect"] = None
+            return result
         result["role"] = role
         if editable and not result["editable"]:
             result["editable"] = True
@@ -389,7 +411,8 @@ class _FocusWorker:
     """在工作线程调度焦点检测子进程。同时只跑一个请求，不排队。
 
     同一个窗口查完后可以立刻再用，直到 invalidate。超时返回后，晚到的结果
-    不会拿去回答另一个窗口。
+    不会拿去回答另一个窗口。子进程不可用时，在本线程直接检测，不让结果空等。
+    线程意外退出后，下次查询会重新启动它。
     """
     def __init__(self, helper=None):
         self.helper = helper
@@ -398,8 +421,42 @@ class _FocusWorker:
         self.state = threading.Lock()
         self._token = 0
         self._cache = None
+        self._stopped = False
+        self._com_ready = False
+        self.thread = None
+        self._start_thread()
+
+    def _start_thread(self):
         self.thread = threading.Thread(target=self._run, name="quick-input-focus", daemon=True)
         self.thread.start()
+
+    def _ensure_thread(self):
+        """线程意外退出时重建。旧线程若占着 busy，换一把新锁，避免之后永远查不到。"""
+        with self.state:
+            if self._stopped or (self.thread is not None and self.thread.is_alive()):
+                return
+            self.busy = threading.Lock()
+            self.jobs = queue.SimpleQueue()
+            self._start_thread()
+
+    def _close_helper(self):
+        if self.helper:
+            try:
+                self.helper.close()
+            except Exception:
+                pass
+
+    def _local_probe(self, hwnd):
+        """子进程失败或退避期间，在焦点检测线程里直接检测。不在界面线程或键盘钩子里调用。"""
+        if not self._com_ready:
+            try:
+                self._com_ready = ole32.CoInitializeEx(None, 0) in (0, 1)
+            except Exception:
+                self._com_ready = False
+        try:
+            return probe_caret(hwnd)
+        except Exception:
+            return None
 
     def _run(self):
         try:
@@ -407,7 +464,7 @@ class _FocusWorker:
                 try:
                     self.helper.start()
                 except Exception:
-                    self.helper.close()
+                    self._close_helper()
                     logging.exception("焦点检测预热失败")
             while True:
                 request = self.jobs.get()
@@ -415,7 +472,14 @@ class _FocusWorker:
                     return
                 hwnd, reply, ready, token = request
                 try:
-                    result = self.helper.probe(hwnd) if self.helper else probe_caret(hwnd)
+                    result = None
+                    if self.helper:
+                        try:
+                            result = self.helper.probe(hwnd)
+                        except Exception:
+                            result = None
+                    if result is None:
+                        result = self._local_probe(hwnd)
                     with self.state:
                         if token == self._token and result:
                             self._cache = (hwnd, result)
@@ -423,11 +487,15 @@ class _FocusWorker:
                 except Exception:
                     logging.exception("急速输入法焦点检测失败")
                 finally:
-                    self.busy.release()
+                    try:
+                        self.busy.release()
+                    except RuntimeError:
+                        pass
                     ready.set()
+        except Exception:
+            logging.exception("急速输入法焦点检测线程异常退出")
         finally:
-            if self.helper:
-                self.helper.close()
+            self._close_helper()
 
     def invalidate(self):
         """焦点换了，丢掉已经查到的结果。正在跑的那次结果也不会再被使用。"""
@@ -436,6 +504,7 @@ class _FocusWorker:
             self._cache = None
 
     def query(self, hwnd, timeout):
+        self._ensure_thread()
         with self.state:
             cached = self._cache
             token = self._token
@@ -456,8 +525,24 @@ class _FocusWorker:
         return reply[0] if reply else {}
 
     def stop(self):
+        with self.state:
+            self._stopped = True
         self.invalidate()
         self.jobs.put(None)
+
+
+def send_keys(vks):
+    """按原顺序补发被暂存的按键（按下+抬起）。返回是否全部送出。"""
+    inputs = []
+    for vk in vks:
+        for flags in (0, KEYEVENTF_KEYUP):
+            item = INPUT(type=INPUT_KEYBOARD)
+            item.u.ki = KEYBDINPUT(vk, 0, flags, 0, REPLAY_MARK)
+            inputs.append(item)
+    if not inputs:
+        return True
+    array = (INPUT * len(inputs))(*inputs)
+    return user32.SendInput(len(inputs), array, ctypes.sizeof(INPUT)) == len(inputs)
 
 
 def send_text(text):
@@ -700,6 +785,30 @@ class KeyboardComposer(QObject):
         self.layout_timer = QTimer(self, interval=180, timeout=self._check_layout)
         self.right_tap = False
         self.english_at = None
+        # 焦点未确认时暂存的开头字母：(vk, 按下时是否按着 Shift)
+        self._buffered = []
+        self._buffer_anchor = None
+        self._buffer_started = 0.0
+        self._buffer_timer = QTimer(self, singleShot=True, interval=BUFFER_POLL_MS)
+        self._buffer_timer.timeout.connect(self._check_buffer)
+        self._hook_timer = QTimer(self, interval=HOOK_CHECK_MS, timeout=self._keep_hooks)
+        self._deferred_logs = []
+        self._log_timer = QTimer(self, singleShot=True, interval=0)
+        self._log_timer.timeout.connect(self._flush_logs)
+
+    def _defer_log(self, message, exc=None):
+        """钩子回调里不写日志文件，交给事件循环稍后写。"""
+        self._deferred_logs.append((message, exc))
+        if not self._log_timer.isActive():
+            self._log_timer.start()
+
+    def _flush_logs(self):
+        pending, self._deferred_logs = self._deferred_logs, []
+        for message, exc in pending:
+            if exc is not None:
+                logging.error(message, exc_info=exc)
+            else:
+                logging.warning(message)
 
     def _check_layout(self):
         if self.active and (not self.layout.ensure() or (self.code and not self._same_place())):
@@ -725,6 +834,7 @@ class KeyboardComposer(QObject):
         from utils.focus_process import FocusProcess
         self._focus_worker = _FocusWorker(FocusProcess())
         self.layout_timer.start()
+        self._hook_timer.start()
         self._check_layout()
         return True
 
@@ -738,8 +848,10 @@ class KeyboardComposer(QObject):
         for handle in self.events:
             user32.UnhookWinEvent(handle)
         self.events.clear()
+        self._drop_buffer()
         self._cancel()
         self.layout_timer.stop()
+        self._hook_timer.stop()
         self._warm_timer.stop()
         self._warm_target = None
         if self._focus_worker is not None:
@@ -759,6 +871,8 @@ class KeyboardComposer(QObject):
     def _on_event(self, hook, event, hwnd, obj, child, thread, stamp):
         if not self.active:
             return
+        if self._buffered:
+            self._flush_buffer(replay_if_unknown=True)
         self._cancel()
         self.english_at = None
         self.right_tap = False
@@ -825,6 +939,9 @@ class KeyboardComposer(QObject):
                     pt = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents.pt
                     candidate_click = int(user32.WindowFromPoint(pt) or 0) == int(self.window.winId())
                 if not candidate_click:
+                    if self._buffered:
+                        # 点击发生前按下的字母属于点击前的焦点，先按顺序补发。
+                        self._replay_buffer()
                     if self.code:
                         self._cancel()
                     # Chromium 在同一 HWND 内切换编辑区域时不一定发出焦点通知。
@@ -865,6 +982,147 @@ class KeyboardComposer(QObject):
             return False
         self.rect = result["rect"]
         return place
+
+    # -- 焦点未确认时暂存开头字母 -------------------------------------------
+    def _drop_buffer(self):
+        self._buffer_timer.stop()
+        self._buffered = []
+        self._buffer_anchor = None
+
+    def _replay_buffer(self):
+        """把暂存的字母按原顺序补发给当前程序。补发的按键带标记，不会再次被拦截。"""
+        keys, self._buffered = self._buffered, []
+        self._buffer_timer.stop()
+        self._buffer_anchor = None
+        if not keys:
+            return
+        try:
+            if not send_keys([vk for vk, _shift in keys]):
+                self._defer_log("急速输入法未能补发暂存的字母")
+        except Exception as exc:
+            self._defer_log("急速输入法补发暂存字母失败", exc)
+
+    def _apply_buffer(self, place):
+        keys, self._buffered = self._buffered, []
+        self._buffer_timer.stop()
+        self._buffer_anchor = None
+        self.anchor = place
+        for vk, shift in keys:
+            if shift:
+                # Shift+字母：先把之前的字母原样上屏，再进入临时英文（与直接按下时一致）。
+                if self.code:
+                    self._commit(self.code)
+                self.english_at = place[:2]
+                if not send_keys([vk]):
+                    self._defer_log("急速输入法未能补发暂存的字母")
+                continue
+            if self.english_at:
+                if self.english_at == place[:2]:
+                    send_keys([vk])
+                    continue
+                self.english_at = None
+            if len(self.code) >= 40:
+                break
+            self.code += chr(vk).lower()
+        if self.code:
+            self._show()
+
+    def _resolve_buffer(self):
+        """检查暂存字母的去向：'wait' 继续等，'edit' 可输入，'pass' 不可输入或已超时。"""
+        if not self._buffered:
+            return "pass"
+        place = self._place()
+        if not place or place != self._buffer_anchor:
+            return "moved"
+        editable = self._editable()
+        if editable and editable == place:
+            return "edit"
+        if self._focus_timeout and (monotonic() - self._buffer_started) * 1000 < BUFFER_MS:
+            return "wait"
+        return "pass"
+
+    def _flush_buffer(self, replay_if_unknown=False):
+        """结束暂存：可输入则进入组字，否则按顺序补发。返回是否已进入组字。"""
+        if not self._buffered:
+            return False
+        state = self._resolve_buffer()
+        if state == "edit":
+            self._apply_buffer(self._buffer_anchor)
+            return True
+        if state == "moved" and not replay_if_unknown:
+            self._drop_buffer()
+            return False
+        if state == "moved":
+            # 焦点已经换了，补发会打到别的位置，直接丢弃。
+            self._drop_buffer()
+            return False
+        self._replay_buffer()
+        return False
+
+    def _check_buffer(self):
+        if not self._buffered or not self.active:
+            self._drop_buffer()
+            return
+        try:
+            state = self._resolve_buffer()
+            if state == "wait":
+                self._buffer_timer.start(BUFFER_POLL_MS)
+                return
+            if state == "edit":
+                self._apply_buffer(self._buffer_anchor)
+            elif state == "moved":
+                self._drop_buffer()
+            else:
+                self._replay_buffer()
+        except Exception as exc:
+            self._drop_buffer()
+            self._defer_log("急速输入法检查暂存字母失败", exc)
+
+    def _buffer_letter(self, vk, shift):
+        """焦点检测尚未完成时暂存小写字母。返回 True 表示已吞掉这一键。"""
+        place = self._place()
+        if not place:
+            return False
+        if self._buffered and place != self._buffer_anchor:
+            self._drop_buffer()
+        if not self._buffered:
+            self._buffer_anchor = place
+            self._buffer_started = monotonic()
+        if len(self._buffered) >= BUFFER_MAX:
+            return False
+        self._buffered.append((vk, shift))
+        self.swallowed.add(vk)
+        if not self._buffer_timer.isActive():
+            self._buffer_timer.start(BUFFER_POLL_MS)
+        worker = self._focus_worker
+        if worker is not None and not self._warm_timer.isActive():
+            self._warm_target = place[0]
+            self._warm_attempt = 0
+            self._warm_timer.start(25)
+        return True
+
+    def _keep_hooks(self):
+        """定期在没有组字时重装钩子，避免界面卡顿后系统悄悄卸掉钩子。"""
+        if not self.active or self.code or self._buffered:
+            return
+        try:
+            # 先装新钩子，成功后再卸旧钩子，中间不会出现没有钩子的空档，也不会重复收到按键。
+            module = kernel32.GetModuleHandleW(None)
+            keyboard = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self.proc, module, 0)
+            if not keyboard:
+                return
+            mouse = user32.SetWindowsHookExW(WH_MOUSE_LL, self.mouse_proc, module, 0)
+            if not mouse:
+                user32.UnhookWindowsHookEx(keyboard)
+                return
+            old_keyboard, old_mouse = self.hook, self.mouse_hook
+            self.hook, self.mouse_hook = keyboard, mouse
+            if old_keyboard:
+                user32.UnhookWindowsHookEx(old_keyboard)
+            if old_mouse:
+                user32.UnhookWindowsHookEx(old_mouse)
+        except Exception as exc:
+            self._defer_log("急速输入法重装钩子失败", exc)
 
     # -- 组字 ---------------------------------------------------------------
     def _candidates(self):
@@ -952,9 +1210,11 @@ class KeyboardComposer(QObject):
     def _flush_learning(self):
         self._learn_timer.stop()
         pending, self._learning = self._learning, []
+        engine = self.page.engine
+        learn_fn = engine.learn_async if hasattr(type(engine), "learn_async") else engine.learn
         for code, word in pending:
             try:
-                self.page.engine.learn(code, word, "混输", True)
+                learn_fn(code, word, "混输", True)
             except Exception:
                 logging.exception("急速输入法保存学习记录失败")
 
@@ -986,9 +1246,10 @@ class KeyboardComposer(QObject):
         try:
             if code == 0 and self._handle(wparam, ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents):
                 return 1
-        except Exception:
+        except Exception as exc:
+            self._drop_buffer()
             self._cancel()
-            logging.exception("急速输入法处理按键失败")
+            self._defer_log("急速输入法处理按键失败", exc)
         return user32.CallNextHookEx(None, code, wparam, lparam)
 
     def _handle(self, message, key):
@@ -997,6 +1258,8 @@ class KeyboardComposer(QObject):
             return False
         if message in (WM_KEYUP, WM_SYSKEYUP):
             if vk == 0xA1 and self.right_tap:
+                if self._buffered:
+                    self._flush_buffer()
                 self.right_tap = False
                 place = self._editable()
                 if place:
@@ -1010,9 +1273,14 @@ class KeyboardComposer(QObject):
         self.right_tap = False
         down = lambda v: user32.GetAsyncKeyState(v) & 0x8000
         if message != WM_KEYDOWN or any(down(v) for v in (VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN)):
+            if self._buffered:
+                self._flush_buffer()
             self._cancel()
             self.english_at = None
             return False
+        if self._buffered and not (0x41 <= vk <= 0x5A):
+            # 非字母键：先把暂存字母处理完，再按原逻辑处理这一键，保证顺序。
+            self._flush_buffer()
         if vk in (VK_ESCAPE, VK_RETURN) and (self.code or vk in self.swallowed):
             # 候选存在时先取消；同时吃掉长按产生的重复回车，避免误发送消息。
             self._cancel()
@@ -1025,6 +1293,11 @@ class KeyboardComposer(QObject):
         shift = bool(down(VK_SHIFT))
         caps = bool(user32.GetKeyState(VK_CAPITAL) & 1)
         letter = 0x41 <= vk <= 0x5A
+        if vk == VK_TAB:
+            # 同一窗口内用 Tab 切换控件时不一定有焦点通知，丢掉旧的焦点判断。
+            worker = self._focus_worker
+            if worker is not None:
+                worker.invalidate()
         if self.code and not self._same_place():
             self._cancel()
             return False
@@ -1053,6 +1326,36 @@ class KeyboardComposer(QObject):
             self._commit(output)
             self.swallowed.add(vk)
             return True
+        # 焦点还没确认时，先暂存开头的小写字母，不立刻漏成英文。
+        if letter and not self.code and not self._buffered and not (shift and not caps) and not self.english_at:
+            probe = self._editable()
+            if not probe and self._focus_timeout:
+                if self._buffer_letter(vk, False):
+                    return True
+            elif probe:
+                self.anchor = probe
+                self.code += chr(vk).lower()
+                self._show()
+                self.swallowed.add(vk)
+                return True
+            else:
+                return False
+        if self._buffered and letter:
+            state = self._resolve_buffer()
+            if state == "wait" and len(self._buffered) < BUFFER_MAX and not (shift and not caps):
+                self._buffered.append((vk, False))
+                self.swallowed.add(vk)
+                return True
+            if state == "edit":
+                self._apply_buffer(self._buffer_anchor)
+            elif state == "moved":
+                self._drop_buffer()
+            else:
+                # 仍未确认且已满或超时，或确认不可输入：按顺序补发已暂存字母，这一键也放行。
+                self._replay_buffer()
+                if not (shift and not caps):
+                    return False
+
         # Caps Lock 本身不启动英文。只有 Shift 实际打出大写字母时才进入。
         if letter and shift and not caps:
             place = self._editable()

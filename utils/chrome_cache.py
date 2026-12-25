@@ -12,6 +12,33 @@ from pathlib import Path
 from dataclasses import dataclass
 
 
+class CacheWatch:
+    """缓存一直在写时，等它停一会儿再扫；一直不停就到点也扫。"""
+
+    def __init__(self, quiet=1.2, cap=4.0):
+        self.quiet = quiet
+        self.cap = cap
+        self.token = None
+        self.pending = None
+        self.since = None
+        self.changed = None
+
+    def due(self, token, now):
+        if token is None or token == self.token:
+            self.pending = self.since = self.changed = None
+            return False
+        if token != self.pending:
+            self.pending = token
+            self.changed = now
+            if self.since is None:
+                self.since = now
+        return now - self.changed >= self.quiet or now - self.since >= self.cap
+
+    def ack(self, token):
+        self.token = token
+        self.pending = self.since = self.changed = None
+
+
 def shared(path, *, exclusive=False):
     if os.name != "nt":
         return open(path, "rb")
@@ -284,15 +311,105 @@ def stream_clips(root, raw, *, locked=False):
                 continue  # 仅有初始化段或共用音轨，未缓存视频内容
             choices = [a for a in audios if abs(a[1] - duration) < 0.5]
             audio = max(choices, key=lambda a: (all(a[2]), a[0]))[2] if choices else []
-            present = [p for p in video + audio if p]
-            missing = len(video + audio) - len(present)
-            status = f"缺 {missing} 片" if missing else ""
-            if not audio:
-                status = status or "缺音轨"
-            clips.append(Clip(mid, quality, duration, video, audio, status,
-                              max([stamp] + [p.stamp for p in present]),
-                              sum(p.size for p in present)))
+            clips.append(_clip(mid, quality, duration, video, audio, stamp))
+    have = {(c.media_id, c.resolution) for c in clips}
+    clips.extend(segment_clips(parts, have))
     return clips
+
+
+# /amplify_video/<id>/vid/avc1/<起毫秒>/<止毫秒>/<分辨率>/<文件>
+_TIMED_SEG = re.compile(
+    r"^/\w+/(\d+)/(?:pu/)?(vid|aud)/(avc1|hvc1|mp4a)/(\d+)/(\d+)/([\dx]+)/[^/]+\.(?:mp4|m4s)$")
+
+
+def segment_clips(parts, have):
+    """播放列表的 pl/ 目录经常不进磁盘缓存。分片仍在 vid/、aud/ 的时间目录下。"""
+    groups = {}
+    for path, part in parts.items():
+        m = _TIMED_SEG.fullmatch(path)
+        if not m:
+            continue
+        mid, track, codec, t0, t1, quality = m.groups()
+        groups.setdefault((mid, track, codec, quality), []).append((int(t0), int(t1), part))
+    videos, audios = {}, {}
+    for (mid, track, _codec, quality), items in groups.items():
+        (videos if track == "vid" else audios).setdefault(mid, []).append((quality, items))
+
+    clips = []
+    for mid, tracks in videos.items():
+        for quality, items in tracks:
+            if (mid, quality) in have:
+                continue
+            timed = _timed_track(items)
+            if not timed or not any(timed[1][1:]):
+                continue
+            duration, video, stamp = timed
+            step = _segment_step(items)
+            choices = []
+            for aq, audio_items in audios.get(mid, []):
+                aligned, audio_stamp = _align_track(audio_items, duration, step)
+                if any(aligned[1:]):
+                    choices.append((int(aq), aligned, audio_stamp))
+            if choices:
+                _aq, audio, audio_stamp = max(
+                    choices, key=lambda a: (sum(p is not None for p in a[1]), a[0]))
+                stamp = max(stamp, audio_stamp)
+            else:
+                audio = []
+            clips.append(_clip(mid, quality, duration, video, audio, stamp))
+    return clips
+
+
+def _segment_step(items):
+    steps = [t1 - t0 for t0, t1, _part in items if t1 > t0]
+    return max(set(steps), key=steps.count) if steps else 0
+
+
+def _timed_track(items):
+    step = _segment_step(items)
+    ends = [t1 for _t0, t1, _part in items if t1 > 0]
+    if not 100 <= step <= 60_000 or not ends:
+        return None
+    end = max(ends)
+    if end > 24 * 3600 * 1000 or (end + step - 1) // step > 20000:
+        return None
+    track, stamp = _align_track(items, end / 1000, step)
+    return end / 1000, track, stamp
+
+
+def _align_track(items, duration, step):
+    init, media, stamp = None, {}, 0
+    end = int(round(duration * 1000))
+    for t0, t1, part in items:
+        stamp = max(stamp, part.stamp)
+        if t0 == 0 and t1 == 0:
+            init = part
+        elif t1 > t0:
+            media[t0] = part
+    track = [init]
+    for t in range(0, end, step):
+        track.append(media.get(t))
+    return track, stamp
+
+
+def _media_ready(video, audio):
+    """初始化段不在磁盘上时，正片分片本身仍能还原。"""
+    return (bool(video[1:]) and bool(audio[1:]) and all(video[1:]) and all(audio[1:])
+            and (video[0] is None or audio[0] is None))
+
+
+def _clip(mid, quality, duration, video, audio, stamp):
+    present = [p for p in video + audio if p]
+    if _media_ready(video, audio):
+        status = ""
+    else:
+        missing = len(video + audio) - len(present)
+        status = f"缺 {missing} 片" if missing else ""
+        if not audio:
+            status = status or "缺音轨"
+    return Clip(mid, quality, duration, video, audio, status,
+                max([stamp] + [p.stamp for p in present]),
+                sum(p.size for p in present))
 
 
 def external_file(root, addr):
@@ -367,6 +484,145 @@ def track_file(path, parts):
             f.write(data)
 
 
+def _boxes(data, start, end):
+    off = start
+    while off + 8 <= end:
+        size = int.from_bytes(data[off:off + 4], "big")
+        name = data[off + 4:off + 8]
+        hdr = 8
+        if size == 1 and off + 16 <= end:
+            size = int.from_bytes(data[off + 8:off + 16], "big")
+            hdr = 16
+        if size < hdr or off + size > end:
+            break
+        yield name, off, size, hdr
+        off += size
+
+
+def _nested(data, want):
+    def walk(start, end):
+        for name, off, size, hdr in _boxes(data, start, end):
+            if name == want:
+                return data[off + hdr:off + size]
+            if name in (b"moof", b"traf"):
+                found = walk(off + hdr, off + size)
+                if found is not None:
+                    return found
+        return None
+    found = walk(0, len(data))
+    if found is None:
+        raise ValueError("无效媒体分片，请重新扫描")
+    return found
+
+
+def fragment_samples(data):
+    """一个 fMP4 分片里的样本。初始化段缺失时，画面参数在这些样本里。"""
+    body = _nested(data, b"tfhd")
+    flags = int.from_bytes(body[:4], "big") & 0xFFFFFF
+    p = 8
+    default = None
+    if flags & 0x1:
+        p += 8
+    if flags & 0x2:
+        p += 4
+    if flags & 0x8:
+        p += 4
+    if flags & 0x10:
+        default = int.from_bytes(body[p:p + 4], "big")
+    body = _nested(data, b"trun")
+    flags = int.from_bytes(body[:4], "big") & 0xFFFFFF
+    count = int.from_bytes(body[4:8], "big")
+    p = 8
+    if flags & 0x1:
+        p += 4
+    if flags & 0x4:
+        p += 4
+    sizes = []
+    for _ in range(count):
+        size = default
+        if flags & 0x100:
+            p += 4
+        if flags & 0x200:
+            size = int.from_bytes(body[p:p + 4], "big")
+            p += 4
+        if flags & 0x400:
+            p += 4
+        if flags & 0x800:
+            p += 4
+        if not size:
+            raise ValueError("无效媒体分片，请重新扫描")
+        sizes.append(size)
+    media = _nested(data, b"mdat")
+    if sum(sizes) != len(media):
+        raise ValueError("无效媒体分片，请重新扫描")
+    off, samples = 0, []
+    for size in sizes:
+        samples.append(media[off:off + size])
+        off += size
+    return samples
+
+
+def annexb_sample(sample):
+    out, off = bytearray(), 0
+    while off + 4 <= len(sample):
+        n = int.from_bytes(sample[off:off + 4], "big")
+        if n < 1 or off + 4 + n > len(sample):
+            raise ValueError("无效视频分片，请重新扫描")
+        out += b"\x00\x00\x00\x01" + sample[off + 4:off + 4 + n]
+        off += 4 + n
+    if off != len(sample) or not out:
+        raise ValueError("无效视频分片，请重新扫描")
+    return bytes(out)
+
+
+_AAC_RATES = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000)
+
+
+def _aac_channels(sample):
+    kind = sample[0] >> 5
+    return 1 if kind == 0 else 2
+
+
+def _adts(frame, rate, channels):
+    index = _AAC_RATES.index(rate)
+    n = len(frame) + 7
+    return bytes((
+        0xFF, 0xF1,
+        (1 << 6) | (index << 2) | ((channels >> 2) & 1),
+        ((channels & 3) << 6) | ((n >> 11) & 3),
+        (n >> 3) & 0xFF,
+        ((n & 7) << 5) | 0x1F,
+        0xFC,
+    )) + frame
+
+
+def _write_annexb(path, parts):
+    frames = 0
+    with path.open("wb") as f:
+        for part in parts:
+            for sample in fragment_samples(part.payload()):
+                f.write(annexb_sample(sample))
+                frames += 1
+    if not frames:
+        raise ValueError("无效视频分片，请重新扫描")
+    return frames
+
+
+def _write_adts(path, parts, seconds):
+    groups = [fragment_samples(part.payload()) for part in parts]
+    frames = groups[0]
+    if not frames:
+        raise ValueError("无效音频分片，请重新扫描")
+    each = seconds / len(parts)
+    measured = 1024 * len(frames) / each if each else 48000
+    rate = min(_AAC_RATES, key=lambda item: abs(item - measured))
+    channels = _aac_channels(frames[0])
+    with path.open("wb") as f:
+        for samples in groups:
+            for sample in samples:
+                f.write(_adts(sample, rate, channels))
+
+
 def run_ffmpeg(args, timeout):
     from utils.region_recorder import find_ffmpeg
     ff = find_ffmpeg()
@@ -383,9 +639,20 @@ def run_ffmpeg(args, timeout):
 def thumbnail(clip):
     if clip.extension:
         return clip.image
-    if not all(clip.video[:2]):
+    if not clip.video:
         return b""
     with tempfile.TemporaryDirectory() as tmp:
+        if clip.video[0] is None:
+            if len(clip.video) < 2 or clip.video[1] is None:
+                return b""
+            raw = Path(tmp) / "v.h264"
+            _write_annexb(raw, [clip.video[1]])
+            return run_ffmpeg(["-f", "h264", "-r", "24", "-i", str(raw),
+                               "-frames:v", "1", "-vf",
+                               "scale=144:96:force_original_aspect_ratio=decrease",
+                               "-f", "image2pipe", "-vcodec", "png", "pipe:1"], 10)
+        if not all(clip.video[:2]):
+            return b""
         v = Path(tmp) / "v.mp4"
         track_file(v, clip.video[:2])
         return make_image(v)
@@ -411,6 +678,16 @@ def export_clip(clip, folder):
             run_ffmpeg(["-protocol_whitelist", "file", "-f", fmt, "-i", str(out),
                         "-map", "0:V:0", "-map", "0:a?", "-c", "copy", "-f", "null", "-"], 300)
             base = f"Chrome_{clip.media_id}_{clip.resolution}"
+        elif _media_ready(clip.video, clip.audio):
+            raw_v, raw_a = Path(tmp) / "v.h264", Path(tmp) / "a.aac"
+            frames = _write_annexb(raw_v, [p for p in clip.video[1:]])
+            _write_adts(raw_a, [p for p in clip.audio[1:]], clip.seconds)
+            rate = f"{frames / clip.seconds:.3f}" if clip.seconds else "24"
+            run_ffmpeg(["-f", "h264", "-r", rate, "-i", str(raw_v),
+                        "-f", "aac", "-i", str(raw_a),
+                        "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+                        "-movflags", "+faststart", str(out)], 300)
+            base = f"X_{clip.media_id}_{clip.resolution}"
         else:
             track_file(v, clip.video)
             track_file(a, clip.audio)

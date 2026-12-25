@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections import deque
 from typing import Dict, List, Optional, Tuple
@@ -93,6 +94,11 @@ class PreDownloadStore:
         # 重新处理排到队头的链接。编辑器按分段重写队列时仍把它留在最前，
         # 直到这条离开队列。不写入文件。
         self._priority_url = ""
+        self._write_lock = threading.Lock()
+        self._write_queue = deque()
+        self._write_running = False
+        self._write_idle = threading.Event()
+        self._write_idle.set()
         self._load()
 
     @property
@@ -141,7 +147,48 @@ class PreDownloadStore:
             if plat in self.queues:
                 self.queues[plat].append(url)
 
+    def flush(self, timeout: float = 3.0) -> bool:
+        """等待后台队列写盘完成。"""
+        return bool(self._write_idle.wait(timeout))
+
+    def _submit_async_write(self, store_path: str, queue_text: str, failed_path: str, failed_snapshot) -> None:
+        with self._write_lock:
+            # 连续复制入队时，旧快照若不含失败列表变更可直接合并掉
+            if failed_snapshot is None and self._write_queue and self._write_queue[-1][3] is None and self._write_queue[-1][0] == store_path:
+                self._write_queue.pop()
+            self._write_queue.append((store_path, queue_text, failed_path, failed_snapshot))
+            if not self._write_running:
+                self._write_running = True
+                self._write_idle.clear()
+                try:
+                    threading.Thread(
+                        target=self._drain_async_writes,
+                        name="pre-dl-writer",
+                        daemon=True,
+                    ).start()
+                except Exception:
+                    self._write_running = False
+                    self._write_queue.pop()
+                    self._write_idle.set()
+                    raise
+
+    def _drain_async_writes(self) -> None:
+        while True:
+            with self._write_lock:
+                if not self._write_queue:
+                    self._write_running = False
+                    self._write_idle.set()
+                    return
+                store_path, queue_text, failed_path, failed_snapshot = self._write_queue.popleft()
+            try:
+                atomic_text(store_path, queue_text)
+                if failed_snapshot is not None:
+                    write_failures(failed_path, failed_snapshot)
+            except Exception:
+                log.exception("后台保存预下载队列失败")
+
     def _commit(self, items, failed, *, finished_at=None, force=False):
+        self.flush(timeout=3.0)
         if self._load_error:
             raise OSError(self._load_error)
         stamp = self.last_finish_ts if finished_at is None else finished_at
@@ -262,6 +309,31 @@ class PreDownloadStore:
         # 再次复制同一链接 = 准备重试，从「无法处理」拿回队列
         failed = [u for u in self.failed if u != line]
         self._commit(self.items + [(plat, line)], failed)
+        return True
+
+    def enqueue_async(self, plat: str, text: str, *, allow_dup: bool = False) -> bool:
+        """立即更新内存队列，后台线程顺序落盘（供全局剪贴板自动入队使用）。"""
+        if self._load_error:
+            raise OSError(self._load_error)
+        plat = (plat or "").strip()
+        line = normalize_line(text)
+        if plat not in PLATFORMS or not line:
+            return False
+        if not allow_dup and any(p == plat and u == line for p, u in self.items):
+            return False
+        failed = [u for u in self.failed if u != line]
+        failed_changed = failed != self.failed
+        new_items = self.items + [(plat, line)]
+        self.items = new_items
+        self.failed = failed
+        self._rebuild_queues()
+        queue_text = format_sectioned_txt(new_items, self.last_finish_ts)
+        self._submit_async_write(
+            _store_path(),
+            queue_text,
+            self.failed_path,
+            list(failed) if failed_changed else None,
+        )
         return True
 
     def remove_at(self, plat: str, index: int) -> Optional[str]:

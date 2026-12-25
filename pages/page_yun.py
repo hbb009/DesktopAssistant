@@ -1313,13 +1313,13 @@ class PageYun(QWidget):
             viewer.close()
         try:
             yun_host.clear_remote()
-            yun_host.shutdown()
+            yun_host.shutdown(timeout=0.6)
         except Exception:
             log.exception("关闭中转站失败")
         worker = getattr(self, "_worker", None)
         if worker is not None:
             worker.stop()
-            worker.wait(2000)
+            worker.wait(600)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Resize and self._cards and obj is self._file_scroll.viewport():
