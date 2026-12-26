@@ -37,6 +37,96 @@ class ComposerTests(unittest.TestCase):
         self.assertTrue(self.press(73))
         self.send.assert_not_called()
 
+    def test_candidate_stays_on_monitor_even_for_scrolled_web_content(self):
+        work = (-1920, -180, 0, 900)
+        for y in (-10000, -180, 850, 900, 10000):
+            caret = h.wintypes.RECT(-20, y, -18, y + 20)
+            x, top = h._bubble_position(caret, work, 450, 56, 2)
+            self.assertEqual(x, -450)
+            self.assertTrue(-180 <= top <= 844)
+
+    def test_chrome_bubble_uses_pointer_and_keeps_spelling_and_words(self):
+        def window_rect(hwnd, out):
+            r = out._obj
+            r.left, r.top, r.right, r.bottom = 100, 100, 1500, 1000
+            return True
+
+        def cursor(out):
+            out._obj.x, out._obj.y = 560, 500
+            return True
+
+        def monitor(handle, info):
+            info[5:9] = [0, 0, 1920, 1040]
+            return True
+
+        self.api.GetWindowRect.side_effect = window_rect
+        self.api.GetCursorPos.side_effect = cursor
+        self.api.GetClassNameW.side_effect = lambda hwnd, name, size: setattr(name, "value", "Chrome_WidgetWin_1")
+        self.api.GetMonitorInfoW.side_effect = monitor
+        self.api.GetDpiForWindow.return_value = 96
+        self.api.GetForegroundWindow.return_value = 1
+        self.api.GetWindowLongW.return_value = 0
+        window = self.c.window
+        self.addCleanup(window.close)
+        window.present("ni", ["你", "尼"], 0, (200, 720, 1200, 748))
+        self.assertTrue(window.isVisible())
+        self.assertEqual(window.spelling, "ni")
+        self.assertEqual(window.labels, ["1 你", "2 尼"])
+        self.assertFalse(window.grab().isNull())
+        self.assertEqual(self.api.SetWindowPos.call_args.args[2:4], (560, 520))
+        window.present("nin", ["您"], 0, None)
+        self.api.GetCursorPos.assert_called_once()
+        window.hide()
+        window.present("ni", ["你"], 0, (700, 300, 702, 320))
+        self.assertEqual(self.api.SetWindowPos.call_args.args[2:4], (700, 322))
+        window.hide()
+        window.present("ni", ["你"], 0, (200, 6000, 1200, 6028))
+        self.assertEqual(self.api.SetWindowPos.call_args.args[2:4], (560, 520))
+
+    def test_web_caret_refreshes_each_word_without_moving_mouse(self):
+        from PyQt5.QtTest import QTest
+        self.c.hook = 1
+        self.c._place.return_value = (1, 2, None)
+        self.c.window.present = Mock()
+        self.c.window.isVisible = Mock(return_value=False)
+        rect = h.wintypes.RECT
+        with patch("utils.quick_input_hint.locate_caret", side_effect=[
+                (rect(610, 400, 610, 420), None), (rect(652, 400, 653, 420), None)]) as locate:
+            for x in (610, 652):
+                self.ni()
+                self.c.rect = (100, 600, 900, 628)
+                self.c._present_candidates()
+                for _ in range(100):
+                    QTest.qWait(5)
+                    if not self.c._caret_busy:
+                        break
+                self.assertEqual(self.c.rect, (x, 400, x + 2, 420))
+                self.assertEqual(self.c.window.present.call_args.args[-1], self.c.rect)
+                self.c._cancel()
+            self.assertEqual(locate.call_count, 2)
+
+    def test_late_caret_does_not_reopen_or_move_cancelled_candidates(self):
+        self.ni()
+        token = self.c._caret_request = object()
+        self.c._caret_wait.start()
+        self.c._cancel()
+        self.c.window.move_to_caret = Mock()
+        self.c._apply_caret(token, h.wintypes.RECT(50, 70, 52, 90))
+        self.assertFalse(self.c._caret_wait.isActive())
+        self.c.window.move_to_caret.assert_not_called()
+        self.assertFalse(self.c.window.isVisible())
+
+    def test_slow_web_caret_corrects_fallback_and_missing_caret_keeps_it(self):
+        self.ni()
+        token = self.c._caret_request = object()
+        self.c.window.move_to_caret = Mock()
+        with patch.object(self.c.window, "isVisible", return_value=True):
+            self.c._apply_caret(token, None)
+            self.c.window.move_to_caret.assert_not_called()
+            caret = h.wintypes.RECT(810, 550, 811, 570)
+            self.c._apply_caret(token, caret)
+            self.c.window.move_to_caret.assert_called_once_with(caret)
+
     def test_candidate_mirror(self):
         from pages.page_quick_input import PageQuickInput
         engine = Mock()

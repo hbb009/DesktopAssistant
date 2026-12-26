@@ -15,6 +15,21 @@ class Monitor(ctypes.Structure):
                 ("device", wintypes.WCHAR * 32)]
 
 
+def locate_caret(target):
+    """在后台读取当前插入点，返回屏幕物理坐标和所在显示器。"""
+    arch = "x64" if ctypes.sizeof(ctypes.c_void_p) == 8 else "x86"
+    path = resource_path("assets", "quick_input", "windows", arch, "quick_caret_v2.dll")
+    try:
+        fn = ctypes.CDLL(str(path)).LocateCaret
+        fn.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT), ctypes.POINTER(Monitor)]
+        fn.restype = wintypes.BOOL
+        rect, monitor = wintypes.RECT(), Monitor()
+        if fn(target, ctypes.byref(rect), ctypes.byref(monitor)):
+            return rect, monitor
+    except (OSError, AttributeError):
+        return None
+
+
 def foreground():
     fn = ctypes.windll.user32.GetForegroundWindow
     fn.restype = wintypes.HWND
@@ -83,13 +98,9 @@ class ActivationHint(QObject):
         def locate():
             result = None
             try:
-                arch = "x64" if ctypes.sizeof(ctypes.c_void_p) == 8 else "x86"
-                path = resource_path("assets", "quick_input", "windows", arch, "quick_caret_v2.dll")
-                dll = ctypes.CDLL(str(path))
-                fn = dll.LocateCaret
-                fn.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT), ctypes.POINTER(Monitor)]
-                rect, monitor = wintypes.RECT(), Monitor()
-                if fn(target, ctypes.byref(rect), ctypes.byref(monitor)):
+                found = locate_caret(target)
+                if found:
+                    rect, monitor = found
                     result = (monitor.device, rect.left-monitor.bounds.left,
                               rect.top-monitor.bounds.top, rect.bottom-rect.top)
             finally:

@@ -11,7 +11,7 @@ import threading
 from time import monotonic
 from ctypes import wintypes
 
-from PyQt5.QtCore import QObject, QRectF, QSize, Qt, QTimer
+from PyQt5.QtCore import QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PyQt5.QtWidgets import QApplication, QWidget
 
@@ -107,6 +107,7 @@ user32.GetKeyboardLayoutList.argtypes = [ctypes.c_int, ctypes.POINTER(wintypes.H
 user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
 user32.GetKeyboardLayout.restype = wintypes.HANDLE
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.MonitorFromRect.restype = wintypes.HANDLE
 user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
 user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
@@ -622,10 +623,47 @@ class EnglishLayout:
         self.us = None
 
 
+def _bubble_anchor(hwnd, rect):
+    """优先用实际插入点。网页可能只给出整段内容的边界，甚至是屏外坐标。"""
+    bounds = wintypes.RECT()
+    known = user32.GetWindowRect(hwnd, ctypes.byref(bounds)) and (
+        bounds.left < bounds.right and bounds.top < bounds.bottom)
+
+    def inside(x, y):
+        return not known or (bounds.left <= x < bounds.right and bounds.top <= y < bounds.bottom)
+
+    valid = rect and rect[3] > rect[1] and inside(rect[0], rect[3] - 1)
+    if valid and rect[2] - rect[0] <= 16 and rect[3] - rect[1] <= 120:
+        return wintypes.RECT(*rect)
+    if valid:
+        name = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(wintypes.HWND(hwnd), name, len(name))
+        if not name.value.startswith("Chrome_"):
+            return wintypes.RECT(*rect)
+    point = wintypes.POINT()
+    if user32.GetCursorPos(ctypes.byref(point)) and inside(point.x, point.y):
+        x, y = point.x, point.y
+    elif valid:
+        return wintypes.RECT(*rect)
+    else:
+        x = (bounds.left + bounds.right) // 2
+        y = (bounds.top + bounds.bottom) // 2
+    return wintypes.RECT(x, y, x + 2, y + 18)
+
+
+def _bubble_position(caret, work, width, height, gap):
+    left, top, right, bottom = work
+    x = max(left, min(caret.left, right - width))
+    y = caret.bottom + gap
+    if y + height > bottom:
+        y = caret.top - height - gap
+    return x, max(top, min(y, bottom - height))
+
+
 class CandidateWindow(QWidget):
     """与原 TSF 输入法 candidate_bubble.h 同款的候选泡泡：圆角白底、每个候选一个圆角小框、
     「1 词」标签、超过 9 个时末尾有 − / + 翻页框；颜色取主题的 panel/panel_2/text/border/sel_bg/sel_text。
-    不显示拼音字母，与原来在其它程序里的样子一致。"""
+    第一行显示当前编码，第二行显示候选词。"""
 
     def __init__(self, choose=None, turn=None):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
@@ -637,6 +675,12 @@ class CandidateWindow(QWidget):
         self.labels, self.boxes, self.count = [], [], 0
         self.hover = self.pressed = -1
         self.scale = 1.0
+        self._anchor = None
+        self.spelling = ""
+
+    def hideEvent(self, event):
+        self._anchor = None
+        super().hideEvent(event)
 
     def colors(self):
         default = ["#ffffff", "#f8faf4", "#192c2c", "#d4dcd4", "#e6f2d1", "#34514b"]
@@ -682,24 +726,38 @@ class CandidateWindow(QWidget):
         self.hover = -1
         self.update()
         # 位置：光标下方 2px；放不下就放到上方（与原版一致），物理像素直接给 Win32
-        pw, ph = round(width * ratio), round(height * ratio)
-        if rect:
-            caret = wintypes.RECT(*rect)
-        else:
-            pt = wintypes.POINT()
-            user32.GetCursorPos(ctypes.byref(pt))
-            caret = wintypes.RECT(pt.x, pt.y, pt.x + 2, pt.y + 18)
+        # 组字和翻页期间固定位置，防止鼠标移向候选时泡泡跟着跑。
+        if self._anchor is None:
+            self._anchor = _bubble_anchor(fg, rect)
+        self._position(dpi)
+
+    def move_to_caret(self, rect):
+        if not self.isVisible() or self.pressed >= 0 or self.underMouse():
+            return
+        self._anchor = rect
+        self._position(user32.GetDpiForWindow(user32.GetForegroundWindow()) or 96)
+
+    def _position(self, dpi):
+        ratio = self.devicePixelRatioF() or 1.0
+        pw, ph = round(self.width() * ratio), round(self.height() * ratio)
+        caret = self._anchor
         info = (ctypes.c_long * 10)()
-        info[0] = 40
+        info[0] = ctypes.sizeof(info)
         monitor = user32.MonitorFromRect(ctypes.byref(caret), 2)
-        user32.GetMonitorInfoW(monitor, info)
-        work = (info[5], info[6], info[7], info[8])
-        gap = round(2 * dpi / 96)
-        x = min(max(caret.left, work[0]), work[2] - pw)
-        y = caret.bottom + gap
-        if y + ph > work[3]:
-            y = max(work[1], caret.top - ph - gap)
-        user32.SetWindowPos(int(self.winId()), wintypes.HWND(-1), x, y, 0, 0, 0x0001 | 0x0010 | 0x0040)
+        if monitor and user32.GetMonitorInfoW(monitor, info):
+            x, y = _bubble_position(caret, info[5:9], pw, ph, round(2 * dpi / 96))
+            if user32.SetWindowPos(int(self.winId()), wintypes.HWND(-1), x, y, 0, 0,
+                                   0x0001 | 0x0010 | 0x0040):
+                return
+        # Win32 定位失败时改用 Qt 逻辑坐标，避免留在上次使用的屏幕。
+        from PyQt5.QtGui import QCursor
+        pos = QCursor.pos()
+        screen = QApplication.screenAt(pos) or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        point = wintypes.RECT(pos.x(), pos.y(), pos.x() + 2, pos.y() + 18)
+        self.move(*_bubble_position(point, (area.left(), area.top(), area.right() + 1, area.bottom() + 1),
+                                    self.width(), self.height(), 2))
+        self.raise_()
 
     def paintEvent(self, event):
         bg, panel2, text, border, sel_bg, sel_text = self.colors()
@@ -754,6 +812,8 @@ class CandidateWindow(QWidget):
 class KeyboardComposer(QObject):
     """低级键盘钩子；engine 复用急速输入法页面的 InputEngine。"""
 
+    _caret_ready = pyqtSignal(object, object)
+
     def __init__(self, page, parent=None):
         super().__init__(parent)
         self.page = page
@@ -767,6 +827,11 @@ class KeyboardComposer(QObject):
         self.swallowed = set()
         self.rect = self.anchor = None
         self._paint_pending = False
+        self._caret_ready.connect(self._apply_caret, Qt.QueuedConnection)
+        self._caret_request = None
+        self._caret_wait = QTimer(self, singleShot=True, interval=40)
+        self._caret_wait.timeout.connect(self._show_bubble)
+        self._caret_busy = False
         self._focus_worker = None
         self._warm_timer = QTimer(self, singleShot=True)
         self._warm_timer.timeout.connect(self._warm_focus)
@@ -1144,10 +1209,62 @@ class KeyboardComposer(QObject):
     def _present_candidates(self):
         self._paint_pending = False
         if self.code:
-            self.window.present(self.code, self.words, self.offset, self.rect)
+            self._request_caret()
+            if not self._caret_wait.isActive():
+                self._show_bubble()
             self.page.preview_composition(self.code, self.words, self.offset)
         elif self.page.direct_preview is not None:
             self.page.preview_composition()
+
+    def _show_bubble(self):
+        if self.code and self._same_place():
+            self.window.present(self.code, self.words, self.offset, self.rect)
+
+    def _request_caret(self):
+        # 焦点缓存用来判断能否输入，同一输入框内移动光标不会使它失效。
+        # 每轮组字只定位一次，不在按键钩子或界面线程内等待辅助功能接口。
+        if (self._caret_busy or self._caret_request is not None or not self.code
+                or not self.anchor or len(self.anchor) == 4 or not self.active):
+            return
+        target = self.anchor[0]
+        # 有 Win32 插入点时立即画；网页只给出输入框边界时先等一帧，避免从鼠标处跳过来。
+        if not self.anchor[2] and not self.window.isVisible():
+            self._caret_wait.start()
+        token = self._caret_request = object()
+        self._caret_busy = True
+
+        def locate():
+            rect = None
+            try:
+                from utils.quick_input_hint import locate_caret
+                found = locate_caret(target)
+                if found:
+                    rect = found[0]
+            finally:
+                try:
+                    self._caret_ready.emit(token, rect)
+                except RuntimeError:
+                    pass  # 程序退出时 Qt 对象可能已销毁。
+
+        threading.Thread(target=locate, name="quick-input-caret", daemon=True).start()
+
+    def _apply_caret(self, token, rect):
+        self._caret_busy = False
+        if token is not self._caret_request:
+            # 旧查询结束时可能已经在输入下一个词。
+            self._request_caret()
+            return
+        self._caret_wait.stop()
+        if not self.code or not self._same_place():
+            return
+        if rect is not None and 0 < rect.bottom - rect.top <= 160 and 0 <= rect.right - rect.left <= 32:
+            # 统一为插入点宽度，避免把宽字符误判为整个编辑框。
+            self.rect = (rect.left, rect.top, rect.left + 2, rect.bottom)
+            if self.window.isVisible():
+                self.window.move_to_caret(rect)
+                return
+        if not self.window.isVisible():
+            self._show_bubble()
 
     def _drop_retry(self):
         self._retry_timer.stop()
@@ -1167,6 +1284,8 @@ class KeyboardComposer(QObject):
                 logging.exception("急速输入法重新检查焦点失败")
 
     def _cancel(self):
+        self._caret_request = None
+        self._caret_wait.stop()
         self._drop_retry()
         if self.code:
             self.window.hide()
@@ -1366,7 +1485,7 @@ class KeyboardComposer(QObject):
 
         # 主键盘 -、=、Shift+= 和小键盘减、加。没有可见候选时交给系统。
         if vk in (0xBB, 0x6B, 0x6D) or (vk == 0xBD and not shift):
-            if self.words and self.window.isVisible():
+            if self.words and (self.window.isVisible() or self._caret_wait.isActive()):
                 self._click_turn(vk in (0xBB, 0x6B))
                 self.swallowed.add(vk)
                 return True

@@ -135,7 +135,11 @@ def cached_files(root, raw):
         if state or not 0 < length <= 928:
             continue
         key = raw[k+96:k+96+length]
-        if b"http" not in key or b"video.twimg.com/" in key or b"\0" in key:
+        if b"http" not in key or b"\0" in key:
+            continue
+        # X 的独立 MP4 也会使用 Range_ 分块，只有流式播放列表、初始化段和分片交给流扫描。
+        if b"video.twimg.com/" in key and not re.search(
+                rb"https?://video\.twimg\.com/(?:tweet_video/|\w+/\d+/(?:pu/)?vid/(?:\d+x\d+/)?)[^/? :]+\.mp4(?:[?:]|$)", key):
             continue
         ts = stamp / 1e6 - 11644473600
         if not 0 < ts < 4102444800:
@@ -189,6 +193,8 @@ def cached_files(root, raw):
             continue
         source = re.search(rb"https?://([a-zA-Z0-9.-]+)", key)
         host = source[1].decode().removeprefix("www.") if source else "Web"
+        if b"video.twimg.com/" in key:
+            host = "X"
         ident = hashlib.sha256(key + signature).hexdigest()[:16]
         yield Clip(ident, "", 0, [chunks[i] for i in range(count)], [], "",
                    max(p.stamp for p in chunks.values()), total, host, ext)
@@ -236,9 +242,11 @@ def scan_files(root, raw):
                 write_file(path, clip)
                 if not probe_file(path, clip):
                     continue
-                clip.image = make_image(path)
-                if clip.image:
-                    yield clip
+                try:
+                    clip.image = make_image(path)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass  # 已验证的视频即使缩略图生成失败，也应保留列表记录。
+                yield clip
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
 
@@ -252,8 +260,7 @@ def scan(root):
     return sorted(clips, key=lambda c: -c.stamp)
 
 
-def stream_clips(root, raw, *, locked=False):
-    parts = {}
+def _stream_parts(root, raw):
     for hit in re.finditer(rb"https://video\.twimg\.com/[\w]+/\d+/", raw):
         k = 8192 + ((hit.start() - 8192) // 256) * 256
         if k < 8192 or k + 96 > len(raw):
@@ -276,8 +283,20 @@ def stream_clips(root, raw, *, locked=False):
                     continue
             except OSError:
                 continue
-        if path not in parts or ts > parts[path].stamp:
-            parts[path] = Part(root, k, raw[k:k+96+length], addr, size, ts)
+        yield path, Part(root, k, raw[k:k+96+length], addr, size, ts)
+
+
+def _audio_rank(track, bitrate):
+    media = track[1:]
+    coverage = sum(p is not None for p in media) / max(1, len(media))
+    return coverage, bool(track and track[0]), int(bitrate) if str(bitrate).isdigit() else 0
+
+
+def stream_clips(root, raw, *, locked=False, entries=None):
+    parts = {}
+    for path, part in (_stream_parts(root, raw) if entries is None else entries):
+        if path not in parts or part.stamp > parts[path].stamp:
+            parts[path] = part
 
     groups = {}
     for path, part in parts.items():
@@ -310,7 +329,8 @@ def stream_clips(root, raw, *, locked=False):
             if not any(video[1:]):
                 continue  # 仅有初始化段或共用音轨，未缓存视频内容
             choices = [a for a in audios if abs(a[1] - duration) < 0.5]
-            audio = max(choices, key=lambda a: (all(a[2]), a[0]))[2] if choices else []
+            # 多条音轨都缺片时按正片覆盖率选择；码率按数值比较。
+            audio = max(choices, key=lambda a: _audio_rank(a[2], a[0]))[2] if choices else []
             clips.append(_clip(mid, quality, duration, video, audio, stamp))
     have = {(c.media_id, c.resolution) for c in clips}
     clips.extend(segment_clips(parts, have))
@@ -352,7 +372,7 @@ def segment_clips(parts, have):
                     choices.append((int(aq), aligned, audio_stamp))
             if choices:
                 _aq, audio, audio_stamp = max(
-                    choices, key=lambda a: (sum(p is not None for p in a[1]), a[0]))
+                    choices, key=lambda a: _audio_rank(a[1], a[0]))
                 stamp = max(stamp, audio_stamp)
             else:
                 audio = []
@@ -418,8 +438,8 @@ def external_file(root, addr):
     return root / f"f_{addr & 0xfffffff:06x}"
 
 
-def delete_clip(root, clip):
-    """仅清除已复核的独立媒体文件。永不修改索引或共用数据块。"""
+def delete_clip(root, clip, *, variants=None):
+    """清除同一来源、同一视频 ID 的所有画质的独立媒体文件。永不修改索引或共用数据块。"""
     if os.name != "nt":
         raise RuntimeError("仅支持 Windows Chrome 缓存")
     root = Path(root)
@@ -433,31 +453,49 @@ def delete_clip(root, clip):
             raw = entries.read(128 * 1024**2 + 1)
             if len(raw) > 128 * 1024**2:
                 raise ValueError("缓存索引过大，无法安全核对")
-            return _delete_verified(root, raw, clip)
+            return _delete_verified(root, raw, clip, variants)
     except PermissionError as exc:
         raise RuntimeError("缓存被占用或无权限，请完全退出 Chrome 后重试") from exc
 
 
-def _delete_verified(root, raw, clip):
-    # 在锁内重新构建清单，防止文件编号复用、画质或共用关系发生变化。
+def _delete_verified(root, raw, clip, variants=None):
+    # 一次加锁复核整组。逐个画质删除会让共用音轨失效，或让旧分片重新出现。
+    entries = []
     if clip.extension:
         candidates = list(cached_files(root, raw))
     else:
-        candidates = stream_clips(root, raw, locked=True)
-    matches = [c for c in candidates if c.media_id == clip.media_id
-               and c.video == clip.video and c.audio == clip.audio]
-    if len(matches) != 1:
-        raise ValueError("缓存已变化，请重新扫描")
-    current = matches[0]
-    used = {p.addr for c in candidates if c is not current
+        entries = list(_stream_parts(root, raw))
+        candidates = stream_clips(root, raw, locked=True, entries=entries)
+    key = (clip.source, clip.media_id)
+    targets = [c for c in candidates if (c.source, c.media_id) == key]
+    expected = list(variants) if variants is not None else [clip]
+    if not expected or clip not in expected or (variants is not None and len(targets) != len(expected)):
+        raise ValueError("缓存画质已变化，请重新扫描")
+    unmatched = targets.copy()
+    for old in expected:
+        match = next((c for c in unmatched if (old.source, old.media_id) == key
+                      and c.extension == old.extension and (clip.extension or c.resolution == old.resolution)
+                      and c.video == old.video and c.audio == old.audio), None)
+        if match is None:
+            raise ValueError("缓存已变化，请重新扫描")
+        unmatched.remove(match)
+
+    used = {p.addr for c in candidates if (c.source, c.media_id) != key
             for p in c.video + c.audio if p}
-    video = [p for p in current.video if p] if clip.extension else [
-        p for p in current.video[1:] if p]
-    if not video or any(p.addr >> 28 != 8 or p.addr in used for p in video):
-        raise ValueError("视频含共用或内嵌数据块，无法安全单独删除")
+    parts = {p.offset: p for c in targets for p in c.video + c.audio if p}
+    # 同一路径可能有多个缓存副本，扫描只显示最新的。旧副本也必须一起处理。
+    paths = {path for path, p in entries if p.offset in parts}
+    for path, part in entries:
+        if path in paths or (_TIMED_SEG.fullmatch(path) and path.split("/")[2] == clip.media_id):
+            parts[part.offset] = part
+        else:
+            used.add(part.addr)
+    videos = [p for c in targets for p in (c.video if clip.extension else c.video[1:]) if p]
+    if not videos or any(p.addr >> 28 != 8 or p.addr in used for p in videos):
+        raise ValueError("部分画质含其他视频共用或内嵌的数据块，无法安全删除全部画质")
     files = {}
-    for part in current.video + current.audio:
-        if not part or part.addr >> 28 != 8 or part.addr in used:
+    for part in parts.values():
+        if part.addr >> 28 != 8 or part.addr in used:
             continue
         path = external_file(root, part.addr)
         stat = path.lstat()
@@ -642,19 +680,19 @@ def thumbnail(clip):
     if not clip.video:
         return b""
     with tempfile.TemporaryDirectory() as tmp:
+        # 拖动播放进度或中途切换画质时，第一段可能没有写入磁盘。
+        first = next((p for p in clip.video[1:] if p is not None), None)
+        if first is None:
+            return b""
         if clip.video[0] is None:
-            if len(clip.video) < 2 or clip.video[1] is None:
-                return b""
             raw = Path(tmp) / "v.h264"
-            _write_annexb(raw, [clip.video[1]])
+            _write_annexb(raw, [first])
             return run_ffmpeg(["-f", "h264", "-r", "24", "-i", str(raw),
                                "-frames:v", "1", "-vf",
                                "scale=144:96:force_original_aspect_ratio=decrease",
                                "-f", "image2pipe", "-vcodec", "png", "pipe:1"], 10)
-        if not all(clip.video[:2]):
-            return b""
         v = Path(tmp) / "v.mp4"
-        track_file(v, clip.video[:2])
+        track_file(v, [clip.video[0], first])
         return make_image(v)
 
 

@@ -43,16 +43,76 @@ class CacheDeleteTests(unittest.TestCase):
         self.clip = next(c for c in scan(root) if c.resolution == "720x1280")
 
     def test_delete_and_rescan(self):
-        a, b, audio = self.media
-        self.assertEqual(delete_clip(self.root, self.clip), 20016)
-        self.assertFalse(a.exists())
-        self.assertTrue(b.exists() and audio.exists())
-        remaining = scan(self.root)
-        self.assertEqual([c.resolution for c in remaining], ["320x568"])
-        self.assertFalse(remaining[0].status)
-        self.assertEqual(delete_clip(self.root, remaining[0]), 40032)
-        self.assertFalse(b.exists() or audio.exists())
+        clips = scan(self.root)
+        self.assertEqual(len(clips), 2)
+        self.assertEqual(delete_clip(self.root, self.clip, variants=clips), 60048)
+        self.assertTrue(all(not path.exists() for path in self.media))
         self.assertFalse(scan(self.root))
+
+    def test_delete_keeps_other_video_and_removes_duplicate_segments(self):
+        raw = bytearray((self.root / "data_1").read_bytes())
+        duplicate = self.root / f"f_{len(raw)//256:06x}"
+        _entry(raw, self.root, "/ext_tw_video/123/pu/vid/avc1/320x568/s.m4s", b"0000moof")
+        _entry(raw, self.root, "/amplify_video/456/vid/avc1/0/3000/320x568/a.m4s", b"0000styp")
+        (self.root / "data_1").write_bytes(raw)
+        delete_clip(self.root, self.clip)
+        self.assertFalse(duplicate.exists())
+        self.assertEqual([c.media_id for c in scan(self.root)], ["456"])
+
+    def test_changed_lower_quality_aborts_before_deleting(self):
+        clips = scan(self.root)
+        lower = next(c for c in clips if c.resolution == "320x568")
+        with (self.root / "data_1").open("r+b") as f:
+            f.seek(lower.video[1].offset + 24)
+            f.write(bytes(8))
+        with self.assertRaises(ValueError):
+            delete_clip(self.root, self.clip, variants=clips)
+        self.assertTrue(all(p.exists() for p in self.media))
+
+    def test_delete_button_clears_all_qualities_after_confirmation(self):
+        from unittest.mock import patch
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QApplication, QMessageBox, QPushButton
+        from pages.chrome_cache_panel import ChromeCachePanel
+
+        type(self).app = QApplication.instance() or QApplication([])
+        panel = ChromeCachePanel(None)
+        self.addCleanup(panel.deleteLater)
+        panel.profile.blockSignals(True)
+        panel.profile.addItem("Default", self.root)
+        panel.profile.blockSignals(False)
+        panel._start_thumbs = lambda clips: None
+        panel._apply_clips(scan(self.root))
+        self.assertEqual(panel.table.rowCount(), 1)
+        button = panel.table.cellWidget(0, 6).findChild(QPushButton, "RemoveClip")
+        with patch.object(QMessageBox, "question", side_effect=[QMessageBox.No, QMessageBox.Yes]) as ask, patch.object(
+                QMessageBox, "information") as done, patch.object(QMessageBox, "warning") as fail, patch.object(
+                panel, "_fill_profiles"):
+            button.click()
+            for quality in ("720x1280", "320x568"):
+                self.assertIn(quality, ask.call_args.args[2])
+            self.assertTrue(all(p.exists() for p in self.media))
+            button.click()
+            for _ in range(200):
+                QTest.qWait(10)
+                if panel._mode is None:
+                    break
+            fail.assert_not_called()
+            done.assert_called_once()
+        self.assertEqual(panel.table.rowCount(), 0)
+        self.assertFalse(scan(self.root))
+        self.assertTrue(all(not p.exists() for p in self.media))
+
+    def test_shared_video_segment_blocks_delete_before_any_removal(self):
+        raw = bytearray((self.root / "data_1").read_bytes())
+        offset = len(raw)
+        _entry(raw, self.root, "/amplify_video/456/vid/avc1/0/3000/720x1280/a.m4s",
+               self.media[0].read_bytes())
+        struct.pack_into("<I", raw, offset + 60, self.clip.video[1].addr)
+        (self.root / "data_1").write_bytes(raw)
+        with self.assertRaises(ValueError):
+            delete_clip(self.root, self.clip)
+        self.assertTrue(all(p.exists() for p in self.media))
 
     def test_busy(self):
         for name in ("index", "data_1"):
@@ -80,6 +140,41 @@ def _entry(raw, root, path, payload):
     entry[96:96 + len(key)] = key
     raw.extend(entry)
     (root / f"f_{num:06x}").write_bytes(payload)
+
+
+class CacheScanTests(unittest.TestCase):
+    def test_audio_coverage_before_bitrate(self):
+        from utils.chrome_cache import _audio_rank
+        self.assertGreater(_audio_rank([1, 1, 1, None], "128000"),
+                           _audio_rank([1, 1, None, None], "32000"))
+        self.assertGreater(_audio_rank([1, 1], "128000"), _audio_rank([1, 1], "64000"))
+
+    def test_thumbnail_can_use_later_segment(self):
+        from unittest.mock import patch
+        from utils.chrome_cache import Clip, thumbnail
+        clip = Clip("1", "1280x720", 6, [1, None, 3], [], "缺音轨", 1, 12)
+        with patch("utils.chrome_cache.track_file") as track, patch(
+                "utils.chrome_cache.make_image", return_value=b"image"):
+            self.assertEqual(thumbnail(clip), b"image")
+            self.assertEqual(track.call_args.args[1], [1, 3])
+
+    def test_standalone_x_mp4_and_failed_thumbnail(self):
+        from unittest.mock import patch
+        from utils.chrome_cache import cached_files, scan_files
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = bytearray(8192)
+            body = b"0000ftyp" + bytes(4088)
+            _entry(raw, root, "/tweet_video/example.mp4", body)
+            header = b"Content-Length: 4096"
+            (root / "f_000100").write_bytes(header)
+            struct.pack_into("<I", raw, 8192+40, len(header))
+            struct.pack_into("<I", raw, 8192+56, 0x80000100)
+            (root / "data_1").write_bytes(raw)
+            self.assertEqual([c.source for c in cached_files(root, bytes(raw))], ["X"])
+            with patch("utils.chrome_cache.probe_file", return_value=True), patch(
+                    "utils.chrome_cache.make_image", side_effect=ValueError):
+                self.assertEqual(len(list(scan_files(root, bytes(raw)))), 1)
 
 
 class TimedSegmentTests(unittest.TestCase):
@@ -214,6 +309,84 @@ class PanelWatchTests(unittest.TestCase):
                       status="", stamp=1_700_000_000, size=2 * 1048576, source="X")
         fields.update(kwargs)
         return self.Clip(**fields)
+
+    def test_only_highest_resolution_even_when_incomplete(self):
+        from unittest.mock import patch
+        from PyQt5.QtWidgets import QPushButton, QMessageBox
+        self.use_profile()
+        p = self.panel
+        p._start_thumbs = lambda *args, **kwargs: None
+        hd = self.clip(resolution="1280x720", size=1048576)
+        low = self.clip(resolution="640x360", size=3*1048576)
+        partial = self.clip(resolution="1920x1080", status="缺 1 片")
+        other = self.clip(source="Web")
+        p._apply_clips([low, hd, partial, other])
+        self.assertEqual(p.table.rowCount(), 2)
+        self.assertIs(p.clips[0], partial)
+        self.assertIsNone(p.table.cellWidget(0, 3))
+        self.assertEqual(p.table.item(0, 3).text(), "1920 × 1080")
+        self.assertIsNone(p.table.cellWidget(0, 5))
+        self.assertEqual(p.table.item(0, 5).text(), "缺 1 片")
+        refreshed = self.clip(resolution="1920x1080", size=4*1048576)
+        p._apply_clips([hd, refreshed, low, other])
+        self.assertIs(p.clips[0], refreshed)
+        self.assertEqual(p.table.item(0, 4).text(), "4.00 MB")
+        with patch.object(p, "start", side_effect=lambda fn: fn(None)), patch.object(
+                p, "save_folder", return_value=str(self.root)), patch(
+                "pages.chrome_cache_panel.export_clip") as export:
+            p.table.cellWidget(0, 5).findChild(QPushButton, "SaveClip").click()
+            export.assert_called_once_with(refreshed, str(self.root))
+            p.preview_row(0, 0)
+            export.assert_called_with(refreshed, p.temp.path())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), patch.object(
+                p, "start", side_effect=lambda fn: fn(None)), patch(
+                "pages.chrome_cache_panel.delete_clip") as delete:
+            p.table.cellWidget(0, 6).findChild(QPushButton, "RemoveClip").click()
+            delete.assert_called_once_with(self.root, refreshed, variants=(hd, refreshed, low))
+        p._apply_clips([hd, other])
+        self.assertIsNone(p.table.cellWidget(0, 3))
+        self.assertIs(p.clips[0], hd)
+
+    def test_incomplete_quality_keeps_highest_until_complete(self):
+        p = self.panel
+        p._start_thumbs = lambda *args, **kwargs: None
+        hd = self.clip(status="缺 1 片", video=[None, 1, None], audio=[None, 1, 1])
+        low = self.clip(status="缺 2 片", resolution="320x180",
+                        video=[None] + [1]*8 + [None]*2, audio=[None] + [1]*10)
+        p._apply_clips([hd, low])
+        self.assertEqual(p.clips, [hd])
+        hd.status = ""
+        p._apply_clips([hd, low])
+        self.assertEqual(p.clips, [hd])
+        self.assertIsNotNone(p.table.cellWidget(0, 5))
+
+    def test_latest_time_tracks_lower_quality_without_replacing_hd(self):
+        from datetime import datetime
+        p = self.panel
+        p._start_thumbs = lambda *args, **kwargs: None
+        hd = self.clip(stamp=1700000000, status="缺 3 片")
+        low = self.clip(resolution="320x320", stamp=1700000010)
+        for stamp in (1700000010, 1700000020):
+            low.stamp = stamp
+            p._apply_clips([low, hd])
+            self.assertIs(p.clips[0], hd)
+            self.assertIn(datetime.fromtimestamp(stamp).strftime("%H:%M:%S"), p.table.item(0, 1).text())
+            self.assertEqual(p.table.item(0, 5).text(), hd.status)
+
+    def test_external_cache_creation_changes_token(self):
+        before = self.panel._cache_token(self.root)
+        (self.root / "f_000001").write_bytes(b"new")
+        os.utime(self.root, (1700000123, 1700000123))
+        self.assertNotEqual(before, self.panel._cache_token(self.root))
+
+    def test_thumbnail_retries_when_segments_arrive(self):
+        from unittest.mock import Mock
+        p = self.panel
+        p._start_thumbs = Mock()
+        p._apply_clips([self.clip(status="缺 2 片")])
+        newer = self.clip(status="缺 1 片", size=3000000)
+        p._apply_clips([newer])
+        p._start_thumbs.assert_called_with([newer], missing_only=True)
 
     def test_size_change_keeps_the_row_and_delete(self):
         from PyQt5.QtTest import QTest

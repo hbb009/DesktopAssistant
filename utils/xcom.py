@@ -5,7 +5,7 @@
 #   https://twitter.com/用户/status/数字
 # /video/N 取第 N 个视频（从 1 起）。没有这段时，帖子里只有一个视频就用它。
 #
-# 优先用 yt-dlp 获取公开帖子的视频地址，syndication 作为备用。
+# 优先用 yt-dlp 获取公开帖子的视频地址，依次用 syndication 和 VxTwitter 公开元数据作为备用。
 # 本模块不依赖 Qt。
 # ---------------------------------------------------------------------------
 
@@ -16,6 +16,7 @@ import html as _html
 import math
 import re
 from typing import List, Optional, Tuple
+from urllib.parse import urlsplit
 
 X_REFERER = "https://x.com/"
 _SYNDICATION = "https://cdn.syndication.twimg.com/tweet-result"
@@ -322,8 +323,44 @@ def _entry_data(entry: dict) -> dict:
     }
 
 
+def _vx_tweet(page_url: str, timeout: float = 12) -> dict:
+    """只提交公开账号和帖子 ID，不向第三方转发 X 的登录会话或分享参数。"""
+    import requests
+
+    tweet_id, _ = _status_parts(page_url)
+    account = urlsplit(page_url).path.split("/")[1]
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,15}", account) or account == "statuses":
+        account = "i"
+    response = requests.get(
+        f"https://api.vxtwitter.com/{account}/status/{tweet_id}",
+        headers={"Accept": "application/json"}, timeout=timeout, allow_redirects=False)
+    if response.status_code != 200:
+        raise XComError(f"公开帖子查询失败（HTTP {response.status_code}）")
+    data = response.json()
+    if not isinstance(data, dict) or str(data.get("tweetID")) != tweet_id:
+        raise XComError("返回的帖子 ID 不匹配")
+    media = []
+    for item in data.get("media_extended") or []:
+        if not isinstance(item, dict) or item.get("type") not in ("video", "gif", "animated_gif"):
+            continue
+        # 保留没有有效直链的视频序位，避免 /video/2 误选到其它条目。
+        url = str(item.get("url") or "")
+        poster = str(item.get("thumbnail_url") or "")
+        valid = url.startswith("https://video.twimg.com/") and urlsplit(url).path.lower().endswith(".mp4")
+        media.append({
+            "type": "video",
+            "media_url_https": poster if poster.startswith("https://pbs.twimg.com/") else "",
+            "video_info": {
+                "duration_millis": item.get("duration_millis"),
+                "variants": [{"url": url, "content_type": "video/mp4"}] if valid else [],
+            },
+        })
+    return {"mediaDetails": media, "text": data.get("text") or "",
+            "user": {"screen_name": data.get("user_screen_name"), "name": data.get("user_name")}}
+
+
 def parse_xcom(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[dict]]:
-    """从链接文本解析：优先 yt-dlp，失败时尝试 syndication。"""
+    """从链接文本解析：优先 yt-dlp，失败后依次查询两个公开接口。"""
     url = extract_xcom_url(url_text)
     if not url:
         raise XComError(
@@ -350,4 +387,11 @@ def parse_xcom(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[dic
     try:
         return parse_tweet(fetch_tweet(tweet_id, session=session), url)
     except Exception as fallback:
-        raise XComError(f"yt-dlp 解析失败：{error}；备用接口：{fallback}") from fallback
+        reason = str(fallback)
+    if log_cb:
+        log_cb(f"备用接口：{reason}，尝试 VxTwitter 公开元数据…")
+    try:
+        data = _vx_tweet(url)
+    except Exception as exc:
+        raise XComError(f"yt-dlp 解析失败：{error}；备用接口：{reason}；VxTwitter：{exc}") from exc
+    return parse_tweet(data, url)

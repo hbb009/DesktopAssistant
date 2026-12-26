@@ -34,6 +34,14 @@ class Job(QRunnable):
         self.events.done.emit(result)
 
 
+def _pixels(clip):
+    try:
+        width, height = clip.resolution.lower().split("x")
+        return int(width) * int(height)
+    except ValueError:
+        return 0
+
+
 class ChromeCachePanel(QFrame):
     def __init__(self, home):
         super().__init__()
@@ -51,6 +59,8 @@ class ChromeCachePanel(QFrame):
         self.saved_paths = {}
         self.exporting = None
         self.clips = []
+        self._groups = {}
+        self._profile_key = None
         self.temp = QTemporaryDir()
         self.previews = {}
         self._poll = QTimer(self)
@@ -199,17 +209,20 @@ class ChromeCachePanel(QFrame):
         root = self.profile.currentData()
         if not root:
             return
+        variants = tuple(self._groups[clip.source, clip.media_id])
+        qualities = dict.fromkeys(c.resolution for c in sorted(variants, key=_pixels, reverse=True))
+        labels = "、".join(qualities)
         reply = QMessageBox.question(
-            self, "删除视频缓存",
-            f"永久删除 {clip.source} · {clip.resolution} · {clip.seconds:.1f} 秒的独立缓存文件？"
-            "\n请先完全退出 Chrome。共用数据块、其他画质和已保存的视频会保留。"
+            self, "删除全部画质的缓存",
+            f"永久删除此视频全部画质的独立缓存文件？\n{clip.source} · {clip.seconds:.1f} 秒\n{labels}"
+            "\n请先完全退出 Chrome。其他视频、共用数据块和已保存的视频会保留。"
             "\n再次播放时 Chrome 可能重新缓存。",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if reply != QMessageBox.Yes:
+        if reply != QMessageBox.Yes or self.busy or self.profile.currentData() != root:
             return
-        self.deleting = clip
+        self.deleting = variants
         self.note.setText("正在核对并删除缓存…")
-        self.start(lambda send: delete_clip(root, clip))
+        self.start(lambda send: delete_clip(root, clip, variants=variants))
 
     def apply_filter(self, scroll_top=False):
         self.table.clearSelection()
@@ -268,10 +281,13 @@ class ChromeCachePanel(QFrame):
 
     def _cache_token(self, path):
         try:
-            stat = (Path(path) / "data_1").stat()
+            folder = Path(path)
+            stat = (folder / "data_1").stat()
+            # 外部分片文件的创建和删除可能早于索引文件更新时间的变化。
+            directory_stamp = folder.stat().st_mtime_ns
         except OSError:
             return None
-        return (stat.st_mtime_ns, stat.st_size)
+        return (stat.st_mtime_ns, stat.st_size, directory_stamp)
 
     def _poll_cache(self):
         if self._mode or QApplication.activeModalWidget():
@@ -364,13 +380,8 @@ class ChromeCachePanel(QFrame):
             return None
         token = self._cache_token(path)
         clips = scan(path)
-        # 同一媒体的不同画质按最近缓存时间成组，完整版本优先。
-        latest = {}
-        for clip in clips:
-            group = (clip.source, clip.media_id)
-            latest[group] = max(latest.get(group, 0), clip.stamp)
-        clips.sort(key=lambda clip: (-latest[clip.source, clip.media_id], clip.media_id,
-                                     bool(clip.status), -clip.size))
+        # 按同一视频最近一次缓存时间排列。
+        clips.sort(key=lambda clip: -clip.stamp)
         send(("clips", token, clips))
         return None
 
@@ -381,24 +392,44 @@ class ChromeCachePanel(QFrame):
         self._watch.ack(token)
         self._apply_clips(clips)
 
+    def _latest_stamp(self, clip):
+        # 排序、显示和刷新都取整组最近时间，画质和操作仍指向最高分辨率。
+        return max(c.stamp for c in self._groups[clip.source, clip.media_id])
+
     def _row_sig(self, clips):
         return tuple((c.source, c.media_id, c.resolution, c.extension, c.status,
-                      c.size, round(c.seconds, 2), int(c.stamp)) for c in clips)
+                      c.size, round(c.seconds, 2), int(self._latest_stamp(c))) for c in clips)
 
     def _identity(self, clip):
         return (clip.source, clip.media_id, clip.resolution, clip.extension)
 
     def _apply_clips(self, clips):
-        sig = self._row_sig(clips)
+        profile = self.profile.currentText()
+        profile_changed = profile != self._profile_key
+        self._profile_key = profile
+        # 只展示像素数最高的版本。仅在像素数相同时才比较完整性和大小。
+        groups = {}
+        for clip in clips:
+            key = (clip.source, clip.media_id)
+            groups.setdefault(key, []).append(clip)
+        self._groups = groups
+        clips = [max(group, key=lambda c: (_pixels(c), not c.status, c.size))
+                 for group in groups.values()]
+        sig = (profile, self._row_sig(clips))
         if sig == self._shown:
             self.clips = clips
             return
-        same_rows = bool(clips) and self.table.rowCount() == len(clips) and [
-            self._identity(c) for c in clips] == [self._identity(c) for c in self.clips]
+        same_rows = bool(clips) and list(groups) == [(c.source, c.media_id) for c in self.clips]
         if same_rows:
             self._shown = sig
-            self.clips = clips
-            self._patch_rows(clips)
+            old, self.clips = self.clips, clips
+            for row, clip in enumerate(clips):
+                self._patch_row(row, clip)
+            if profile_changed or any(self._identity(a) != self._identity(b) for a, b in zip(old, clips)):
+                self._start_thumbs(clips)
+            elif any(self.table.cellWidget(row, 0) is None and (a.size, a.status) != (b.size, b.status)
+                     for row, (a, b) in enumerate(zip(old, clips))):
+                self._start_thumbs(clips, missing_only=True)
             return
         bar = self.table.verticalScrollBar()
         scroll = bar.value()
@@ -409,33 +440,19 @@ class ChromeCachePanel(QFrame):
         self.clips = clips
         self.table.setRowCount(len(clips))
         for row, c in enumerate(clips):
-            time_text = datetime.fromtimestamp(c.stamp).strftime("%m-%d %H:%M:%S")
-            source = c.source if len(c.source) <= 16 else "…" + c.source[-15:]
-            fields = ["—", f"{time_text}\n{source}",
-                      f"{c.seconds:.1f} 秒", c.resolution.replace("x", " × "),
-                      f"{c.size / 1048576:.2f} MB", c.status or ""]
-            for col, value in enumerate(fields):
-                item = QTableWidgetItem(value)
-                item.setTextAlignment(Qt.AlignCenter)
-                if c.status:
-                    item.setFlags(Qt.ItemIsEnabled)
-                self.table.setItem(row, col, item)
-            if not c.status:
-                self.show_save_status(row, c)
-            else:
-                self.table.removeCellWidget(row, 5)
+            self.table.removeCellWidget(row, 5)
             cell = QFrame()
             line = QHBoxLayout(cell)
             line.setContentsMargins(4, 0, 4, 0)
             delete = QPushButton("删除")
             delete.setObjectName("RemoveClip")
-            delete.setAccessibleName(f"删除独立缓存 {fields[1]} {fields[3]}")
             delete.setCursor(Qt.PointingHandCursor)
             delete.setFixedHeight(28)
             delete.setEnabled(not self.busy)
-            delete.clicked.connect(lambda checked=False, clip=c: self.remove_row(clip))
+            delete.clicked.connect(lambda checked=False, r=row: self.remove_row(self.clips[r]))
             line.addWidget(delete)
             self.table.setCellWidget(row, 6, cell)
+            self._patch_row(row, c)
         self.apply_filter()
         selection = self.table.selectionModel()
         for row, clip in enumerate(clips):
@@ -462,31 +479,34 @@ class ChromeCachePanel(QFrame):
         elif not blocked and not selectable:
             item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
 
-    def _patch_rows(self, clips):
-        for row, clip in enumerate(clips):
-            when = datetime.fromtimestamp(clip.stamp).strftime("%m-%d %H:%M:%S")
-            source = clip.source if len(clip.source) <= 16 else "…" + clip.source[-15:]
-            blocked = bool(clip.status)
-            self._cell(row, 1, f"{when}\n{source}", blocked)
-            self._cell(row, 2, f"{clip.seconds:.1f} 秒", blocked)
-            self._cell(row, 3, clip.resolution.replace("x", " × "), blocked)
-            self._cell(row, 4, f"{clip.size / 1048576:.2f} MB", blocked)
-            current = self.table.item(row, 0)
-            self._cell(row, 0, current.text() if current else "", blocked)
-            self._sync_status(row, clip)
+    def _patch_row(self, row, clip):
+        when = datetime.fromtimestamp(self._latest_stamp(clip)).strftime("%m-%d %H:%M:%S")
+        source = clip.source if len(clip.source) <= 16 else "…" + clip.source[-15:]
+        blocked = bool(clip.status)
+        self._cell(row, 0, "—", blocked)
+        self._cell(row, 1, f"{when}\n{source}", blocked)
+        self._cell(row, 2, f"{clip.seconds:.1f} 秒", blocked)
+        self._cell(row, 3, clip.resolution.replace("x", " × "), blocked)
+        self._cell(row, 4, f"{clip.size / 1048576:.2f} MB", blocked)
+        self._sync_status(row, clip)
+        delete = self.table.cellWidget(row, 6).findChild(QPushButton, "RemoveClip")
+        delete.setAccessibleName(f"删除全部画质的缓存 {when} {source}")
 
     def _sync_status(self, row, clip):
+        item = self.table.item(row, 5)
+        if item is not None:
+            item.setToolTip("")
         if clip.status:
             self.table.removeCellWidget(row, 5)
             self._cell(row, 5, clip.status, True)
             return
         path = self.saved_paths.get(self.clip_key(clip))
         saved = bool(path and path.is_file())
-        item = self.table.item(row, 5)
         button = self.table.cellWidget(row, 5)
         text = item.text() if item else ""
         if saved and text == "已保存" and button is None:
             self._cell(row, 5, "已保存", False)
+            item.setToolTip(str(path))
             return
         if not saved and text == "" and button is not None:
             self._cell(row, 5, "", False)
@@ -506,11 +526,15 @@ class ChromeCachePanel(QFrame):
         label.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.table.setCellWidget(row, 0, label)
 
-    def _start_thumbs(self, clips):
-        self._thumb_gen += 1
+    def _start_thumbs(self, clips, missing_only=False):
+        if not missing_only:
+            self._thumb_gen += 1
         gen = self._thumb_gen
         missing = []
         for row, clip in enumerate(clips):
+            if missing_only and self.table.cellWidget(row, 0) is not None:
+                continue
+            self.table.removeCellWidget(row, 0)
             key = self._thumb_key(clip)
             image = self._images.get(key)
             if image:
@@ -611,12 +635,14 @@ class ChromeCachePanel(QFrame):
             return
         self.buttons()
         if self.deleting is not None:
-            clip, self.deleting = self.deleting, None
+            variants, self.deleting = self.deleting, None
             if isinstance(result, Exception):
                 QMessageBox.warning(self, "缓存删除失败", str(result))
             else:
-                self.previews.pop(self.clip_key(clip), None)
-                QMessageBox.information(self, "缓存已删除", f"已删除 {result:,} 字节独立缓存文件。")
+                for clip in variants:
+                    self.previews.pop(self.clip_key(clip), None)
+                    self._images.pop(self._thumb_key(clip), None)
+                QMessageBox.information(self, "缓存已删除", f"已清除该视频全部画质的独立缓存，共 {result:,} 字节。")
             self._refresh_after = False
             self.reload()
             return
