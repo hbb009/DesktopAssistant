@@ -2709,7 +2709,7 @@ class PagePaste(QWidget):
             return
         content_w.setStyleSheet(
             f"QTextEdit#PasteContentEdit{{background:transparent;border:none;"
-            f"border-left:1px solid {edge};border-radius:0;padding:4px 9px;"
+            "border-radius:0;padding:4px 9px;"
             f"color:{tk('text')};font-size:14px;}}"
             "QTextEdit#PasteContentEdit QScrollBar:horizontal{background:transparent;height:7px;margin:0;}"
             "QTextEdit#PasteContentEdit QScrollBar::handle:horizontal{background:#8994a6;border-radius:3px;min-width:26px;}"

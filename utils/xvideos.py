@@ -234,6 +234,15 @@ def parse_xvideos(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[
     url = extract_xvideos_url(url_text)
     if not url:
         raise XVideosError("不是 xvideos 视频页链接（需要 xvideos.com/video.xxx/…）")
+    from utils.parse_priority import run_parsers
+    from utils.video_backup import ytdlp_video
+    return run_parsers("xvideos", {
+        "专用解析": lambda: _parse_native(url, session, log_cb),
+        "yt-dlp": lambda: ytdlp_video("xvideos", url),
+    }, log_cb, XVideosError)
+
+
+def _parse_native(url, session, log_cb):
     if log_cb:
         log_cb(f"识别 XVideos 链接：{url}")
         log_cb("拉取视频页 HTML…")

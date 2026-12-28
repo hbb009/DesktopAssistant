@@ -34,7 +34,7 @@ DEFAULT_SIDE_SECTIONS = (
     ("assistant", "助手 · 主手脚", (
         "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit",
     )),
-    ("tool", "工具 · 小偏门", ("yun", "tz_fx", "marks", "prompt", "sub_usage")),
+    ("tool", "工具 · 小偏门", ("yun", "tz_fx", "prompt", "sub_usage")),
 )
 DEFAULT_SIDE_ORDER = tuple(
     key

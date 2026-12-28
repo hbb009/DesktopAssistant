@@ -376,6 +376,16 @@ def _primary_css() -> str:
     )
 
 
+def _paste_css() -> str:
+    return (
+        "QPushButton{background:#f79428;color:#402100;border:1px solid #da7610;"
+        "border-radius:9px;padding:6px 14px;font-size:14px;font-weight:600;}"
+        "QPushButton:hover{background:#ffab47;}"
+        "QPushButton:pressed{background:#e8871d;}"
+        "QPushButton:disabled{background:@row;color:@disabled;border-color:@edge;}"
+    )
+
+
 def _outline_css() -> str:
     return (
         "QPushButton{background:@field;color:@ink;border:1px solid @edge;"
@@ -1101,11 +1111,10 @@ class PageYun(QWidget):
         self.draft.textChanged.connect(self._grow_draft)
         self.draft.textChanged.connect(self._search_changed)
         self.btn_send_text = _button("添加", _primary_css())
-        self.btn_send_text.setFixedHeight(39)
+        self.btn_send_text.setFixedSize(72, 39)
         self.btn_send_text.clicked.connect(self._send_text)
-        self.btn_paste = _button("粘贴", _outline_css())
-        self.btn_paste.setFixedHeight(39)
-        self.btn_paste.setMinimumWidth(72)
+        self.btn_paste = _button("粘贴", _paste_css())
+        self.btn_paste.setFixedSize(72, 39)
         self.btn_paste.clicked.connect(self._paste_text)
         title.setFixedHeight(39)
         head.addWidget(title, 0, Qt.AlignTop)

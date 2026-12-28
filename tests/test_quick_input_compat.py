@@ -135,6 +135,7 @@ class ComposerCompatTests(unittest.TestCase):
         self.c = h.KeyboardComposer(Mock())
         self.c.hook = 1  # 模拟跨应用输入已开启
         self.addCleanup(self.c.window.close)
+        self.c.page.engine.english.suggest.return_value = []
         self.c.page.engine.candidates.return_value = ["你", "尼"]
         self.c._render = Mock()
         self.place = (1, 2, (3, 4, 5))

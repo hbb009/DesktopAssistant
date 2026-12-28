@@ -327,9 +327,14 @@ class InputEngine:
                     self._share(code, word, True)
                 self.db.execute("INSERT INTO options VALUES('shared_pinyin_migrated',1)")
 
+        from utils.english_completion import EnglishLexicon
+        self.english = EnglishLexicon(self.db)
+
     def suggested_codes(self, word):
         if not word or len(word) > 32:
             return []
+        if word.isascii() and word.isalpha():
+            return [word.lower()]
         # Prefer the pronunciation of known phrases for polyphonic characters.
         syllables = []
         pos = 0
@@ -377,6 +382,7 @@ class InputEngine:
                 SELECT ?, '混输', ?, COALESCE(MIN(position), 0) - 1
                 FROM candidate_order WHERE code=? AND mode='混输'""", (code, word, code))
             self.db.execute("DELETE FROM options WHERE name=?", ("forget/"+code+"/"+word,))
+        self.english.add(word, custom=True)
         return inserted
 
     def custom_codes(self, word):

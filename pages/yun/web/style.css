@@ -14,6 +14,10 @@
   }
 }
 * {box-sizing:border-box}
+html,textarea,dialog,#noteRows {scrollbar-gutter:stable}
+@supports not (scrollbar-gutter:stable) {
+  html,textarea,dialog,#notesPage #noteRows {overflow-y:scroll}
+}
 [hidden] {display:none!important}
 body {margin:0;min-height:100vh;background:radial-gradient(ellipse at 18% 0%,#54baff21,transparent 430px)}
 button,a,input,textarea {color:inherit;font:inherit;min-width:0}
@@ -98,7 +102,8 @@ progress {width:100%;accent-color:var(--blue);height:8px;margin:0 0 12px}
 .note-line {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
 .note-copy.copied {background:#33c75925}
 .clipboard-field {position:fixed;left:-9999px;top:0}
-#textPane {padding-top:12px;border-top:1px solid var(--line);align-items:flex-end}
+#textPane {align-items:flex-end}
+#noteRows:not(:empty) {border-bottom:1px solid var(--line);margin-bottom:12px}
 #draft {flex:1;max-height:170px}
 .bar {justify-content:space-between}
 #meetDoc {margin-top:16px;min-height:48vh;line-height:1.8;padding:0;background:transparent;border-radius:0}

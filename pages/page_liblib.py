@@ -14,6 +14,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from utils.parse_priority import promote_downloads
 from utils.pre_download import note_parse_failed, remember_download, report_download_failure
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QTextCursor
@@ -170,6 +171,34 @@ def _extract_title(raw: str, html: str) -> str:
     return "LibTV视频"
 
 
+def _fetch_detail(url: str, rsc: bool) -> str:
+    headers = {
+        "User-Agent": UA_BROWSER,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Referer": LIBLIB_REFERER,
+    }
+    if rsc:
+        headers.update({"RSC": "1", "Accept": "text/x-component"})
+    if HAS_REQUESTS:
+        r = req_lib.get(url, headers=headers, timeout=30)
+        r.raise_for_status()
+        r.encoding = r.apparent_encoding or r.encoding or "utf-8"
+        return r.text or ""
+    import urllib.request
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def load_liblib_detail(url, log=None):
+    from utils.parse_priority import run_parsers
+    return run_parsers("liblib", {
+        "作品页": lambda: parse_liblib_detail(_fetch_detail(url, False)),
+        "作品页 RSC 数据": lambda: parse_liblib_detail(_fetch_detail(url, True)),
+    }, log, ValueError)
+
+
 def parse_liblib_detail(html: str) -> Tuple[dict, List[MediaItem]]:
     """从详情页 HTML 只提取成片 finalOutput（不分镜、无多分辨率档）。"""
     raw = _normalize_rsc_json(html)
@@ -177,10 +206,10 @@ def parse_liblib_detail(html: str) -> Tuple[dict, List[MediaItem]]:
     desc = _extract_field(raw, "description")
     cover = _extract_field(raw, "coverUrl")
 
-    m = re.search(r'"finalOutput"\s*:\s*"(https://[^"]+\.mp4)"', raw)
-    final = (m.group(1) if m else "").strip()
-    if final.startswith("http://"):
-        final = "https://" + final[len("http://"):]
+    from urllib.parse import urlsplit
+    final = _extract_field(raw, "finalOutput").strip()
+    if not (final.startswith("https://") and urlsplit(final).path.lower().endswith(".mp4")):
+        final = ""
     # 不要水印路径
     if "/wm/" in final:
         final = final.replace("/wm/", "/")
@@ -256,28 +285,7 @@ class ParseWorker(QThread):
             if not url or not looks_like_liblib(url):
                 raise ValueError("不是有效的 LibTV 详情链接")
             self._emit(f"识别链接：{url}")
-            headers = {
-                "User-Agent": UA_BROWSER,
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-                "Referer": LIBLIB_REFERER,
-            }
-            self._emit("拉取作品页 HTML…")
-            if HAS_REQUESTS:
-                r = req_lib.get(url, headers=headers, timeout=30)
-                r.raise_for_status()
-                # 尽量按声明编码，否则 utf-8
-                r.encoding = r.apparent_encoding or r.encoding or "utf-8"
-                body = r.text
-            else:
-                import urllib.request
-                req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    raw = resp.read()
-                body = raw.decode("utf-8", errors="replace")
-
-            self._emit(f"HTML 长度 {len(body)}，提取成片…")
-            info, items = parse_liblib_detail(body)
+            info, items = load_liblib_detail(url, self._emit)
             self._emit(
                 f"解析成功：{info.get('author')} · {info.get('title')} · "
                 f"{len(items)} 项媒体"
@@ -330,6 +338,7 @@ class DownloadWorker(QThread):
             self.done.emit(self._save_dir, 0)
             return
 
+        winners = []
         for i, job in enumerate(self._jobs):
             if self._cancel and self._cancel[0]:
                 self.cancelled.emit()
@@ -360,6 +369,7 @@ class DownloadWorker(QThread):
                 )
                 if size and size > 0:
                     ok_n += 1
+                    winners.append(job.get("_download_route"))
                     self._emit(f"✓ {label} · {_fmt_size(size)}", "ok")
                 else:
                     self._emit(f"✗ {label} · 空文件", "err")
@@ -378,6 +388,8 @@ class DownloadWorker(QThread):
             pct = int(round((i + 1) * 100.0 / total))
             self.progress.emit(pct)
 
+        if not (self._cancel and self._cancel[0]):
+            promote_downloads(winners)
         self.done.emit(self._save_dir, ok_n)
 
     def _emit_job_progress(self, job_index: int, job_total: int, downloaded: int, total_len: int):
@@ -968,6 +980,7 @@ class PageLiblib(QWidget):
                 continue
             it = c.item
             jobs.append({
+                "_download_route": (self._info or {}).get("_download_route"),
                 "label": it.label or "视频",
                 "url": it.url,
                 "filename": self._make_filename(it.label or "视频"),

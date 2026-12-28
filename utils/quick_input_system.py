@@ -306,7 +306,7 @@ class QuickInputSystem(QObject):
             self.page.show_external(target, "", [], symbol=(key, self.page.symbol_output(key), 0, 0))
             answer = "+"
         elif self.saved is not None and code in (b":english?", b":english-on", b":english-off", b":english-toggle"):
-            switch = self.page.temp_english
+            switch = self.page.english_mode
             if code == b":english-toggle":
                 switch.toggle()
             elif code != b":english?":
@@ -406,7 +406,6 @@ class QuickInputSystem(QObject):
             if self.composer:
                 self.composer.stop()
             self.saved = None
-            self.page.temp_english.setChecked(False)
             self.page.set_system_mode(False)
             self.active_changed.emit(False)
         self._close_server()

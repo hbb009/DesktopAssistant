@@ -446,7 +446,7 @@ class TestSideOrder(unittest.TestCase):
         expected = [
             "quick_input", "download", "fast", "shot", "region_rec",
             "@hdr:assistant", "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit",
-            "@hdr:tool", "yun", "tz_fx", "marks", "prompt", "sub_usage",
+            "@hdr:tool", "yun", "tz_fx", "prompt", "sub_usage",
         ]
         self.assertEqual(list(DEFAULT_SIDE_ORDER), expected)
         self.assertEqual(default_prefs()["ui"]["side_order"], expected)

@@ -14,6 +14,7 @@ from ctypes import wintypes
 from PyQt5.QtCore import QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PyQt5.QtWidgets import QApplication, QWidget
+from utils.english_completion import EnglishPrefix
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -693,7 +694,7 @@ class CandidateWindow(QWidget):
     def px(self, n):
         return n * self.scale
 
-    def present(self, code, words, offset, rect):
+    def present(self, code, words, offset, rect, *, numbered=True):
         fg = user32.GetForegroundWindow()
         dpi = user32.GetDpiForWindow(fg) or 96
         if not self.isVisible():
@@ -706,12 +707,14 @@ class CandidateWindow(QWidget):
         self.font_ = QFont("Microsoft YaHei UI")
         self.font_.setPixelSize(max(1, round(self.px(14))))
         metrics = QFontMetrics(self.font_)
-        self.labels = [f"{i + 1} {w}" for i, w in enumerate(words[offset:offset + 9])]
+        self.labels = [f"{i + 1} {w}" if numbered else w
+                       for i, w in enumerate(words[offset:offset + 9])]
         self.count = len(self.labels)
         if len(words) > 9:
             self.labels += ["−", "+"]
         self.spelling = code
-        top = self.px(26)
+        # 英文已经在输入框中显示，只保留一行候选。中文仍显示拼写。
+        top = self.px(26 if code else 4)
         left = self.px(4)
         self.boxes = []
         for label in self.labels:
@@ -721,7 +724,7 @@ class CandidateWindow(QWidget):
         if not self.labels:
             left += self.px(3)
         width = max(left + self.px(1), metrics.horizontalAdvance(code) + self.px(18))
-        height = self.px(56 if self.labels else 28)
+        height = top + self.px(30) if self.labels else self.px(28)
         self.setFixedSize(QSize(max(1, round(width)), max(1, round(height))))
         self.hover = -1
         self.update()
@@ -769,8 +772,9 @@ class CandidateWindow(QWidget):
         p.drawRoundedRect(outer, self.px(8), self.px(8))
         p.setFont(self.font_)
         p.setPen(text)
-        p.drawText(QRectF(self.px(8), 0, self.width() - self.px(12), self.px(26)),
-                   Qt.AlignLeft | Qt.AlignVCenter, self.spelling)
+        if self.spelling:
+            p.drawText(QRectF(self.px(8), 0, self.width() - self.px(12), self.px(26)),
+                       Qt.AlignLeft | Qt.AlignVCenter, self.spelling)
         for i, (box, label) in enumerate(zip(self.boxes, self.labels)):
             hot = i == self.hover
             p.setPen(QPen(border, 1))
@@ -850,6 +854,9 @@ class KeyboardComposer(QObject):
         self.layout_timer = QTimer(self, interval=180, timeout=self._check_layout)
         self.right_tap = False
         self.english_at = None
+        self.english_prefix = EnglishPrefix()
+        page.english_mode.toggled.connect(self._language_changed)
+        page.digit_width.toggled.connect(self._clear_english)
         # 焦点未确认时暂存的开头字母：(vk, 按下时是否按着 Shift)
         self._buffered = []
         self._buffer_anchor = None
@@ -878,6 +885,10 @@ class KeyboardComposer(QObject):
     def _check_layout(self):
         if self.active and (not self.layout.ensure() or (self.code and not self._same_place())):
             self._cancel()
+        if self.english_prefix.text:
+            place = self._place()
+            if not place or self.english_at != place[:2]:
+                self._clear_english()
 
     # -- 开关 ---------------------------------------------------------------
     def start(self):
@@ -998,12 +1009,13 @@ class KeyboardComposer(QObject):
         try:
             if code == 0 and wparam in WM_MOUSE_DOWN:
                 self.right_tap = False
-                self.english_at = None
                 candidate_click = False
-                if self.code and self.window.isVisible():
+                if (self.code or self.english_prefix.words) and self.window.isVisible():
                     pt = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents.pt
                     candidate_click = int(user32.WindowFromPoint(pt) or 0) == int(self.window.winId())
                 if not candidate_click:
+                    self.english_at = None
+                    self._clear_english()
                     if self._buffered:
                         # 点击发生前按下的字母属于点击前的焦点，先按顺序补发。
                         self._replay_buffer()
@@ -1208,6 +1220,14 @@ class KeyboardComposer(QObject):
 
     def _present_candidates(self):
         self._paint_pending = False
+        if self.english_prefix.words:
+            place = self._editable()
+            if not place or place[:2] != self.english_at:
+                self._clear_english()
+                return
+            self.window.present("", self.english_prefix.words, 0, self.rect,
+                                numbered=True)
+            return
         if self.code:
             self._request_caret()
             if not self._caret_wait.isActive():
@@ -1284,6 +1304,7 @@ class KeyboardComposer(QObject):
                 logging.exception("急速输入法重新检查焦点失败")
 
     def _cancel(self):
+        self._clear_english()
         self._caret_request = None
         self._caret_wait.stop()
         self._drop_retry()
@@ -1325,6 +1346,7 @@ class KeyboardComposer(QObject):
             self.page.external_commit(len(text + tail))
         except Exception:
             logging.exception("急速输入法更新统计失败")
+        return True
 
     def _flush_learning(self):
         self._learn_timer.stop()
@@ -1333,7 +1355,10 @@ class KeyboardComposer(QObject):
         learn_fn = engine.learn_async if hasattr(type(engine), "learn_async") else engine.learn
         for code, word in pending:
             try:
-                learn_fn(code, word, "混输", True)
+                if code is None:
+                    engine.english.learn(word)
+                else:
+                    learn_fn(code, word, "混输", True)
             except Exception:
                 logging.exception("急速输入法保存学习记录失败")
 
@@ -1345,7 +1370,62 @@ class KeyboardComposer(QObject):
         return False
 
     def _click_choose(self, slot):
-        self._choose(slot)
+        if self.english_prefix.words:
+            self._complete_english(slot)
+        else:
+            self._choose(slot)
+
+    def _clear_english(self, *_):
+        if self.english_prefix.text:
+            self.english_prefix.reset()
+            self.window.hide()
+
+    def _language_changed(self, enabled):
+        self.right_tap = False
+        self.english_at = None
+        self._cancel()
+
+    def _english_letter(self, place, vk, shift, caps):
+        self.english_at = place[:2]
+        char = chr(vk) if shift != caps else chr(vk).lower()
+        prefix = self.english_prefix.text + char
+        full = self.page.digit_width.isChecked() is True
+        if full:
+            self.anchor = place
+            if not self._commit(self.page.typed_text(char), retry=False):
+                return False
+            self.swallowed.add(vk)
+        self._english_update(prefix)
+        return full
+
+    def _english_update(self, prefix):
+        place = self._editable()
+        if not prefix or not place or place[:2] != self.english_at:
+            self._clear_english()
+            return
+        self.english_prefix.update(self.page.engine.english, prefix)
+        if self.english_prefix.words:
+            self._render()
+        else:
+            self.window.hide()
+
+    def _complete_english(self, slot):
+        choice = self.english_prefix.choice(slot)
+        if not choice:
+            return False
+        place = self._editable()
+        if not place or place[:2] != self.english_at:
+            self._clear_english()
+            return False
+        word, suffix = choice
+        self.anchor = place
+        if self.page.digit_width.isChecked() is True:
+            suffix = self.page.typed_text(suffix)
+        if not self._commit(suffix, retry=False):
+            return False
+        self._learning.append((None, word))
+        self._learn_timer.start()
+        return True
 
     def _click_turn(self, forward):
         self._drop_retry()
@@ -1380,10 +1460,16 @@ class KeyboardComposer(QObject):
                 if self._buffered:
                     self._flush_buffer()
                 self.right_tap = False
-                place = self._editable()
-                if place:
-                    self._cancel()
-                self.english_at = place[:2] if place and self.english_at != place[:2] else None
+                # 已在外部程序使用英文时，焦点检测暂时无结果也允许切回中文。
+                # 本程序的输入框由 Qt 自行处理右 Shift，避免重复切换。
+                switch = self.page.english_mode
+                if self._editable():
+                    switch.toggle()
+                elif switch.isChecked() is True:
+                    pid = wintypes.DWORD()
+                    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+                    if pid.value and pid.value != os.getpid():
+                        switch.setChecked(False)
             if vk in self.swallowed:
                 self.swallowed.discard(vk)
                 return True
@@ -1412,6 +1498,23 @@ class KeyboardComposer(QObject):
         shift = bool(down(VK_SHIFT))
         caps = bool(user32.GetKeyState(VK_CAPITAL) & 1)
         letter = 0x41 <= vk <= 0x5A
+        if self.english_at and self.english_prefix.text:
+            if vk == VK_BACK and (self.english_prefix.words or self.page.english_mode.isChecked() is True):
+                self._english_update(self.english_prefix.text[:-1])
+                return False
+            if self.english_prefix.words and not shift:
+                if vk == VK_SPACE and self._complete_english(0):
+                    self.english_at = None
+                    self.swallowed.add(vk)
+                    return True
+                if vk == VK_ESCAPE:
+                    self._clear_english()
+                    self.swallowed.add(vk)
+                    return True
+                if 0x31 <= vk <= 0x39:
+                    if self._complete_english(vk - 0x31):
+                        self.swallowed.add(vk)
+                        return True
         if vk == VK_TAB:
             # 同一窗口内用 Tab 切换控件时不一定有焦点通知，丢掉旧的焦点判断。
             worker = self._focus_worker
@@ -1425,8 +1528,12 @@ class KeyboardComposer(QObject):
             if letter:
                 place = self._place()
                 if place and self.english_at == place[:2]:
-                    return False
+                    return self._english_letter(place, vk, shift, caps)
+            self._clear_english()
             self.english_at = None
+        if letter and self.page.english_mode.isChecked() is True:
+            place = self._editable()
+            return self._english_letter(place, vk, shift, caps) if place else False
         # 数字不是候选序号时也要提前准备焦点，否则下一次标点才启动查询。
         # 数字键不等后台结果，也不把未确认输入框的按键延后重放。
         if not self.code and not shift and (0x30 <= vk <= 0x39 or 0x60 <= vk <= 0x69):
@@ -1478,10 +1585,9 @@ class KeyboardComposer(QObject):
         # Caps Lock 本身不启动英文。只有 Shift 实际打出大写字母时才进入。
         if letter and shift and not caps:
             place = self._editable()
-            self.english_at = place[:2] if place else None
             if self.code:
                 self._commit(self.code)
-            return False
+            return self._english_letter(place, vk, shift, caps) if place else False
 
         # 主键盘 -、=、Shift+= 和小键盘减、加。没有可见候选时交给系统。
         if vk in (0xBB, 0x6B, 0x6D) or (vk == 0xBD and not shift):

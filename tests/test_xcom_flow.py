@@ -14,11 +14,16 @@ class XDownloadFlowTests(unittest.TestCase):
         from PyQt5.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_enter_runs_x_download_after_both_primary_parsers_fail(self):
+    def test_enter_runs_x_download_with_vx_first(self):
         import requests
         from PyQt5.QtTest import QTest
         from pages import page_other_video as other
-        from utils import xcom
+        from utils import xcom, parse_priority
+        state = parse_priority.ParserPriority()
+        for module in (xcom, parse_priority):
+            isolated = patch.object(module, "priority", state)
+            isolated.start()
+            self.addCleanup(isolated.stop)
 
         url = "https://x.com/example/status/123/video/1"
         direct = "https://video.twimg.com/amplify_video/456/vid/avc1/1080x1080/test.mp4"
@@ -43,7 +48,8 @@ class XDownloadFlowTests(unittest.TestCase):
             return response
 
         with tempfile.TemporaryDirectory() as folder, patch.object(
-                xcom, "_ytdlp_entries", side_effect=xcom.XComError("No video could be found")), patch(
+                state, "promote", wraps=state.promote) as promote, patch.object(
+                xcom, "_ytdlp_entries", side_effect=xcom.XComError("No video could be found")) as ydl, patch(
                 "requests.get", side_effect=get) as http, patch.object(other, "active_names", return_value=set()), patch.object(
                 other, "add_records", return_value=[]) as records, patch.object(other, "remember_download"), patch(
                 "pages.page_jimeng.show_cursor_toast"), patch("pages.page_jimeng.report_download_failure"):
@@ -61,7 +67,10 @@ class XDownloadFlowTests(unittest.TestCase):
             for worker in (page._parse_worker, page._dl_worker):
                 if worker is not None:
                     self.assertTrue(worker.wait(2000))
+            ydl.assert_not_called()
+            self.assertEqual(http.call_count, 2)
             self.assertTrue(page._last_download_ok)
+            promote.assert_called_once_with("xcom", "VxTwitter")
             self.assertEqual(page.progress.value(), 100)
             self.assertEqual(page._dl_total, 1)
             self.assertEqual(page._info["page_url"], url)

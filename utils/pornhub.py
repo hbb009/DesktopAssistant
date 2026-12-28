@@ -277,6 +277,15 @@ def parse_pornhub(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[
     url = extract_pornhub_url(url_text)
     if not url:
         raise PornhubError("不是 pornhub 视频页链接（需要 pornhub.com/view_video.php?viewkey=…）")
+    from utils.parse_priority import run_parsers
+    from utils.video_backup import ytdlp_video
+    return run_parsers("pornhub", {
+        "专用解析": lambda: _parse_native(url, session, log_cb),
+        "yt-dlp": lambda: ytdlp_video("pornhub", url),
+    }, log_cb, PornhubError)
+
+
+def _parse_native(url, session, log_cb):
     if log_cb:
         log_cb(f"识别 Pornhub 链接：{url}")
         log_cb("拉取视频页 HTML…")

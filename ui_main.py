@@ -81,7 +81,7 @@ _IDLE_SECTION_MAP = {
 # 导航 key → 按钮属性名（key 与按钮属性名并非一一对应）
 _NAV_BTN_ATTR = {
     "fast": "btn_fast", "download": "btn_download",
-    "boot": "btn_boot", "marks": "btn_marks", "paste": "btn_paste", "img_proc": "btn_img_proc",
+    "boot": "btn_boot", "paste": "btn_paste", "img_proc": "btn_img_proc",
     "media": "btn_media",
     "text_edit": "btn_text_edit", "quick_input": "btn_quick_input",
     "prompt": "btn_prompt",
@@ -128,6 +128,7 @@ _DOWNLOAD_CHILD_ATTR = {
 _MEDIA_TABS = {"video_proc": "视频处理", "auk": "音频处理", "voice": "语音录入"}
 
 _SUB_PAGE_ALLOW = {
+    "boot": ("local", "marks"),
     "media": tuple(_MEDIA_TABS),
     "download": ("video", "audio", "gallery"),
     "auk": ("auk", "cosvoice3"),
@@ -1954,7 +1955,6 @@ class MainWindow(GlassWindow):
 
         self.btn_fast         = _nav("fast", "速存图文") if self._page_enabled("fast") else None
         self.btn_boot         = _nav("boot", "开机员") if self._page_enabled("boot") else None
-        self.btn_marks        = _nav("marks", "网站集") if self._page_enabled("marks") else None
         self.btn_paste        = _nav("paste", "粘贴助手") if self._page_enabled("paste") else None
         self.btn_img_proc     = _nav("img_proc", "图片处理") if self._page_enabled("img_proc") else None
         self.btn_media        = _nav("media", "视频音频") if self._page_enabled("media") else None
@@ -1977,7 +1977,6 @@ class MainWindow(GlassWindow):
                 getattr(self, "btn_fast", None),
                 getattr(self, "btn_download", None),
                 getattr(self, "btn_boot", None),
-                getattr(self, "btn_marks", None),
                 getattr(self, "btn_paste", None), getattr(self, "btn_img_proc", None),
                 getattr(self, "btn_media", None),
                 getattr(self, "btn_text_edit", None), getattr(self, "btn_quick_input", None),
@@ -2469,7 +2468,7 @@ class MainWindow(GlassWindow):
             host = self._ensure_page("media")
             slot = host.widget(list(_MEDIA_TABS).index(key))
             slot.layout().addWidget(page)
-        else:
+        elif key != "marks":  # 网站集由开机员的内页承载。
             self.stack.addWidget(page)
         if key == "media":
             for child_key, label in _MEDIA_TABS.items():
@@ -2479,6 +2478,8 @@ class MainWindow(GlassWindow):
                 slot.setAttribute(Qt.WA_StyledBackground, True)
                 QVBoxLayout(slot).setContentsMargins(0, 0, 0, 0)
                 page.addTab(slot, label)
+        if key == "boot":
+            page.attach_marks(self._ensure_page("marks"))
         self._wire_page(key, page)
         self._apply_page_settings(key, page)
         if key == "media":
@@ -2502,19 +2503,7 @@ class MainWindow(GlassWindow):
             except Exception:
                 log.exception("页面创建后下发剪贴板归属失败 key=%s", key)
         log.info("创建页面 %s %.0fms", key, (time.perf_counter() - t0) * 1000)
-        if key in ("boot", "marks"):
-            self._mount_boot_sites()
         return page
-
-    def _mount_boot_sites(self):
-        """网站区从开机员挪到网站收藏夹。两页都建好才挂上。"""
-        boot = getattr(self, "page_boot", None)
-        marks = getattr(self, "page_marks", None)
-        if boot is None or marks is None:
-            return
-        mount = getattr(marks, "adopt_boot_sites", None)
-        if callable(mount):
-            mount(boot)
 
     def _wire_page(self, key: str, page):
         """页面创建后接回调。只做一次。"""
@@ -2801,6 +2790,9 @@ class MainWindow(GlassWindow):
         """侧栏点进某页：没有就现建，图片处理这时才做缩略图。"""
         if self._record_home_lock is not None:
             return
+        if key == "marks":
+            self._ensure_page("boot").tabs.setCurrentIndex(1)
+            key = "boot"
         if key in _MEDIA_TABS:
             host = self._ensure_page("media")
             host.setCurrentIndex(list(_MEDIA_TABS).index(key))
@@ -5744,7 +5736,9 @@ class MainWindow(GlassWindow):
         """把这一页里的固定子分页接到用户文件。提示词分页自己记当前页。"""
         if page is None:
             return
-        if key == "media":
+        if key == "boot":
+            self._track_sub_tabs(key, "boot", page.tabs, lambda w: "local" if w is page.local else "marks")
+        elif key == "media":
             self._track_sub_tabs(key, "media", page, lambda slot: slot.objectName())
         elif key == "download":
             self._track_sub_tabs(key, "download", getattr(page, "tabs", None), lambda w, p=page: (

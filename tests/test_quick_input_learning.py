@@ -80,6 +80,58 @@ class LearningTests(unittest.TestCase):
             self.page.turn(1)
         self.page.choices[self.page.words.index(word)-self.page.offset].click()
 
+    def test_english_word_entries_with_composition_enabled(self):
+        from unittest.mock import patch
+        page = self.page
+        page.system_switch.blockSignals(True)
+        page.system_switch.setChecked(True)
+        page.system_switch.blockSignals(False)
+
+        def enter(dialog):
+            term = next(w for w in dialog.findChildren(QLineEdit)
+                        if w.placeholderText() == "输入新词或查找已有词条")
+            buttons = {w.text(): w for w in dialog.findChildren(QPushButton)}
+            buttons["中文"].click()
+            QTest.keyClicks(term, "PixelForge")
+            self.assertEqual(term.text(), "PixelForge")
+            buttons["保存并关闭"].click()
+            return dialog.result()
+
+        with patch("pages.page_quick_input.WordDialog.exec_", enter):
+            self.assertTrue(page.add_word_dialog())
+        self.assertTrue(page.english_mode.isChecked())
+        QTest.keyClicks(page.quick_word, "pixelcloud")
+        page.quick_add.click()
+        for word in ("PixelForge", "pixelcloud"):
+            self.assertEqual(self.engine.custom_codes(word), [word.lower()])
+            self.assertIn(word, self.engine.english.suggest(word[:5]))
+
+    def test_quick_word_button_and_return(self):
+        page = self.page
+        page.editor.setPlainText("保留原文")
+        word = "桌面助手"
+        expected = self.engine.suggested_codes(word)
+        self.assertTrue(expected)
+        page.quick_word.setText(word)
+        page.quick_add.click()
+        self.assertEqual(self.engine.custom_codes(word), expected)
+        self.assertEqual(page.quick_word.text(), "")
+        self.engine.add_custom_word(word, ["zzztest"])
+        page.quick_word.setText(word)
+        QTest.keyClick(page.quick_word, Qt.Key_Return)
+        self.assertIn("zzztest", self.engine.custom_codes(word))
+        self.assertEqual(page.quick_word.text(), "")
+        self.assertEqual(page.editor.toPlainText(), "保留原文")
+
+    def test_quick_word_without_codes_retains_text_on_cancel(self):
+        from unittest.mock import patch
+        page = self.page
+        page.quick_word.setText("测试123")
+        with patch.object(page, "add_word_dialog", return_value=False) as dialog:
+            page.quick_add.click()
+            dialog.assert_called_once_with(initial="测试123")
+        self.assertEqual(page.quick_word.text(), "测试123")
+
     def test_chinese_after_non_chinese_prefix(self):
         for prefix in ("!", "123", "abc", "，", "Ａ", "3.14+"):
             self.page.editor.setPlainText(prefix)
@@ -115,33 +167,129 @@ class LearningTests(unittest.TestCase):
         self.assertTrue(kb.mods["shift"].isDown())
         QTest.keyRelease(editor, Qt.Key_Shift)
         self.assertFalse(kb.mods["shift"].isDown())
-        self.page.temp_english.setChecked(True)
+        self.page.english_mode.setChecked(True)
         QTest.keyPress(editor, Qt.Key_A)
         self.assertTrue(kb.keys["a"].isDown())
         self.page.hide()
         self.assertFalse(kb.keys["a"].isDown())
 
-    def test_temp_english_width(self):
+    def test_compact_english_ct_and_tab(self):
+        p = self.page
+        p.english_mode.setChecked(True)
+        QTest.keyClicks(p.editor, "Ct")
+        self.assertEqual(p.english_prefix.words[0], "Ctrl")
+        self.assertIn("Ctrip", p.english_prefix.words)
+        popup = p.english_popup
+        self.assertTrue(popup.isVisible())
+        self.assertFalse(popup.spelling)
+        self.assertLessEqual(popup.height(), round(popup.px(34)))
+        self.assertAlmostEqual(popup.boxes[0].top(), popup.px(4))
+        QTest.keyClick(p.editor, Qt.Key_Tab)
+        self.assertEqual(p.editor.toPlainText(), "Ct\t")
+        self.assertFalse(popup.isVisible())
+
+    def test_right_panel_switch_back_to_chinese(self):
+        p = self.page
+        QTest.mouseClick(p.english_mode, Qt.LeftButton)
+        QTest.keyClicks(p.editor, "cre")
+        self.assertTrue(p.english_prefix.words)
+        QTest.mouseClick(p.english_mode, Qt.LeftButton)
+        self.assertFalse(p.keyboard.right.isChecked())
+        self.assertFalse(p.english_prefix.text)
+        self.assertEqual(p.english_mode_name.text(), "中文")
+        self.select("ni", "你")
+        self.assertEqual(p.editor.toPlainText(), "cre你")
+        QTest.mouseClick(p.english_mode_name, Qt.LeftButton)
+        self.assertTrue(p.english_mode.isChecked())
+        QTest.mouseDClick(p.english_mode_name, Qt.LeftButton)
+        self.assertFalse(p.english_mode.isChecked())
+
+    def test_symbols_separate_from_letters_and_numbers(self):
+        p = self.page
+        p.english_mode.setChecked(True)
+        p.width_toggle.setChecked(True)
+        p.digit_width.setChecked(False)
+        QTest.keyClicks(p.editor, "a")
+        QTest.keyClick(p.editor, Qt.Key_Escape)
+        QTest.keyClicks(p.editor, "5,")
+        p.width_toggle.setChecked(False)
+        p.digit_width.setChecked(True)
+        QTest.keyClicks(p.editor, "b")
+        QTest.keyClick(p.editor, Qt.Key_Escape)
+        QTest.keyClicks(p.editor, "6,")
+        self.assertEqual(p.editor.toPlainText(), "a5，ｂ６,")
+
+    def test_english_number_and_space(self):
+        p = self.page
+        p.digit_width.setChecked(True)
+        p.english_mode.setChecked(True)
+        QTest.keyClicks(p.editor, "cre")
+        self.assertEqual(p.english_prefix.words[0], "create")
+        self.assertTrue(p.english_popup.isVisible())
+        QTest.keyClick(p.editor, Qt.Key_1)
+        self.assertEqual(p.editor.toPlainText(), "ｃｒｅａｔｅ")
+        self.assertTrue(p.digit_width.isChecked())
+        self.assertFalse(p.english_popup.isVisible())
+        QTest.keyClick(p.editor, Qt.Key_Space)
+        p.english_mode.setChecked(True)
+        QTest.keyClicks(p.editor, "cre ")
+        self.assertEqual(p.editor.toPlainText(), "ｃｒｅａｔｅ ｃｒｅａｔｅ")
+        QTest.keyClick(p.editor, Qt.Key_Space)
+        self.assertTrue(p.editor.toPlainText().endswith(" "))
+        QTest.keyClick(p.editor, Qt.Key_Tab)
+        self.assertTrue(p.digit_width.isChecked())
+
+    def test_english_case_custom_words_and_personal_ranking(self):
+        p = self.page
+        english = self.engine.english
+        self.assertEqual(english.suggest("C")[:5], ["Can", "Come", "Could", "Create", "Change"])
+        self.assertEqual(english.suggest("CRE")[0], "CREATE")
+        p.quick_word.setText("PixelStudio")
+        p.quick_add.click()
+        self.assertEqual(english.suggest("Pix")[0], "PixelStudio")
+        p.english_mode.setChecked(True)
+        QTest.keyClicks(p.editor, "cre2")
+        self.assertEqual(p.editor.toPlainText(), "creative")
+        self.assertEqual(english.suggest("cre")[0], "creative")
+        from utils.english_completion import EnglishLexicon
+        self.assertEqual(EnglishLexicon(self.engine.db).suggest("cre")[0], "creative")
+
+    def test_english_settings_and_escape(self):
+        p = self.page
+        p.english_mode.setChecked(True)
+        QTest.keyClicks(p.editor, "cre")
+        QTest.keyClick(p.editor, Qt.Key_Backspace)
+        self.assertEqual(p.english_prefix.text, "cr")
+        QTest.keyClick(p.editor, Qt.Key_Escape)
+        self.assertFalse(p.english_popup.isVisible())
+        self.assertEqual(p.editor.toPlainText(), "cr")
+        QTest.keyClicks(p.editor, "cre")
+        self.assertTrue(p.english_popup.isVisible())
+        QTest.keyClick(p.editor, Qt.Key_1)
+        self.assertEqual(p.editor.toPlainText(), "crcreate")
+
+    def test_english_mode_width(self):
         p = self.page
         p.width_toggle.setChecked(True)
         p.digit_width.setChecked(True)
-        p.temp_english.setChecked(True)
+        p.english_mode.setChecked(True)
         QTest.keyClicks(p.editor, "hello,")
         p.keyboard.keys["5"].click()
         p.soft_key(Qt.Key_1, "!", Qt.ShiftModifier)
         p.width_toggle.setChecked(False)
         p.keyboard.keys[","].click()
-        self.assertEqual(p.editor.toPlainText(), "hello，５！,")
-        self.assertFalse(p.temp_english.isChecked())
+        self.assertEqual(p.editor.toPlainText(), "ｈｅｌｌｏ，５！,")
+        self.assertTrue(p.english_mode.isChecked())
 
     def test_english_minus_with_full_width_symbols(self):
         p = self.page
-        p.width_toggle.setChecked(True)
-        p.temp_english.setChecked(True)
+        p.digit_width.setChecked(True)
+        p.english_mode.setChecked(True)
         QTest.keyClicks(p.editor, "abc-")
-        self.assertFalse(p.temp_english.isChecked())
+        self.assertTrue(p.english_mode.isChecked())
+        p.english_mode.toggle()
         self.select("ni", "你")
-        self.assertEqual(p.editor.toPlainText(), "abc-你")
+        self.assertEqual(p.editor.toPlainText(), "ａｂｃ-你")
 
     def test_soft_keyboard_english_ends_at_boundary(self):
         kb = self.page.keyboard
@@ -150,14 +298,16 @@ class LearningTests(unittest.TestCase):
             (kb.right if right else kb.mods["shift"]).click()
             kb.keys["a"].click()
             kb.keys["b"].click()
-            self.assertTrue(self.page.temp_english.isChecked())
+            self.assertEqual(self.page.english_mode.isChecked(), right)
             if end == Qt.Key_Return:
                 kb.enter.click()
             else:
                 QTest.keyClick(self.page.editor, end)
-            self.assertFalse(self.page.temp_english.isChecked())
+            self.assertEqual(self.page.english_mode.isChecked(), right)
+            if right:
+                kb.right.click()
             self.select("ni", "你")
-            self.assertEqual(self.page.editor.toPlainText(), ("ab " if right else "Ab\n") + "你")
+            self.assertEqual(self.page.editor.toPlainText(), ("about" if right else "Ab\n") + "你")
 
     def test_caps_and_shift_symbol_are_not_english(self):
         self.page.soft_key(Qt.Key_1, "!", Qt.ShiftModifier)
@@ -165,7 +315,7 @@ class LearningTests(unittest.TestCase):
         self.page.soft_key(Qt.Key_I, "I")
         self.assertEqual(self.page.code, "ni")
         self.assertIn("你", self.page.words)
-        self.assertFalse(self.page.temp_english.isChecked())
+        self.assertFalse(self.page.english_mode.isChecked())
 
     def test_exact_choice_survives_restart_and_shared_choice(self):
         self.engine.learn("ren", "人")

@@ -43,5 +43,5 @@ class FileToolsTests(unittest.TestCase):
         self.assertEqual(default_prefs()["ui"]["side_order"], [
             "quick_input", "download", "fast", "shot", "region_rec",
             "@hdr:assistant", "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit",
-            "@hdr:tool", "yun", "tz_fx", "marks", "prompt", "sub_usage",
+            "@hdr:tool", "yun", "tz_fx", "prompt", "sub_usage",
         ])

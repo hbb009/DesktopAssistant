@@ -94,9 +94,9 @@ class MediaTests(unittest.TestCase):
     def test_refresh_never_downgrades(self):
         self.job.update(platform="liblib", page_url="https://example.invalid/share")
         track = dy.MediaItem("video", "另一档", URL + "?new", ".mp4")
-        with patch.object(other, "_fetch_html"), patch.object(
-                other, "parse_liblib_detail", return_value=({}, [track])):
+        with patch.object(other, "load_liblib_detail", return_value=({}, [track])) as parse:
             self.assertEqual(self.run_jobs([response(status=410)]), 0)
+            parse.assert_called_once()
         self.assertFalse(self.saved)
 
     def test_hls_segment(self):

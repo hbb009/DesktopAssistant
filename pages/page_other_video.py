@@ -13,6 +13,7 @@ import os
 import subprocess
 import time
 
+from utils.parse_priority import promote_downloads
 from utils.pre_download import is_forced_retry, remember_download, report_download_failure
 from utils.qt_safe import live
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
@@ -37,7 +38,7 @@ from pages.page_jimeng import (
 from pages.page_liblib import (
     extract_liblib_url,
     looks_like_liblib,
-    parse_liblib_detail,
+    load_liblib_detail,
     LIBLIB_REFERER,
 )
 from pages.page_douyin import (
@@ -131,24 +132,6 @@ def detect_other_platform(text: str) -> str:
     return ""
 
 
-def _fetch_html(url: str, referer: str) -> str:
-    headers = {
-        "User-Agent": UA_BROWSER,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "Referer": referer,
-    }
-    if HAS_REQUESTS:
-        r = req_lib.get(url, headers=headers, timeout=30)
-        r.raise_for_status()
-        r.encoding = r.apparent_encoding or r.encoding or "utf-8"
-        return r.text or ""
-    import urllib.request
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.read().decode("utf-8", errors="replace")
-
-
 class _HlsExpired(Exception):
     """清单或分片不可用，可尝试重新解析。"""
 
@@ -200,9 +183,7 @@ class OtherParseWorker(QThread):
             if plat == "liblib":
                 url = extract_liblib_url(text) or text
                 self._emit(f"识别 LibTV 链接：{url}")
-                self._emit("拉取作品页 HTML…")
-                body = _fetch_html(url, LIBLIB_REFERER)
-                info, items = parse_liblib_detail(body)
+                info, items = load_liblib_detail(url, self._emit)
                 info["platform"] = "liblib"
                 info["page_url"] = url
                 info["referer"] = LIBLIB_REFERER
@@ -337,6 +318,7 @@ class OtherDownloadWorker(_JimengDownloadWorker):
             self.done.emit(self._save_dir, 0)
             return
 
+        winners = []
         for i, job in enumerate(self._jobs):
             if self._cancel and self._cancel[0]:
                 self.cancelled.emit()
@@ -398,10 +380,12 @@ class OtherDownloadWorker(_JimengDownloadWorker):
                             self._emit(f"✗ {label} · {outp}", "err")
                         else:
                             ok_n += 1
+                            winners.append(job.get("_download_route"))
                             self._remember_record(job)
                             self._emit(f"✓ {label} · {os.path.basename(outp)}", "ok")
                     else:
                         ok_n += 1
+                        winners.append(job.get("_download_route"))
                         self._remember_record(job)
                         self._emit(f"✓ {label} · {os.path.basename(final_path)}", "ok")
                 else:
@@ -421,6 +405,8 @@ class OtherDownloadWorker(_JimengDownloadWorker):
             pct = int(round((i + 1) * 100.0 / total))
             self.progress.emit(pct)
 
+        if not (self._cancel and self._cancel[0]):
+            promote_downloads(winners)
         self.done.emit(self._save_dir, ok_n)
 
     def _remember_record(self, job):
@@ -445,29 +431,34 @@ class OtherDownloadWorker(_JimengDownloadWorker):
         self._emit("正在重新解析视频页…", "warn")
         if plat in ("jimeng", "liblib"):
             if plat == "jimeng":
-                _, items = build_media_specs(load_jimeng_value(page_url))
+                _info, items = build_media_specs(load_jimeng_value(page_url, log_cb=self._emit))
             else:
-                _, items = parse_liblib_detail(_fetch_html(page_url, LIBLIB_REFERER))
+                _info, items = load_liblib_detail(page_url, self._emit)
             quality = (job.get("label") or "").split("·")[0].strip()
             matches = [it for it in items if it.label.split("·")[0].strip() == quality]
             if len(matches) != 1:
                 raise RuntimeError("重新解析后找不到原画质")
+            job["_download_route"] = _info.get("_download_route")
             job["url"] = matches[0].url
             job["_xv_refreshed"] = True
             return job["url"]
         if plat == "pornhub" or looks_like_pornhub(page_url):
-            _info, specs = parse_pornhub(page_url)
+            _info, specs = parse_pornhub(page_url, log_cb=self._emit)
         elif plat == "missav" or looks_like_missav(page_url):
             _info, specs = parse_missav(page_url, log_cb=self._emit)
         elif plat == "xcom" or looks_like_xcom(page_url):
             _info, specs = parse_xcom(page_url)
         elif looks_like_xvideos(page_url):
-            _info, specs = parse_xvideos(page_url)
+            _info, specs = parse_xvideos(page_url, log_cb=self._emit)
         else:
             raise RuntimeError("地址已失效（HTTP 403/404/410），无法重新解析")
+        if job.get("url"):
+            # 下载已经进入直链或 HLS 分支，刷新时保持传输方式一致。
+            specs = [s for s in specs if is_hls_url(s["url"]) == is_hls_url(job["url"])]
         spec = pick_same_quality(specs, job.get("label") or "")
         if not spec or not spec.get("url"):
             raise RuntimeError("重新解析后找不到同一档画质")
+        job["_download_route"] = _info.get("_download_route")
         job["url"] = spec["url"]
         job["_xv_refreshed"] = True
         return spec["url"]
@@ -912,6 +903,7 @@ class PageOtherVideo(PageJimeng):
             if getattr(it, "extract_audio", False):
                 kind = "音频"
             jobs.append({
+                "_download_route": (self._info or {}).get("_download_route"),
                 "label": label,
                 "url": it.url,
                 "url_alts": list(getattr(it, "url_alts", []) or []),

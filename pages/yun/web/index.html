@@ -54,10 +54,10 @@
   <div id="inboxStatus" role="status"></div><div id="rows"></div><button id="more" class="link" hidden>显示更早的文件</button>
  </section>
  <section id="notesPage" class="panel" hidden aria-label="信息箱">
-  <label class="search"><svg><use href="#find"/></svg><input type="search" id="noteSearch" placeholder="搜索信息" aria-label="搜索信息"></label>
+  <form id="textPane"><textarea id="draft" rows="1" placeholder="输入或粘贴信息…" aria-label="信息内容" maxlength="64000"></textarea><button class="primary" id="sendText" type="submit">添加</button></form>
   <p id="noteStatus" role="status">轻点一条信息即可复制全文。</p>
   <button id="noteMore" class="link" hidden>显示更早的信息</button><div id="noteRows"></div>
-  <form id="textPane"><textarea id="draft" rows="1" placeholder="输入或粘贴信息…" aria-label="信息内容" maxlength="64000"></textarea><button class="primary" id="sendText" type="submit">添加</button></form>
+  <label class="search"><svg><use href="#find"/></svg><input type="search" id="noteSearch" placeholder="搜索信息" aria-label="搜索信息"></label>
  </section>
  <section id="meetPane" class="panel" hidden aria-label="写字板">
   <div class="bar"><h2>共享写字板</h2><small id="docState" role="status">自动同步</small></div>

@@ -302,9 +302,10 @@ if "--as-admin" in sys.argv and not _is_admin():
 from PyQt5.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QTimer
 from PyQt5.QtWidgets import QApplication, QDialog, QMenu
 from ui_main import MainWindow
+from utils.scroll_layout import reserve_vertical_scrollbar
 
 
-class _BlockHoverToolTip(QObject):
+class _ApplicationUiFilter(QObject):
     """吃掉悬停产生的 ToolTip 事件，全程序不再弹出悬停提示。
 
     点一下才调用的 QToolTip.showText（例如「已复制」）不走这条，仍然保留。
@@ -314,6 +315,8 @@ class _BlockHoverToolTip(QObject):
         kind = event.type()
         if kind == QEvent.ToolTip:
             return True
+        if kind == QEvent.Show:
+            reserve_vertical_scrollbar(obj)
         if kind == QEvent.Show and isinstance(obj, (QDialog, QMenu)) and obj.parentWidget() is None:
             sheet = getattr(QApplication.instance(), "_assistant_sheet", "")
             if sheet and not getattr(obj, "_assistant_popup", False):
@@ -571,7 +574,7 @@ if __name__ == "__main__":
         pass
     app = QApplication(sys.argv)
     # 父对象挂在 app 上，避免过滤器被回收后悬停提示又冒出来。
-    app.installEventFilter(_BlockHoverToolTip(app))
+    app.installEventFilter(_ApplicationUiFilter(app))
     _patch_windows_fonts(app)
     try:
         try:

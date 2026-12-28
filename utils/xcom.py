@@ -5,12 +5,13 @@
 #   https://twitter.com/用户/status/数字
 # /video/N 取第 N 个视频（从 1 起）。没有这段时，帖子里只有一个视频就用它。
 #
-# 优先用 yt-dlp 获取公开帖子的视频地址，依次用 syndication 和 VxTwitter 公开元数据作为备用。
+# 默认顺序为 VxTwitter、yt-dlp、Syndication。
 # 本模块不依赖 Qt。
 # ---------------------------------------------------------------------------
 
 from __future__ import annotations
 
+from utils.parse_priority import priority
 import collections
 import html as _html
 import math
@@ -230,14 +231,18 @@ def _clean_title(data: dict) -> str:
     return text or "x.com"
 
 
+class _VideoSelectionError(XComError):
+    """用户需要指定有效的视频序号。"""
+
+
 def _pick_item(items: List[dict], index: int) -> dict:
     if index:
         if index < 1 or index > len(items):
-            raise XComError(f"这条帖子没有第 {index} 个视频（共 {len(items)} 个）")
+            raise _VideoSelectionError(f"这条帖子没有第 {index} 个视频（共 {len(items)} 个）")
         return items[index - 1]
     if len(items) == 1:
         return items[0]
-    raise XComError(
+    raise _VideoSelectionError(
         f"这条帖子有 {len(items)} 个视频。请在链接末尾加上 /video/1 这类序号后再解析。"
     )
 
@@ -360,7 +365,7 @@ def _vx_tweet(page_url: str, timeout: float = 12) -> dict:
 
 
 def parse_xcom(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[dict]]:
-    """从链接文本解析：优先 yt-dlp，失败后依次查询两个公开接口。"""
+    """从链接文本解析：优先查询 VxTwitter，失败时自动切换线路。"""
     url = extract_xcom_url(url_text)
     if not url:
         raise XComError(
@@ -371,27 +376,31 @@ def parse_xcom(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[dic
         extra = f" · 第 {index} 个视频" if index else ""
         log_cb(f"识别 x.com 链接：{url}{extra}")
         log_cb("拉取帖子信息…")
-    try:
-        entries = _ytdlp_entries(tweet_id)
-    except Exception as exc:
-        error = exc
-    else:
-        # 序号错误直接提示，避免被备用接口的 403 覆盖。
-        selected = _pick_item(entries, index)
+
+    def via_ytdlp():
+        selected = _pick_item(_ytdlp_entries(tweet_id), index)
+        return parse_tweet(_entry_data(selected), url, already_selected=True)
+
+    providers = {
+        "VxTwitter": lambda: parse_tweet(_vx_tweet(url), url),
+        "yt-dlp": via_ytdlp,
+        "Syndication": lambda: parse_tweet(fetch_tweet(tweet_id, session=session), url),
+    }
+    errors = []
+    for name in priority.order("xcom", providers):
+        if log_cb:
+            log_cb(f"尝试 {name}…")
         try:
-            return parse_tweet(_entry_data(selected), url, already_selected=True)
+            result = providers[name]()
+        except _VideoSelectionError:
+            raise
         except Exception as exc:
-            error = exc
-    if log_cb:
-        log_cb(f"yt-dlp 解析失败：{error}，尝试备用接口…")
-    try:
-        return parse_tweet(fetch_tweet(tweet_id, session=session), url)
-    except Exception as fallback:
-        reason = str(fallback)
-    if log_cb:
-        log_cb(f"备用接口：{reason}，尝试 VxTwitter 公开元数据…")
-    try:
-        data = _vx_tweet(url)
-    except Exception as exc:
-        raise XComError(f"yt-dlp 解析失败：{error}；备用接口：{reason}；VxTwitter：{exc}") from exc
-    return parse_tweet(data, url)
+            priority.record("xcom", name, False)
+            errors.append(f"{name}：{exc}")
+            if log_cb:
+                log_cb(f"{name} 解析失败：{exc}")
+            continue
+        priority.record("xcom", name, True)
+        result[0]["_download_route"] = ("xcom", name)
+        return result
+    raise XComError("；".join(errors))

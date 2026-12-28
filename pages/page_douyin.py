@@ -17,6 +17,8 @@
 import warnings, urllib3
 warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
 
+from utils.parse_priority import promote_downloads
+from utils.parse_priority import priority
 from utils import download_media as dm
 import os, re, json, time, threading, uuid, gzip as gzip_mod, subprocess, hashlib
 import ssl, datetime
@@ -429,6 +431,39 @@ def _mark_best_audio_only(media) -> None:
             pass
 
 
+def _qishui_page_data(html, log, *, with_route=False):
+    from utils.parse_priority import run_parsers
+    from html import unescape
+
+    def checked(data):
+        loader = (data or {}).get("loaderData") or {}
+        if not any(key in loader for key in ("track_page", "ugc_video_page")):
+            raise ValueError("缺少分享详情")
+        return data
+
+    def scripts():
+        for body in re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S | re.I):
+            raw = unescape(body).strip()
+            if "_ROUTER_DATA" in raw and "=" in raw:
+                raw = raw.split("_ROUTER_DATA", 1)[1].split("=", 1)[1].strip()
+            if raw.startswith("JSON.parse("):
+                raw = raw[len("JSON.parse("):].lstrip()
+            try:
+                obj = json.JSONDecoder().raw_decode(raw)[0]
+                if isinstance(obj, str):
+                    obj = json.loads(obj)
+                if isinstance(obj, dict) and "loaderData" in obj:
+                    return checked(obj)
+            except (ValueError, TypeError):
+                continue
+        raise ValueError("分享页没有可用的作品数据")
+
+    return run_parsers("qishui", {
+        "分享页数据": lambda: checked(_parse_router_data(html)),
+        "内嵌 JSON": scripts,
+    }, log, ValueError, with_route=with_route)
+
+
 def parse_qishui_share(url: str, cookie_str: str = "", log_cb=None):
     """解析汽水音乐分享页（ugc_video / track），返回 (item_dict, media_list)。"""
     def _log(msg, level="info"):
@@ -443,9 +478,7 @@ def parse_qishui_share(url: str, cookie_str: str = "", log_cb=None):
 
     _log("读取汽水分享页…")
     html = _qishui_fetch_html(url, cookie_str)
-    data = _parse_router_data(html)
-    if not data:
-        raise ValueError("汽水分享页没有 _ROUTER_DATA，页面结构可能已变")
+    data, route = _qishui_page_data(html, _log, with_route=True)
     ld = data.get("loaderData") or {}
     media = []
     author = ""
@@ -544,6 +577,7 @@ def parse_qishui_share(url: str, cookie_str: str = "", log_cb=None):
         "aweme_id": vid,
         "aweme_type": 0,
         "referer": original or url,
+        "_download_route": route,
     }
     return item, media
 
@@ -1952,37 +1986,32 @@ class ParseWorker(QThread):
                     public_id = get_aweme_id(public_url)
                     if not public_id:
                         raise ValueError("公开链接未提供作品 ID")
-                    self._log("优先解析公开分享页…")
-                    source = "分享页"
-                    try:
-                        public_item = line_b_share_page(
-                            public_id, public_url, "",
-                            log_cb=lambda msg: self._log(f"[匿名分享页] {msg}"),
-                        )
-                    except DouyinAccessBlocked:
-                        raise
-                    except Exception:
-                        self._log("分享页未提供数据，尝试网页详情…")
+                    providers = {
+                        "分享页": lambda cb: line_b_share_page(public_id, public_url, "", log_cb=cb),
+                        "网页详情": lambda cb: line_s_web_detail(public_id, log_cb=cb),
+                        "Mobile": lambda cb: line_a_mobile(public_id, "", log_cb=cb),
+                    }
+                    for source in priority.order("douyin", providers):
+                        self._log(f"尝试公开线路「{source}」…")
                         try:
-                            source = "网页详情"
-                            public_item = line_s_web_detail(
-                                public_id,
-                                log_cb=lambda msg: self._log(f"[网页详情] {msg}"),
+                            public_item = providers[source](
+                                lambda msg, label=source: self._log(f"[{label}] {msg}")
                             )
+                            public_media = parse_media(public_item)
+                            if not public_media:
+                                raise ValueError("未找到可用媒体")
                         except DouyinAccessBlocked:
                             raise
-                        except Exception as exc_s:
-                            self._log(
-                                f"网页详情未成功：{exc_s}；尝试匿名 Mobile 接口…",
-                                "warn",
-                            )
-                            source = "Mobile"
-                            public_item = line_a_mobile(
-                                public_id, "",
-                                log_cb=lambda msg: self._log(f"[匿名 Mobile] {msg}"),
-                            )
-                    public_item["_parsed_via"] = source
-                    public_media = parse_media(public_item)
+                        except Exception as exc:
+                            priority.record("douyin", source, False)
+                            self._log(f"{source} 未成功：{exc}", "warn")
+                            continue
+                        priority.record("douyin", source, True)
+                        public_item["_parsed_via"] = source
+                        public_item["_download_route"] = ("douyin", source)
+                        break
+                    else:
+                        raise ValueError("公开线路均未返回可用媒体")
                     n_img = len(public_item.get("images") or [])
                     is_multi = (
                         n_img > 1
@@ -2356,7 +2385,8 @@ def _retry_video_urls(info, seen, stopped, log, *, web_only=False, skip_web=Fals
             continue
         log(f"{name}新增 {len(urls)} 个视频地址", "info")
         seen.update(urls)
-        yield from urls
+        for url in urls:
+            yield url, ("douyin", name)
 
 
 class DownloadWorker(QThread):
@@ -2465,7 +2495,7 @@ class DownloadWorker(QThread):
                 dm.check_response(r.headers, downloaded)
                 return downloaded
 
-        def _save(urls, label, ext, key, media=None, retry_video=False, scratch=None, source=None):
+        def _save(urls, label, ext, key, media=None, retry_video=False, scratch=None, source=None, routes=None):
             """按候选地址依次尝试下载，返回 (ok, path_or_err)。
 
             抖音一条视频会给多个 CDN 域名（365yg / amemv…）和多组码率地址，
@@ -2493,7 +2523,7 @@ class DownloadWorker(QThread):
 
             seen = set(cands)
             web_checked = vi.get("_parsed_via") == "网页详情"
-            pending = list(cands)
+            pending = [(url, vi.get("_download_route")) for url in cands]
 
             def stopped():
                 return self._cancel[0] or wd.is_dead(key)
@@ -2530,11 +2560,13 @@ class DownloadWorker(QThread):
                     for track in tracks:
                         if (track.kind, track.ext, track.extract_audio) == (
                                 source.kind, source.ext, source.extract_audio):
-                            yield from (u for u in [track.url] + track.url_alts if u not in cands)
+                            for u in [track.url] + track.url_alts:
+                                if u not in cands:
+                                    yield u, fresh.get("_download_route")
                             break
 
             attempts = 0
-            for k, url in enumerate(candidates()):
+            for k, (url, route) in enumerate(candidates()):
                 attempts += 1
                 if self._cancel[0]:
                     return False, "已取消"
@@ -2570,6 +2602,8 @@ class DownloadWorker(QThread):
                         )
                     if path == written:
                         remember_file(self._save_dir, media, path)
+                        if routes is not None:
+                            routes.append(route)
                     return True, path
                 except _SwitchVideoRoute:
                     continue
@@ -2593,7 +2627,10 @@ class DownloadWorker(QThread):
                 done_count[0] += 1
                 self.progress.emit(int(done_count[0] / total * 100))
 
+        winners = []
+
         def download_one(item):
+            routes = []
             if self._cancel[0]:
                 return False, item, "已取消"
             key = ("dy", id(item))
@@ -2614,14 +2651,14 @@ class DownloadWorker(QThread):
                             self._author, self._desc, self._create_time, item.label, item.ext))
                         with tempfile.TemporaryDirectory(dir=self._save_dir) as scratch:
                             ok, info = _save([item.url] + item.url_alts, item.label, ".mp4",
-                                             key, scratch=scratch, source=item)
+                                             key, scratch=scratch, source=item, routes=routes)
                             if ok:
                                 ok, info = _ffmpeg_extract_audio(info, item.ext, target, self._cancel)
                                 if ok:
                                     remember_file(self._save_dir, media, info)
                 else:
                     ok, info = _save(
-                        [item.url] + item.url_alts, item.label, item.ext, key, media, source=item,
+                        [item.url] + item.url_alts, item.label, item.ext, key, media, source=item, routes=routes,
                         retry_video=(item.kind == "video" and item.ext == ".mp4"
                                      and not item._record_name and _is_single_video(vi)),
                     )
@@ -2638,6 +2675,8 @@ class DownloadWorker(QThread):
                         self.log.emit(f"✗ 失败 {item.label} 的实况视频: {info2}", "err")
 
                 if ok:
+                    with lock:
+                        winners.extend(routes)
                     _bump()
                     rec_name = (getattr(item, "_record_name", "") or "").strip()
                     if rec_name:
@@ -2671,6 +2710,7 @@ class DownloadWorker(QThread):
             self.cancelled.emit()
         else:
             self.progress.emit(100)
+            promote_downloads(winners)
             self.done.emit(self._save_dir, success_count)
 
 

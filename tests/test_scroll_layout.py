@@ -1,0 +1,95 @@
+import os
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt5.QtCore import QObject, QEvent, Qt
+from PyQt5.QtWidgets import (QApplication, QListWidget, QTableWidget, QTreeWidget,
+                             QTreeWidgetItem, QScrollArea, QWidget, QPlainTextEdit,
+                             QTextEdit, QTextBrowser, QHeaderView)
+from utils.scroll_layout import reserve_vertical_scrollbar
+
+
+class ShowFilter(QObject):
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Show:
+            reserve_vertical_scrollbar(obj)
+        return False
+
+
+class ScrollLayoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.filter = ShowFilter()
+        cls.app.installEventFilter(cls.filter)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.app.removeEventFilter(cls.filter)
+
+    def settle(self):
+        for _ in range(4):
+            self.app.processEvents()
+
+    def test_overflow_and_clear(self):
+        for theme in ("app.qss", "app_light.qss"):
+            css = (Path(__file__).resolve().parents[1] / "assets" / theme).read_text("utf8")
+            for kind in (QScrollArea, QListWidget, QTreeWidget, QTableWidget,
+                         QTextEdit, QTextBrowser, QPlainTextEdit):
+                with self.subTest(theme=theme, widget=kind.__name__):
+                    w = kind()
+                    try:
+                        w.setStyleSheet(css)
+                        w.resize(380, 180)
+                        if kind is QScrollArea:
+                            w.setWidget(QWidget())
+                            w.widget().setMinimumHeight(20)
+                            w.setWidgetResizable(True)
+                        if kind is QTableWidget:
+                            w.setColumnCount(2)
+                            w.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+                            w.verticalHeader().hide()
+                        w.show()
+                        self.settle()
+                        bar = w.verticalScrollBar()
+                        self.assertEqual(bar.maximum(), 0)
+                        before = w.viewport().geometry()
+                        width = w.columnWidth(1) if kind is QTableWidget else None
+                        for full in (True, False, True, False):
+                            count = 80 if full else 0
+                            if kind is QScrollArea:
+                                w.widget().setMinimumHeight(2000 if full else 20)
+                            elif kind is QTableWidget:
+                                w.setRowCount(count)
+                            elif kind is QListWidget:
+                                w.clear()
+                                w.addItems(["row"] * count)
+                            elif kind is QTreeWidget:
+                                w.clear()
+                                w.addTopLevelItems([QTreeWidgetItem(["row"]) for _ in range(count)])
+                            else:
+                                w.setPlainText("text\n" * count)
+                            self.settle()
+                            self.assertEqual(bar.maximum() > 0, full)
+                            self.assertEqual(w.viewport().geometry(), before)
+                            if width is not None:
+                                self.assertEqual(w.columnWidth(1), width)
+                            if full:
+                                bar.setValue(bar.maximum())
+                                self.assertGreater(bar.value(), 0)
+                    finally:
+                        w.close()
+                        w.deleteLater()
+
+    def test_explicit_policy_and_horizontal_scroll(self):
+        for policy in (Qt.ScrollBarAlwaysOff, Qt.ScrollBarAlwaysOn):
+            w = QScrollArea()
+            w.setVerticalScrollBarPolicy(policy)
+            w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            w.show()
+            self.settle()
+            self.assertEqual(w.verticalScrollBarPolicy(), policy)
+            self.assertEqual(w.horizontalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+            w.close()
+            w.deleteLater()

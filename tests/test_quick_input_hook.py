@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QCheckBox
 from utils import quick_input_hook as h
 
 
@@ -22,7 +22,8 @@ class ComposerTests(unittest.TestCase):
         self.api = replace("user32")
         self.api.GetAsyncKeyState.return_value = self.api.GetKeyState.return_value = 0
         self.send = replace("send_text")
-        self.c = h.KeyboardComposer(Mock())
+        self.c = h.KeyboardComposer(Mock(english_mode=QCheckBox()))
+        self.c.page.engine.english.suggest.return_value = []
         self.c.page.engine.candidates.return_value = ["你", "尼"]
         self.c.page.symbol_output.return_value = "，"
         self.c._render = Mock()
@@ -413,12 +414,95 @@ class ComposerTests(unittest.TestCase):
         self.assertFalse(self.press(65))
         self.send.assert_called_once_with("ni")
 
+    def enable_english_popup(self):
+        self.c.page.engine.english.suggest.side_effect = lambda prefix: [
+            w for w in ("create", "creative") if w.startswith(prefix)]
+        if not self.c.page.english_mode.isChecked():
+            self.press(0xA1)
+            self.press(0xA1, msg=h.WM_KEYUP)
+        for key in "CRE":
+            self.assertFalse(self.press(ord(key)))
+
+    def test_english_full_width_across_focus(self):
+        self.c.page.english_mode.toggle()
+        self.c.page.digit_width.isChecked.return_value = True
+        self.c.page.typed_text.side_effect = lambda s: "".join(chr(ord(c)+0xfee0) for c in s)
+        self.assertTrue(self.press(ord("A")))
+        self.send.assert_called_with("ａ")
+        self.c._place.return_value = (5, 6, (3, 4, 5))
+        self.assertTrue(self.press(ord("B")))
+        self.send.assert_called_with("ｂ")
+        self.assertFalse(self.c.code)
+
+    def test_english_space_accepts_first_once(self):
+        self.enable_english_popup()
+        self.assertTrue(self.press(h.VK_SPACE))
+        self.send.assert_called_once_with("ate")
+        self.assertTrue(self.press(h.VK_SPACE, msg=h.WM_KEYUP))
+        self.assertFalse(self.press(h.VK_SPACE))
+
+    def test_english_tab_passes_through(self):
+        self.enable_english_popup()
+        self.assertFalse(self.press(h.VK_TAB))
+        self.assertFalse(self.c.english_prefix.words)
+        self.send.assert_not_called()
+
+    def test_english_number_sends_only_suffix(self):
+        self.enable_english_popup()
+        self.c._place.return_value = (1, 2, (3, 44, 5))
+        self.assertTrue(self.press(ord("1")))
+        self.send.assert_called_once_with("ate")
+        self.c._flush_learning()
+        self.c.page.engine.english.learn.assert_called_once_with("create")
+        self.assertFalse(self.c.english_prefix.words)
+
+    def test_english_digits_and_click(self):
+        self.enable_english_popup()
+        self.assertTrue(self.press(ord("2")))
+        self.send.assert_called_once_with("ative")
+        self.assertFalse(self.press(h.VK_SPACE))
+        self.enable_english_popup()
+        self.c._click_choose(0)
+        self.send.assert_called_with("ate")
+
+    def test_english_focus_change_and_noneditable(self):
+        self.enable_english_popup()
+        self.c._place.return_value = (9, 2, None)
+        self.assertFalse(self.c._complete_english(0))
+        self.assertFalse(self.c.english_prefix.words)
+        self.enable_english_popup()
+        self.c._editable.side_effect = lambda: False
+        self.assertFalse(self.c._complete_english(0))
+        self.send.assert_not_called()
+
+    def test_english_dismiss_and_backspace(self):
+        self.enable_english_popup()
+        self.assertFalse(self.press(h.VK_BACK))
+        self.assertEqual(self.c.english_prefix.text, "cr")
+        self.assertTrue(self.press(h.VK_ESCAPE))
+        self.assertFalse(self.press(h.VK_TAB))
+        self.send.assert_not_called()
+
     def test_english(self):
         self.press(0xA1)
         self.press(0xA1, msg=h.WM_KEYUP)
         self.assertFalse(self.press(65))
         self.assertFalse(self.press(h.VK_SPACE))
+        self.assertFalse(self.press(65))
+        self.press(0xA1)
+        self.press(0xA1, msg=h.WM_KEYUP)
         self.assertTrue(self.press(65))
+
+    def test_right_shift_can_exit_english_during_external_focus_timeout(self):
+        self.c.page.english_mode.setChecked(True)
+        self.c._editable.side_effect = lambda: False
+        def set_pid(hwnd, pid):
+            pid._obj.value = h.os.getpid() + 1
+        self.api.GetWindowThreadProcessId.side_effect = set_pid
+        self.press(0xA1)
+        self.press(0xA1, msg=h.WM_KEYUP)
+        self.assertFalse(self.c.page.english_mode.isChecked())
+        self.send.assert_not_called()
 
     def test_caps_lock_alone_keeps_chinese(self):
         self.api.GetKeyState.return_value = 1
@@ -465,7 +549,7 @@ class ComposerTests(unittest.TestCase):
         self.assertTrue(self.press(53))
         self.send.assert_called_with("５")
         self.assertIsNone(self.c.english_at)
-        self.assertTrue(self.press(66))
+        self.assertFalse(self.press(66))
         self.press(h.VK_ESCAPE)
         self.c._editable.return_value = None
         self.c._editable.side_effect = None
@@ -496,6 +580,8 @@ class ComposerTests(unittest.TestCase):
         self.assertFalse(self.press(0xBD))
         self.c.page.symbol_output.assert_not_called()
         self.assertIsNone(self.c.english_at)
+        self.assertFalse(self.press(65))
+        self.c.page.english_mode.toggle()
         self.ni()
 
     def test_send_failure(self):

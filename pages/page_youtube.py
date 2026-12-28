@@ -3,6 +3,8 @@
 # 布局对齐抖音：解析与下载卡 → 视频信息区 → 运行日志
 # 引擎：yt-dlp（可选依赖；未安装时给出安装提示，不阻塞其它页面）
 
+from utils.parse_priority import promote_downloads
+from utils.parse_priority import priority
 from utils import download_media as dm
 import os
 import re
@@ -115,7 +117,7 @@ _FALLBACK_AUDIO = ("仅音频 (m4a/mp3)", "ba/bestaudio/b/best", True)
 #     · 先用同一策略；googlevideo 403 时再换另一个客户端，避免整单失败
 # ═══════════════════════════════════════════════════════════════════════════
 
-# 策略：全部尝试后选「探测仍可用的最高分辨率」。
+# 策略：同级比选「探测仍可用的最高分辨率」。
 # 2026-12 起 android / tv / 默认的 tv_samsung、visionos 会要求登录，只剩缩略图。
 # web_embedded 的 HLS 仍能下到。默认客户端留给 yt-dlp 以后换默认值时再用。
 EXTRACT_STRATEGIES = [
@@ -814,15 +816,7 @@ def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None,
 
 
 def extract_with_strategies(url: str, cookie_path: str = "", log=None, probe=None):
-    """多策略解析，全部尝试后选分数最高的一个。
-
-    以前是 for 循环逐套策略同步执行——YouTube 最多有 8 套策略，每套都是一次
-    完整的 yt-dlp 网络请求，串行等待非常慢。现在改用线程池并发跑（有限并发，
-    避免瞬间打太多请求），总耗时约等于「策略数 / 并发数」轮里最慢的一轮，
-    而不是所有策略耗时之和。
-
-    返回 (info, extract_profile)
-    """
+    """同一优先级并发比选画质，全部失败才尝试暂时降级的客户端。"""
     if not HAS_YTDLP:
         raise RuntimeError("未安装 yt-dlp")
 
@@ -831,27 +825,31 @@ def extract_with_strategies(url: str, cookie_path: str = "", log=None, probe=Non
     if not strategies:
         raise RuntimeError("没有可用的解析策略")
 
-    if log:
-        log(f"并发解析 {len(strategies)} 套策略…", "info")
-
-    best = None  # (score, max_q, n_ok, info, profile)
+    by_name = {s["name"]: s for s in strategies}
+    best = None
     last_err = None
     probe = probe or MediaProbes(_probe_media_url)
-    max_workers = min(4, len(strategies))
-
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs = [
-            pool.submit(_run_one_extract_strategy, url, cookie_path, strat, log, probe)
-            for strat in strategies
-        ]
-        for fut in futs:
-            res = fut.result()
-            if not res.get("ok"):
-                if res.get("err"):
-                    last_err = res["err"]
-                continue
-            if best is None or res["score"] > best[0]:
-                best = (res["score"], res["max_q"], res["n_ok"], res["info"], res["profile"])
+    for group in priority.groups("youtube", by_name):
+        if log:
+            log(f"尝试客户端：{'、'.join(group)}", "info")
+        with ThreadPoolExecutor(max_workers=min(4, len(group))) as pool:
+            futures = {
+                name: pool.submit(_run_one_extract_strategy, url, cookie_path, by_name[name], log, probe)
+                for name in group
+            }
+            for name, future in futures.items():
+                try:
+                    res = future.result()
+                except Exception as exc:
+                    res = {"ok": False, "err": exc}
+                priority.record("youtube", name, bool(res.get("ok")))
+                if not res.get("ok"):
+                    last_err = res.get("err") or last_err
+                    continue
+                if best is None or res["score"] > best[0]:
+                    best = (res["score"], res["max_q"], res["n_ok"], res["info"], res["profile"])
+        if best is not None:
+            break
 
     if best is None:
         detail = (
@@ -862,6 +860,7 @@ def extract_with_strategies(url: str, cookie_path: str = "", log=None, probe=Non
         raise RuntimeError(detail)
 
     score, max_q, n_ok, info, profile = best
+    profile["_download_route"] = ("youtube", profile["name"])
     if log:
         dims = _best_video_dims_label(info)
         extra = f" · {dims}" if dims else ""
@@ -1533,6 +1532,7 @@ class YtDownloadWorker(QThread):
         vid = self.video_meta.get("id") or ""
         base_name = _safe_title_name(title, vid)
 
+        winners = []
         last_ok_path = ""
         wd = self._wd = DownloadWatchdog()
         stall_msg = f"{int(wd.stall_seconds)} 秒无响应，已视为无法下载"
@@ -1575,6 +1575,7 @@ class YtDownloadWorker(QThread):
                         continue
 
 
+                route = profile.get("_download_route")
                 wd.begin(self._active_key)
                 if picked and not audio_only:
                     try:
@@ -1993,6 +1994,7 @@ class YtDownloadWorker(QThread):
                                     f"  403 回退成功（{strat['name']}）",
                                     "ok",
                                 )
+                                route = ("youtube", strat["name"])
                                 last_job_err = None
                                 break
                         except Exception as e:
@@ -2008,6 +2010,7 @@ class YtDownloadWorker(QThread):
                     self.err.emit("已取消")
                     return
                 if path and os.path.isfile(path):
+                    winners.append(route)
                     last_ok_path = path
                     self.log.emit(f"✓ {label} → {path}", "ok")
                 else:
@@ -2016,6 +2019,7 @@ class YtDownloadWorker(QThread):
                     raise RuntimeError(f"下载未生成文件：{label}")
 
             self.progress.emit(100, "完成 ✓")
+            promote_downloads(winners)
             self.ok.emit(last_ok_path or save_dir)
         except StalledDownloadError as e:
             self.err.emit(str(e))

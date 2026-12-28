@@ -3,23 +3,23 @@ from __future__ import annotations
 
 import os
 
-from PyQt5.QtCore import Qt, QEvent, QSize, QUrl, QTimer, QRect, QMimeData, QAbstractListModel, QModelIndex, pyqtSignal
+from PyQt5.QtCore import Qt, QEvent, QSize, QUrl, QTimer, QRect, QMimeData, QAbstractListModel, QModelIndex
 from PyQt5.QtGui import (
     QIcon, QDesktopServices, QFont, QFontMetrics, QColor, QPen, QBrush, QDrag, QPixmap, QPainter,
-    QTextOption,
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit, QPlainTextEdit,
     QTreeWidget, QTreeWidgetItem, QListView, QStyledItemDelegate, QAbstractItemView,
-    QSizePolicy, QFrame, QFileDialog, QInputDialog, QMessageBox, QDialog, QDialogButtonBox,
+    QSizePolicy, QFrame, QDialogButtonBox,
     QLayout, QAbstractScrollArea, QStyle, QRubberBand,
 )
 
+from pages.boot_inline import InlineForm, choose_path, edit_text
 from styles.tool_widgets import tool_icon
 from styles.style_all import (
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     apply_transparent_surface, apply_medium_button, make_card, make_glyph_icon,
-    MEDIUM_BUTTON_H, theme, tk, message_box_warn, message_box_critical,
+    MEDIUM_BUTTON_H, theme, tk,
 )
 from utils.logger import get_logger
 from utils.marks_store import (
@@ -39,7 +39,7 @@ _MONOGRAM = (
     "#3B82F6", "#8B5CF6", "#EC4899", "#F97316",
     "#14B8A6", "#22C55E", "#EAB308", "#6366F1",
 )
-_HINT = "双击打开，拖入文件夹归类"
+_HINT = "单击选中，Ctrl 多选，双击打开"
 _FOLDER_COLOR = "#B45309"
 _ROLE_ID = Qt.UserRole
 _ROLE_SUB = Qt.UserRole + 1
@@ -65,17 +65,6 @@ def _square_icon_button(glyph: str, tip: str) -> QPushButton:
     button.setAccessibleName(tip)
     button.setCursor(Qt.PointingHandCursor)
     return button
-
-
-def _export_path(path: str, selected_filter: str) -> str:
-    html = "HTML" in (selected_filter or "")
-    root, ext = os.path.splitext(path)
-    low = ext.lower()
-    if html and low in ("", ".json"):
-        return root + ".html"
-    if not html and low in ("", ".html", ".htm"):
-        return root + ".json"
-    return path
 
 
 class _ElideLabel(QLabel):
@@ -290,10 +279,15 @@ class _MarksView(QListView):
         self._press_pos = event.pos()
         self._dragged = False
         self._toggle = False
+        boot = self.page._boot_for_sites
+        if boot and boot._sel:
+            self.page._commit_detail()
+            boot._clear_selection()
+        multi = bool(event.modifiers() & Qt.ControlModifier)
         if not index.isValid():
             self._press = ""
-            self._band_origin = event.pos()
-            if event.modifiers() & Qt.ShiftModifier:
+            self._band_origin = event.pos() if multi else None
+            if multi:
                 self._band_base = list(self.page._selected)
             else:
                 self._band_base = []
@@ -302,8 +296,8 @@ class _MarksView(QListView):
         self._band_origin = None
         ident = index.data(_ROLE_ID)
         self._press = ident
-        if event.modifiers() & Qt.ShiftModifier:
-            self.page._shift_select(ident)
+        if not multi:
+            self.page._select_ids([ident])
             return
         if ident in self.page._selected:
             self._toggle = True
@@ -427,79 +421,20 @@ class _MarksView(QListView):
         event.acceptProposedAction()
 
 
-class _UrlEdit(QPlainTextEdit):
-    """详情里的网址。至少三行，左对齐，长网址在框宽处换行。写回时仍是一行。"""
+class _UrlEdit(QLineEdit):
+    """网址和路径只显示一行，粘贴折行的网址时去掉换行符。"""
 
-    editingFinished = pyqtSignal()
+    def __init__(self):
+        super().__init__()
+        self.setMaxLength(2147483647)
+        self.textEdited.connect(self._flatten)
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._finishing = False
-        self.setLineWrapMode(QPlainTextEdit.WidgetWidth)
-        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setTabChangesFocus(True)
-        self.setMinimumWidth(0)
-        option = self.document().defaultTextOption()
-        option.setAlignment(Qt.AlignLeft)
-        option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        self.document().setDefaultTextOption(option)
-        margin = int(self.document().documentMargin())
-        # 边框 1+1，全局输入框上下 padding 6+6，再加文档边距。三行要落在框内。
-        self.setMinimumHeight(self.fontMetrics().lineSpacing() * 3 + 14 + margin * 2)
-        policy = QSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        policy.setHeightForWidth(False)
-        self.setSizePolicy(policy)
-
-    def hasHeightForWidth(self):
-        return False
-
-    def heightForWidth(self, width):
-        return self.minimumHeight()
-
-    def minimumSizeHint(self):
-        return QSize(0, self.minimumHeight())
-
-    def sizeHint(self):
-        return QSize(0, self.minimumHeight())
-
-    def text(self) -> str:
-        return self.toPlainText().replace("\r", "").replace("\n", "")
-
-    def setText(self, value: str):
-        flat = (value or "").replace("\r", "").replace("\n", "")
-        if self.toPlainText() != flat:
-            self.setPlainText(flat)
-
-    def insertFromMimeData(self, source):
-        raw = source.text() if source is not None else ""
-        flat = raw.replace("\r", "").replace("\n", "")
-        if flat == raw:
-            super().insertFromMimeData(source)
-            return
-        data = QMimeData()
-        data.setText(flat)
-        super().insertFromMimeData(data)
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            event.accept()
-            self._finish()
-            return
-        super().keyPressEvent(event)
-
-    def focusOutEvent(self, event):
-        super().focusOutEvent(event)
-        self._finish()
-
-    def _finish(self):
-        if self._finishing:
-            return
-        self._finishing = True
-        try:
-            self.editingFinished.emit()
-        finally:
-            self._finishing = False
+    def _flatten(self, text):
+        pos = self.cursorPosition()
+        flat = text.replace("\r", "").replace("\n", "")
+        if flat != text:
+            self.setText(flat)
+            self.setCursorPosition(pos - text[:pos].count("\r") - text[:pos].count("\n"))
 
 
 class _DetailPane(QWidget):
@@ -548,7 +483,7 @@ class _DetailPane(QWidget):
         self.ed_url = _UrlEdit()
         self.ed_note = QLineEdit()
         self.row_name, self.lbl_name = self._prefix_row("名称", self.ed_name)
-        self.row_url, self.lbl_url = self._prefix_row("网址", self.ed_url, tall=True)
+        self.row_url, self.lbl_url = self._prefix_row("网址", self.ed_url)
         self.row_note, self.lbl_note = self._prefix_row("备注", self.ed_note)
         self.lbl_place = QLabel("")
         self.lbl_extra = QLabel("")
@@ -559,7 +494,7 @@ class _DetailPane(QWidget):
         self.ed_url.editingFinished.connect(self._commit)
         self.ed_note.editingFinished.connect(self._commit)
         form.addWidget(self.row_name)
-        form.addWidget(self.row_url, 1)
+        form.addWidget(self.row_url)
         form.addWidget(self.row_note)
         form.addWidget(self.lbl_place)
         form.addWidget(self.lbl_extra)
@@ -568,7 +503,7 @@ class _DetailPane(QWidget):
         inner.addWidget(self.body, 1)
         inner.addWidget(self.form, 1)
         lay.addWidget(card)
-        self.set_text("选中上面的一个对象后，这里显示名称、网址和备注。")
+        self.set_text("选中一个网站后，这里显示名称、网址和备注。")
 
     def hasHeightForWidth(self):
         return False
@@ -579,12 +514,11 @@ class _DetailPane(QWidget):
     def sizeHint(self):
         return QSize(0, 160)
 
-    def _prefix_row(self, caption: str, editor, tall: bool = False):
+    def _prefix_row(self, caption: str, editor):
         """名称、网址、备注写在输入框前面，各占一行。宽度不能把底栏 7:3 撑开。"""
         host = QWidget()
         host.setMinimumWidth(0)
-        vertical = QSizePolicy.Expanding if tall else QSizePolicy.Fixed
-        host_policy = QSizePolicy(QSizePolicy.Ignored, vertical)
+        host_policy = QSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         host_policy.setHeightForWidth(False)
         host.setSizePolicy(host_policy)
         row = QHBoxLayout(host)
@@ -594,18 +528,13 @@ class _DetailPane(QWidget):
         label = QLabel(caption)
         label.setMinimumWidth(0)
         label.setFixedWidth(36)
-        if tall:
-            label.setAlignment(Qt.AlignRight | Qt.AlignTop)
-            label.setContentsMargins(0, 8, 0, 0)
-            label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Minimum)
-        else:
-            label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         editor.setMinimumWidth(0)
-        editor_policy = QSizePolicy(QSizePolicy.Ignored, vertical)
+        editor_policy = QSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         editor_policy.setHeightForWidth(False)
         editor.setSizePolicy(editor_policy)
-        row.addWidget(label, 0, Qt.AlignTop if tall else Qt.AlignVCenter)
+        row.addWidget(label, 0, Qt.AlignVCenter)
         row.addWidget(editor, 1)
         return host, label
 
@@ -656,12 +585,15 @@ class _DetailPane(QWidget):
         try:
             self.item_id = ident
             self.item_kind = "bookmark"
+            self.lbl_url.setText("网址")
+            self.ed_url.setReadOnly(False)
             self.body.hide()
             self.form.show()
             self.row_name.show()
             self.ed_name.setText(title)
             self.row_url.show()
-            self.ed_url.setText(url)
+            self.ed_url.setText(url or "")
+            self.ed_url.setCursorPosition(0)
             self.row_note.show()
             self.ed_note.setText(note)
             self.lbl_place.setText(place)
@@ -670,23 +602,13 @@ class _DetailPane(QWidget):
         finally:
             self._filling = False
 
-    def show_boot(self, ident: str, title: str, url: str):
-        """开机常用的一条。只有名称和网址，写回开机员，不进收藏库。"""
-        self._filling = True
-        try:
-            self.item_id = ident
-            self.item_kind = "boot"
-            self.body.hide()
-            self.form.show()
-            self.row_name.show()
-            self.ed_name.setText(title)
-            self.row_url.show()
-            self.ed_url.setText(url)
-            self.row_note.hide()
-            self.lbl_place.hide()
-            self.lbl_extra.hide()
-        finally:
-            self._filling = False
+    def show_boot(self, ident, title, url, note="", kind="boot"):
+        self.show_mark(ident, title, url, note, "")
+        self.item_kind = kind
+        self.lbl_place.hide()
+        if kind in ("dirs", "apps", "favorite"):
+            self.lbl_url.setText("路径")
+            self.ed_url.setReadOnly(True)
 
 
 class _SitesHost(QWidget):
@@ -751,7 +673,7 @@ class _PathBar(QWidget):
         return QSize(0, 32)
 
 
-class _AddDialog(QDialog):
+class _AddForm(InlineForm):
     def __init__(self, parent, url=""):
         super().__init__(parent)
         self.setWindowTitle("添加收藏")
@@ -774,7 +696,7 @@ class _AddDialog(QDialog):
         return self.ed_name.text(), self.ed_url.text(), self.ed_note.toPlainText()
 
 
-class _MoveDialog(QDialog):
+class _MoveForm(InlineForm):
     def __init__(self, parent, store: MarksStore, blocked: set):
         super().__init__(parent)
         self.setWindowTitle("移动到")
@@ -876,7 +798,6 @@ class PageMarks(QWidget):
         self._import_mode = "into_current"
         self._expanded = []
         self._selected = []
-        self._anchor = ""
         self._sel_undo = []
         self._query = ""
         self._note_id = ""
@@ -920,9 +841,11 @@ class PageMarks(QWidget):
             marks = {}
         self._commit_note()
         self.store.reload()
+        if self._boot_for_sites and self._boot_for_sites.marks is self:
+            self._boot_for_sites._steps.clear()
+            self._boot_for_sites._sync_undo()
         self._selected = []
         self._sel_undo = []
-        self._anchor = ""
         self._history = []
         self._clip = None
         self._apply_section(marks)
@@ -1016,7 +939,7 @@ class PageMarks(QWidget):
         top = QVBoxLayout(self.toolbar)
         top.setContentsMargins(12, 10, 12, 10)
         top.setSpacing(9)
-        search_row = QHBoxLayout()
+        self.search_row = search_row = QHBoxLayout()
         search_row.setSpacing(6)
         search_row.addWidget(self.ed_search, 1)
         search_row.addSpacing(6)
@@ -1072,7 +995,7 @@ class PageMarks(QWidget):
         self.boot_sites_lay.setSpacing(0)
         self.boot_sites_lay.setSizeConstraint(QLayout.SetNoConstraint)
         self.detail = _DetailPane()
-        bottom = QWidget()
+        self.bottom = bottom = QWidget()
         bottom.setMinimumSize(0, 0)
         bottom.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         bottom_lay = QHBoxLayout(bottom)
@@ -1091,6 +1014,28 @@ class PageMarks(QWidget):
         self._style_icon_buttons()
         self._fit_row_buttons()
         self._sync_buttons()
+
+    def use_shared_toolbar(self):
+        """合并页的对象操作和状态在上方，网站页只保留一行专用工具。"""
+        for widget in (self.btn_open, self.btn_rename, self.btn_delete, self.lbl_status):
+            widget.hide()
+        self.btn_undo.hide()
+        self.search_row.insertWidget(0, self.btn_add)
+        self.search_row.insertWidget(1, self.btn_folder)
+        self.toolbar.layout().setSpacing(0)
+        # 三行顶对齐，底部为网站所在位置保留一行，切换选中项时不改变高度。
+        detail = self.detail
+        # 全局上下内边距各 6px，这里各减 2px，保留文字本身的高度。
+        for field in (detail.ed_name, detail.ed_url, detail.ed_note):
+            field.setStyleSheet("QLineEdit { padding-top: 4px; padding-bottom: 4px; }")
+            field.ensurePolished()
+        height = detail.ed_name.sizeHint().height()
+        spacing = detail.form.layout().spacing()
+        margins = detail.form.parentWidget().layout().contentsMargins()
+        self.bottom.setFixedHeight(
+            3 * (height + spacing) + detail.lbl_place.fontMetrics().height()
+            + margins.top() + margins.bottom() + 2
+        )
 
     def _button(self, text, slot):
         button = apply_medium_button(QPushButton(text))
@@ -1140,6 +1085,10 @@ class PageMarks(QWidget):
             button.setMinimumWidth(advance + 20 + (20 if not button.icon().isNull() else 0))
 
     def _mark(self):
+        boot = self._boot_for_sites
+        if boot and boot.marks is self and self.store.can_undo():
+            boot._remember("marks", self.store._undo)
+            self.store._undo = None
         if callable(self._dirty_cb):
             self._dirty_cb()
 
@@ -1159,9 +1108,11 @@ class PageMarks(QWidget):
             color = tk("ok") if text != _HINT else tk("text")
         else:
             color = tk("err")
-        self.lbl_status.set_full(text)
-        self.lbl_status.setToolTip(tip or text)
-        self.lbl_status.setStyleSheet("background:transparent;border:none;font-size:12px;color:%s;" % (tk("text_mut") if text == _HINT else color))
+        boot = self._boot_for_sites
+        label = boot.lbl_status if boot and boot.marks is self else self.lbl_status
+        label.set_full(text)
+        label.setToolTip(tip or text)
+        label.setStyleSheet("background:transparent;border:none;font-size:12px;color:%s;" % (tk("text_mut") if text == _HINT else color))
 
     def _on_theme(self):
         self._style_group_labels()
@@ -1194,7 +1145,6 @@ class PageMarks(QWidget):
         self._last_folder = ident or ""
         self._selected = []
         self._sel_undo = []
-        self._anchor = ""
         self._mark()
         self._fill_list()
         self._sync_buttons()
@@ -1316,6 +1266,8 @@ class PageMarks(QWidget):
         self.view.into_row = -1
         self.view.viewport().update()
         self._set_path()
+        if self._selected and set(self._list_selected()) != set(self._selected):
+            self._select_ids(self._list_selected())
         self._load_note()
 
     def _row(self, node: dict, subtitle: str, kind: str = "bookmark") -> dict:
@@ -1350,6 +1302,9 @@ class PageMarks(QWidget):
         self.btn_open.setEnabled(bool(marks))
         self.btn_restore.setEnabled(not marks and len(self._sel_undo) > 1)
         self.btn_undo.setEnabled(self.store.can_undo())
+        boot = self._boot_for_sites
+        if boot and boot.marks is self:
+            boot._sync_actions()
         self._show_detail()
 
     def _select_ids(self, ids: list) -> None:
@@ -1362,8 +1317,6 @@ class PageMarks(QWidget):
         if chosen == self._selected:
             return
         self._selected = chosen
-        if chosen:
-            self._anchor = chosen[-1]
         self.view.viewport().update()
         self._sync_buttons()
         self._load_note()
@@ -1371,28 +1324,12 @@ class PageMarks(QWidget):
     def _add_selected(self, ident: str):
         if ident and ident not in self._selected:
             self._selected.append(ident)
-        if ident:
-            self._anchor = ident
         self.view.viewport().update()
         self._sync_buttons()
         self._load_note()
 
     def _remove_selected(self, ident: str):
         self._selected = [item for item in self._selected if item != ident]
-        self.view.viewport().update()
-        self._sync_buttons()
-        self._load_note()
-
-    def _shift_select(self, ident: str):
-        ids = [self.model.id_at(row) for row in range(self.model.rowCount())]
-        if self._anchor not in ids:
-            self._selected = [ident]
-            self._anchor = ident
-        else:
-            start = ids.index(self._anchor)
-            end = ids.index(ident)
-            lo, hi = sorted((start, end))
-            self._selected = ids[lo:hi + 1]
         self.view.viewport().update()
         self._sync_buttons()
         self._load_note()
@@ -1447,6 +1384,24 @@ class PageMarks(QWidget):
         ident = self.detail.item_id
         kind = self.detail.item_kind
         name = self.detail.ed_name.text()
+        if kind in ("dirs", "apps", "favorite"):
+            boot = self._boot_for_sites
+            items = boot._sites if kind == "favorite" else boot._pool_for(kind)
+            item = next((x for x in items if x["id"] == ident), None)
+            if item is None:
+                return
+            title = name.strip() or item["name"]
+            note = self.detail.ed_note.text().strip()
+            self.detail.ed_name.setText(title)
+            if (title, note) != (item["name"], item.get("note", "")):
+                renamed = title != item["name"]
+                item.update(name=title, note=note)
+                if renamed:
+                    {"dirs": boot._rebuild_dirs, "apps": boot._rebuild_apps,
+                     "favorite": boot._rebuild_sites}[kind]()
+                boot._mark()
+                boot._set_status("已保存。", ok=True)
+            return
         if kind == "boot":
             self._commit_boot_site(ident, name)
             return
@@ -1490,10 +1445,12 @@ class PageMarks(QWidget):
         boot = self._boot_for_sites
         if boot is None or not hasattr(boot, "update_site_fields"):
             return
+        status = boot._set_status if boot.marks is self and boot.tabs.currentWidget() is boot.local else self._set_status
         try:
-            changed = boot.update_site_fields(ident, name, self.detail.ed_url.text())
+            changed = boot.update_site_fields(ident, name, self.detail.ed_url.text(),
+                                              self.detail.ed_note.text())
         except ValueError as exc:
-            self._set_status(str(exc), ok=False)
+            status(str(exc), ok=False)
             return
         if not changed:
             return
@@ -1510,7 +1467,7 @@ class PageMarks(QWidget):
         finally:
             self._detail_lock = False
             self.detail._filling = False
-        self._set_status("已保存。")
+        status("已保存。")
 
     def _mutate(self, action):
         self._commit_note()
@@ -1634,20 +1591,20 @@ class PageMarks(QWidget):
         self._paste_url()
 
     def _open_add(self, url: str):
-        dialog = _AddDialog(self, url)
-        if dialog.exec_() != QDialog.Accepted:
-            return
-        name, raw, note = dialog.values()
+        form = _AddForm(self, url)
+        form.present(lambda: self._save_add(*form.values()), form.ed_name if url else form.ed_url)
+
+    def _save_add(self, name, raw, note):
         if not normalize_http_url(raw):
-            message_box_warn(self, "网址不能用", "只接受 http 和 https 网址。")
-            return
+            self._set_status("只接受 http 和 https 网址。", ok=False)
+            return False
 
         def go():
             node = self.store.add_bookmark(self._last_folder, name, raw, note)
             self._selected = [node["id"]]
             self._say_added("已添加收藏。")
 
-        self._mutate(go)
+        return self._mutate(go)
 
     def _say_added(self, text: str):
         if self.store.bookmark_count() >= MANY_HINT:
@@ -1655,12 +1612,12 @@ class PageMarks(QWidget):
         self._set_status(text)
 
     def _new_folder(self):
-        name, ok = QInputDialog.getText(self, "新建文件夹", "文件夹名称：", text="新建文件夹")
-        if not ok:
-            return
-        if not (name or "").strip():
-            message_box_warn(self, "新建文件夹", "显示名称不能为空。")
-            return
+        edit_text(self, "新建文件夹", "新建文件夹", self._save_folder)
+
+    def _save_folder(self, name):
+        if not name:
+            self._set_status("显示名称不能为空。", ok=False)
+            return False
 
         def go():
             node = self.store.add_folder(self._last_folder, name)
@@ -1668,54 +1625,17 @@ class PageMarks(QWidget):
             self._expanded = (self._expanded + [node["id"]])[:200]
             self._set_status("已新建文件夹。")
 
-        self._mutate(go)
+        return self._mutate(go)
 
     def _rename(self):
-        marks, folders = self._split_selected()
-        if len(marks) == 1 and not folders:
-            ident = marks[0]
-            current = (self.store.get(ident) or {}).get("title") or ""
-        elif len(folders) == 1 and not marks:
-            ident = folders[0]
-            current = (self.store.get(ident) or {}).get("title") or ""
-        else:
-            return
-        name, ok = QInputDialog.getText(self, "改名", "显示名称：", text=current)
-        if not ok:
-            return
-        if not (name or "").strip():
-            message_box_warn(self, "改名", "显示名称不能为空。")
-            return
-
-        def go():
-            self.store.rename(ident, name)
-            self._set_status("已改名。")
-
-        self._mutate(go)
+        if self.detail.editing():
+            self.detail.ed_name.setFocus()
+            self.detail.ed_name.selectAll()
 
     def _delete(self):
         marks, folders = self._split_selected()
         if not marks and not folders:
             return
-        if len(folders) == 1 and not marks:
-            folder = self.store.get(folders[0]) or {}
-            bookmarks, children = self.store.subtree_counts(folders[0])
-            if not self._confirm(
-                "删除文件夹",
-                "删除文件夹「%s」？" % (folder.get("title") or ""),
-                "里面的 %d 条收藏和 %d 个子文件夹会一起删除。可以马上点「撤销」。" % (bookmarks, children),
-            ):
-                return
-        elif len(marks) == 1 and not folders:
-            node = self.store.get(marks[0]) or {}
-            if not self._confirm("删除收藏", "从收藏夹里删除「%s」？" % (node.get("title") or "")):
-                return
-        else:
-            extra = ""
-            if folders:
-                extra = "选中的文件夹会连同里面的收藏一起删除。可以马上点「撤销」。"
-            if not self._confirm("删除选中", "删除选中的 %d 项？" % (len(marks) + len(folders)), extra):
-                return
         targets = folders + marks
 
         def go():
@@ -1736,18 +1656,18 @@ class PageMarks(QWidget):
         for ident in folders:
             blocked.add(ident)
             self._block_descendants(ident, blocked)
-        dialog = _MoveDialog(self, self.store, blocked)
-        if dialog.exec_() != QDialog.Accepted:
-            return
-        target = dialog.target()
+        form = _MoveForm(self, self.store, blocked)
+        form.present(lambda: self._move_to(ids, form.target()), form.tree)
+
+    def _move_to(self, ids, target):
         if target is None:
-            return
+            return False
 
         def go():
             self.store.move(ids, target, None)
             self._set_status("已移动。")
 
-        self._mutate(go)
+        return self._mutate(go)
 
     def _block_descendants(self, ident: str, blocked: set):
         for folder in self.store.child_folders(ident):
@@ -1765,9 +1685,38 @@ class PageMarks(QWidget):
         self._load_note()
 
     def _show_detail(self):
+        boot = self._boot_for_sites
+        if boot and boot.marks is self and (boot._sel or boot.tabs.currentWidget() is boot.local):
+            self.show_boot_selection(boot._selected_items())
+            return
         self._commit_detail()
         self._detail_owner = "marks"
         self._paint_marks_detail()
+
+    def show_boot_selection(self, items):
+        if self._detail_lock:
+            return
+        boot = self._boot_for_sites
+        if not items:
+            if self._detail_owner == "boot" or boot.tabs.currentWidget() is boot.local:
+                self._detail_owner = "marks"
+                if boot.tabs.currentWidget() is boot.local:
+                    self.detail.show_summary("选中一个目录、程序或常用项，查看名称、路径或网址及备注。")
+                else:
+                    self._paint_marks_detail()
+            return
+        self._detail_owner = "boot"
+        if len(items) > 1:
+            self.detail.show_summary("已选 %d 个\n" % len(items) +
+                                     "\n".join(item["name"] for _, item in items[:12]))
+            return
+        kind, item = items[0]
+        if kind == "sites":
+            kind = "favorite" if item.get("path") else "boot"
+        if (self.detail.item_kind, self.detail.item_id) == (kind, item["id"]):
+            return
+        address = boot.item_address(item)
+        self.detail.show_boot(item["id"], item["name"], address, item.get("note", ""), kind)
 
     def _show_boot_site(self, item, force: bool = False):
         """单击开机常用的一条后，把名称和网址放进左边同一组输入框。"""
@@ -1777,6 +1726,9 @@ class PageMarks(QWidget):
             self._show_detail()
             return
         ident = item.get("id") or ""
+        if item.get("path"):
+            self.show_boot_selection([("sites", item)])
+            return
         same = (
             self._detail_owner == "boot"
             and self.detail.item_kind == "boot"
@@ -1795,13 +1747,13 @@ class PageMarks(QWidget):
             finally:
                 self.detail._filling = False
             return
-        self.detail.show_boot(ident, item.get("name") or "", item.get("url") or "")
+        self.detail.show_boot(ident, item.get("name") or "", item.get("url") or "", item.get("note", ""))
 
     def _paint_marks_detail(self):
         selected = self._list_selected()
         if len(selected) != 1:
             if not selected:
-                self.detail.show_summary("选中上面的一个对象后，这里显示名称、网址和备注。")
+                self.detail.show_summary("选中一个网站后，这里显示名称、网址和备注。")
             else:
                 lines = ["已选 %d 个" % len(selected)]
                 for ident in selected[:12]:
@@ -1846,8 +1798,6 @@ class PageMarks(QWidget):
                 urls.append(url)
         if not urls:
             return
-        if len(urls) > 20 and not self._confirm("打开选中", "要打开选中的 %d 个网站吗？" % len(urls)):
-            return
         for url in urls:
             try:
                 if not QDesktopServices.openUrl(QUrl(url)):
@@ -1859,6 +1809,9 @@ class PageMarks(QWidget):
         self._set_status("已打开 %d 个网站。" % len(urls))
 
     def _undo(self):
+        if self._boot_for_sites and self._boot_for_sites.marks is self:
+            self._boot_for_sites._undo()
+            return
         if not self.store.undo():
             return
         self._selected = []
@@ -1868,27 +1821,13 @@ class PageMarks(QWidget):
         self._mark()
         self._set_status("已撤销。")
 
-    def _confirm(self, title: str, text: str, extra: str = "") -> bool:
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Question)
-        box.setWindowTitle(title)
-        box.setText(text)
-        if extra:
-            box.setInformativeText(extra)
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        box.setDefaultButton(QMessageBox.No)
-        return box.exec_() == QMessageBox.Yes
-
     def _import_chrome(self):
         self._finish_import(read_installed_chrome())
 
     def _import(self):
-        path, _chosen = QFileDialog.getOpenFileName(
-            self, "导入收藏", "",
-            "书签文件 (*.json *.html *.htm);;本程序收藏 (*.json);;浏览器书签 HTML (*.html *.htm);;所有文件 (*.*)",
-        )
-        if not path:
-            return
+        choose_path(self, "导入收藏 · JSON、HTML 或 Chrome 书签", "import", self._import_path)
+
+    def _import_path(self, path):
         name = os.path.basename(path).lower()
         if name in ("bookmarks", "bookmarks.bak", "accountbookmarks"):
             parsed = read_chrome_profile(os.path.dirname(path))
@@ -1903,10 +1842,10 @@ class PageMarks(QWidget):
             self._set_status("没有找到本机 Chrome 的书签。", ok=False)
             return
         if parsed.error == "too_big":
-            message_box_warn(self, "无法导入", "这个文件超过 32MB，没有导入。")
+            self._set_status("这个文件超过 32MB，没有导入。", ok=False)
             return
         if not parsed.ok:
-            message_box_warn(self, "无法导入", "这个文件不是收藏夹能认的格式。")
+            self._set_status("这个文件不是收藏夹能认的格式。", ok=False)
             return
         if not parsed.has_nodes and parsed.failed == 0:
             self._set_status(import_status_line(
@@ -1920,7 +1859,7 @@ class PageMarks(QWidget):
             if result.failed and result.added == 0 and not result.wrapper:
                 self._show_import(result)
                 return
-            message_box_critical(self, "导入失败", "没有写到磁盘，请查看日志。")
+            self._set_status("导入失败，没有写到磁盘。", ok=False)
             return
         if result.wrote:
             self._last_folder = ""
@@ -1987,27 +1926,23 @@ class PageMarks(QWidget):
         self._set_status(text, ok=not warn, warn=warn, tip=tip)
 
     def _export(self):
-        path, selected = QFileDialog.getSaveFileName(
-            self, "导出收藏", "网站集.json",
-            "本程序收藏 (*.json);;浏览器书签 HTML (*.html)",
-        )
-        if not path:
-            return
-        path = _export_path(path, selected)
+        choose_path(self, "导出收藏 · 文件名以 .json 或 .html 结尾", "export", self._export_to)
+
+    def _export_to(self, path):
         try:
             text = self.store.export_html() if path.lower().endswith((".html", ".htm")) else None
             if text is None:
                 import json
                 payload = json.dumps(self.store.export_document(), ensure_ascii=False, indent=2) + "\n"
-                with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                with open(path, "x", encoding="utf-8", newline="\n") as handle:
                     handle.write(payload)
             else:
-                with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                with open(path, "x", encoding="utf-8", newline="\n") as handle:
                     handle.write(text)
         except OSError:
             log.exception("导出收藏失败")
-            message_box_critical(self, "导出失败", "没有写到磁盘，请查看日志。")
-            return
+            self._set_status("导出失败，请检查文件名和目录。", ok=False)
+            return False
         self._set_status("已导出。")
 
     def _from_boot(self):
@@ -2029,12 +1964,12 @@ class PageMarks(QWidget):
         boot = getattr(window, "page_boot", None)
         if boot is not None and hasattr(boot, "export_settings"):
             data = boot.export_settings() or {}
-            return list(data.get("sites") or [])
+            return [x for x in data.get("sites") or [] if x.get("url")]
         prefs = getattr(window, "_user_prefs", None) or {}
         boot_prefs = prefs.get("boot") if isinstance(prefs, dict) else {}
         if not isinstance(boot_prefs, dict):
             return []
-        return list(boot_prefs.get("sites") or [])
+        return [x for x in boot_prefs.get("sites") or [] if isinstance(x, dict) and x.get("url")]
 
     def _start_list_drag(self, press_id: str, hot):
         if press_id and press_id in self._selected:

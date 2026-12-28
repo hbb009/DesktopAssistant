@@ -103,6 +103,19 @@ class CacheDeleteTests(unittest.TestCase):
         self.assertFalse(scan(self.root))
         self.assertTrue(all(not p.exists() for p in self.media))
 
+    def test_non_video_reference_blocks_delete(self):
+        raw = bytearray((self.root / "data_1").read_bytes())
+        entry = bytearray(256)
+        key = b"https://example.org/other.bin"
+        struct.pack_into("<iqI", entry, 20, 0, 13300000000000000, len(key))
+        struct.pack_into("<I", entry, 44, self.clip.video[1].size)
+        struct.pack_into("<I", entry, 60, self.clip.video[1].addr)
+        entry[96:96+len(key)] = key
+        (self.root / "data_1").write_bytes(raw + entry)
+        with self.assertRaises(ValueError):
+            delete_clip(self.root, self.clip)
+        self.assertTrue(all(p.exists() for p in self.media))
+
     def test_shared_video_segment_blocks_delete_before_any_removal(self):
         raw = bytearray((self.root / "data_1").read_bytes())
         offset = len(raw)
@@ -172,9 +185,44 @@ class CacheScanTests(unittest.TestCase):
             struct.pack_into("<I", raw, 8192+56, 0x80000100)
             (root / "data_1").write_bytes(raw)
             self.assertEqual([c.source for c in cached_files(root, bytes(raw))], ["X"])
-            with patch("utils.chrome_cache.probe_file", return_value=True), patch(
-                    "utils.chrome_cache.make_image", side_effect=ValueError):
-                self.assertEqual(len(list(scan_files(root, bytes(raw)))), 1)
+            with patch("utils.chrome_cache.probe_file", return_value=True):
+                found = list(scan_files(root, bytes(raw)))
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0].image, b"")
+
+    def test_image_ftyp_is_not_listed(self):
+        from utils.chrome_cache import cached_files
+
+        def listed(brand):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                raw = bytearray(8192)
+                body = b"0000ftyp" + brand + bytes(4084)
+                _entry(raw, root, "/tweet_video/example.mp4", body)
+                header = b"Content-Length: 4096"
+                (root / "f_000100").write_bytes(header)
+                struct.pack_into("<I", raw, 8192 + 40, len(header))
+                struct.pack_into("<I", raw, 8192 + 56, 0x80000100)
+                (root / "data_1").write_bytes(raw)
+                return list(cached_files(root, bytes(raw)))
+
+        self.assertEqual(listed(b"avif"), [])
+        self.assertEqual(listed(b"mif1"), [])
+        self.assertEqual(len(listed(b"isom")), 1)
+
+    def test_complete_file_thumbnail_reads_the_body_later(self):
+        from unittest.mock import Mock, patch
+        from utils.chrome_cache import Clip, thumbnail
+        clip = Clip("1", "1280x720", 6, [Mock()], [], "", 1, 12, "Web", ".mp4")
+        with patch("utils.chrome_cache.write_file") as write, patch(
+                "utils.chrome_cache.make_image", return_value=b"png") as image:
+            self.assertEqual(thumbnail(clip), b"png")
+        write.assert_called_once()
+        self.assertEqual(image.call_args.args[0], write.call_args.args[0])
+        clip.image = b"ready"
+        with patch("utils.chrome_cache.write_file") as write:
+            self.assertEqual(thumbnail(clip), b"ready")
+            write.assert_not_called()
 
 
 class TimedSegmentTests(unittest.TestCase):
@@ -241,6 +289,128 @@ class TimedSegmentTests(unittest.TestCase):
         self.assertIsNone(clip.audio[0])
         self.assertEqual(clip.status, "")
         self.assertTrue(all(clip.video[1:]) and all(clip.audio[1:]))
+
+
+def _put(raw, root, key, payload):
+    key = key.encode() if isinstance(key, str) else key
+    entry = bytearray(256)
+    num = len(raw) // 256
+    struct.pack_into("<iqI", entry, 20, 0, 13300000000000000, len(key))
+    struct.pack_into("<I", entry, 44, len(payload))
+    struct.pack_into("<I", entry, 60, 0x80000000 + num)
+    entry[96:96 + len(key)] = key
+    raw.extend(entry)
+    (root / f"f_{num:06x}").write_bytes(payload)
+    return root / f"f_{num:06x}"
+
+
+class DashTests(unittest.TestCase):
+    def test_dash_60_seconds_export(self):
+        import json
+        import shutil
+        import subprocess
+        from utils.chrome_cache import export_clip, thumbnail
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("FFmpeg required")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            media = root / "media"
+            media.mkdir()
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=10:d=60",
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=60",
+                "-c:v", "libx264", "-g", "50", "-c:a", "aac", "-seg_duration", "5",
+                "-f", "dash", "trailer.mpd"], cwd=media, check=True, timeout=30)
+            raw = bytearray(8192)
+            for file in media.iterdir():
+                _put(raw, root, "1/0/_dk_https://store.steampowered.com https://cdn.example/" + file.name,
+                     file.read_bytes())
+            (root / "data_1").write_bytes(raw)
+            clip, = scan(root)
+            self.assertEqual(clip.status, "")
+            self.assertEqual(clip.seconds, 60)
+            self.assertTrue(thumbnail(clip))
+            result = export_clip(clip, root)
+            self.assertTrue(result.name.startswith("store.steampowered.com_"))
+            report = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration",
+                "-of", "json", str(result)], timeout=15))
+            self.assertEqual({s["codec_type"] for s in report["streams"]}, {"video", "audio"})
+            for stream in report["streams"]:
+                self.assertAlmostEqual(float(stream["duration"]), 60, delta=0.15)
+
+    def test_steam_style_manifest_lists_complete_quality(self):
+        from utils.chrome_cache import dash_clips
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "Cache" / "Cache_Data"
+        root.mkdir(parents=True)
+        (root / "index").write_bytes(bytes.fromhex("c3ca03c100000300"))
+        raw = bytearray(8192)
+        mpd = """<?xml version="1.0"?>
+<MPD mediaPresentationDuration="PT6.0S">
+  <Period>
+    <AdaptationSet contentType="video">
+      <Representation id="0" mimeType="video/mp4" codecs="av01.0.05M.08" bandwidth="2600000" width="1280" height="720">
+        <SegmentTemplate timescale="1000000" duration="3000000" startNumber="1"
+          initialization="dash/init-stream$RepresentationID$.m4s"
+          media="dash/chunk-stream$RepresentationID$-$Number%05d$.m4s"/>
+      </Representation>
+      <Representation id="1" mimeType="video/mp4" codecs="av01.0.01M.08" bandwidth="800000" width="640" height="360">
+        <SegmentTemplate timescale="1000000" duration="3000000" startNumber="1"
+          initialization="dash/init-stream$RepresentationID$.m4s"
+          media="dash/chunk-stream$RepresentationID$-$Number%05d$.m4s"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio">
+      <Representation id="3" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="192000">
+        <SegmentTemplate timescale="1000000" duration="3000000" startNumber="1"
+          initialization="dash/init-stream$RepresentationID$.m4s"
+          media="dash/chunk-stream$RepresentationID$-$Number%05d$.m4s"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="image">
+      <Representation id="thumb" mimeType="image/avif" width="1280" height="720"/>
+    </AdaptationSet>
+  </Period>
+</MPD>""".encode()
+
+        def key(url):
+            return f"1/0/_dk_https://store.example https://store.example {url}"
+
+        base = "https://cdn.example/trailer"
+        mpd_file = _put(raw, root, key(base + "/dash.mpd"), mpd)
+        media = []
+        for name, payload in (
+            ("dash/init-stream0.m4s", b"0000ftyp"),
+            ("dash/chunk-stream0-00001.m4s", b"0000styp" + bytes(30)),
+            ("dash/chunk-stream0-00002.m4s", b"0000styp" + bytes(40)),
+            ("dash/init-stream1.m4s", b"0000ftyp"),
+            ("dash/chunk-stream1-00002.m4s", b"0000styp" + bytes(10)),
+            ("dash/init-stream3.m4s", b"0000ftyp"),
+            ("dash/chunk-stream3-00001.m4s", b"0000styp" + bytes(4)),
+            ("dash/chunk-stream3-00002.m4s", b"0000styp" + bytes(4)),
+        ):
+            media.append(_put(raw, root, key(base + "/" + name), payload))
+        (root / "data_1").write_bytes(raw)
+        clips = dash_clips(root, bytes(raw))
+        by_res = {clip.resolution: clip for clip in clips}
+        self.assertEqual(set(by_res), {"1280x720", "640x360"})
+        hd, low = by_res["1280x720"], by_res["640x360"]
+        self.assertEqual(hd.source, "store.example")
+        self.assertEqual(hd.seconds, 6)
+        self.assertEqual(hd.status, "")
+        self.assertEqual(hd.media_id, low.media_id)
+        self.assertEqual(len(hd.video), 3)
+        self.assertTrue(all(hd.video) and all(hd.audio))
+        self.assertEqual(low.status, "缺 1 片")
+        if os.name == "nt":
+            expected = sum(path.stat().st_size for path in media)
+            removed = delete_clip(root, hd, variants=tuple(clips))
+            self.assertEqual(removed, expected)
+            self.assertFalse(any(path.exists() for path in media))
+            self.assertTrue(mpd_file.exists())
+            self.assertFalse(dash_clips(root, (root / "data_1").read_bytes()))
 
 
 class CacheWatchTests(unittest.TestCase):
@@ -350,9 +520,11 @@ class PanelWatchTests(unittest.TestCase):
     def test_incomplete_quality_keeps_highest_until_complete(self):
         p = self.panel
         p._start_thumbs = lambda *args, **kwargs: None
-        hd = self.clip(status="缺 1 片", video=[None, 1, None], audio=[None, 1, 1])
+        from utils.chrome_cache import Part
+        part = Part(Path("."), 8192, bytes(96), 0x80000001, 1, 1700000000)
+        hd = self.clip(status="缺 1 片", video=[None, part, None], audio=[None, part, part])
         low = self.clip(status="缺 2 片", resolution="320x180",
-                        video=[None] + [1]*8 + [None]*2, audio=[None] + [1]*10)
+                        video=[None] + [part]*8 + [None]*2, audio=[None] + [part]*10)
         p._apply_clips([hd, low])
         self.assertEqual(p.clips, [hd])
         hd.status = ""
@@ -454,6 +626,38 @@ class PanelWatchTests(unittest.TestCase):
         self.panel._mode = None
         self.panel._poll_cache()
         self.assertEqual(calls, [True])
+
+    def test_work_starts_during_scan(self):
+        from unittest.mock import patch
+        panel = self.panel
+        panel._mode = "scan"
+        panel._scan_timer.start()
+        with patch.object(panel, "_run") as run:
+            panel.start(lambda send: None)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[1], "work")
+        self.assertFalse(panel._scan_timer.isActive())
+        self.assertIsNone(panel._pending)
+        panel._mode = "work"
+        with patch.object(panel, "_run") as run:
+            panel.start(lambda send: None)
+            panel._occupy(lambda send: None, "scan")
+            run.assert_not_called()
+        self.assertEqual(panel._pending[1], "work")
+
+    def test_save_note_shows_the_path(self):
+        panel = self.panel
+        panel._start_thumbs = lambda *args, **kwargs: None
+        clip = self.clip(source="steampowered.com")
+        panel._apply_clips([clip])
+        dest = self.root / "steampowered.com_1_1920x1080.mp4"
+        dest.write_bytes(b"mp4")
+        panel.exporting = (0, False)
+        panel._mode = "work"
+        panel._gen = 1
+        panel._on_done(1, "work", dest)
+        self.assertEqual(panel.table.item(0, 5).text(), "已保存")
+        self.assertIn(str(dest), panel.note.text())
 
     def test_showing_the_page_scans_only_when_needed(self):
         from PyQt5.QtGui import QShowEvent

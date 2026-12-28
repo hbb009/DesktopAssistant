@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from utils import xcom
+from utils.parse_priority import ParserPriority
 
 
 class XComTests(unittest.TestCase):
@@ -9,6 +10,10 @@ class XComTests(unittest.TestCase):
     media = "https://video.twimg.com/amplify_video/456/vid/avc1/1080x1080/file.mp4?tag=1"
 
     def setUp(self):
+        state = patch.object(xcom, "priority", ParserPriority())
+        state.start()
+        self.addCleanup(state.stop)
+
         def mock(name):
             p = patch(name)
             self.addCleanup(p.stop)
@@ -23,11 +28,13 @@ class XComTests(unittest.TestCase):
         self.data = {"tweetID": "123", "media_extended": [{"type": "image"}, self.item]}
         self.get.return_value.json.return_value = self.data
 
-    def test_public_fallback_after_403(self):
+    def test_vx_first(self):
         info, formats = xcom.parse_xcom(self.url + "?s=123")
         self.assertEqual((info["id"], info["duration"]), ("123", 59))
         self.assertEqual((formats[0]["height"], formats[0]["url"]), (1080, self.media))
         self.assertEqual(self.get.call_args.args[0], "https://api.vxtwitter.com/example/status/123")
+        self.ydl.assert_not_called()
+        self.syndication.assert_not_called()
         self.assertFalse(self.get.call_args.kwargs["allow_redirects"])
 
     def test_video_index_and_wrong_host(self):
@@ -43,15 +50,42 @@ class XComTests(unittest.TestCase):
         with self.assertRaises(xcom.XComError):
             xcom.parse_xcom(self.url)
 
-    def test_primary_success_never_contacts_fallback(self):
+    def test_ydl_after_vx_failure(self):
+        self.get.return_value.status_code = 503
         self.ydl.side_effect = None
         self.ydl.return_value = [{"formats": [{"url": self.media, "ext": "mp4", "protocol": "https"}]}]
         self.assertEqual(xcom.parse_xcom(self.url)[1][0]["url"], self.media)
-        self.get.assert_not_called()
+        self.get.assert_called_once()
         self.syndication.assert_not_called()
 
-    def test_syndication_success_never_contacts_vx(self):
+    def test_syndication_after_two_failures(self):
+        self.get.return_value.status_code = 503
+        self.ydl.side_effect = xcom.XComError("unavailable")
         self.syndication.side_effect = None
         self.syndication.return_value = {"video": {"variants": [{"src": self.media}]}}
         self.assertEqual(xcom.parse_xcom(self.url)[1][0]["url"], self.media)
-        self.get.assert_not_called()
+        self.get.assert_called_once()
+
+        self.ydl.assert_called_once()
+
+    def test_cooldown_and_recovery(self):
+        now = 0
+        xcom.priority.clock = lambda: now
+        self.get.return_value.status_code = 503
+        self.ydl.side_effect = None
+        self.ydl.return_value = [{"formats": [{"url": self.media, "ext": "mp4", "protocol": "https"}]}]
+        for _ in range(3):
+            xcom.parse_xcom(self.url)
+        self.assertEqual(self.get.call_count, 2)
+        now = 300
+        self.get.return_value.status_code = 200
+        xcom.parse_xcom(self.url)
+        self.assertEqual(self.get.call_count, 3)
+        self.assertEqual(self.ydl.call_count, 3)
+
+    def test_bad_index_does_not_demote(self):
+        for _ in range(2):
+            with self.assertRaisesRegex(xcom.XComError, "第 2 个视频"):
+                xcom.parse_xcom(self.url[:-1] + "2")
+        xcom.parse_xcom(self.url)
+        self.ydl.assert_not_called()

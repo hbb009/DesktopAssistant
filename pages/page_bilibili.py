@@ -11,6 +11,7 @@ import re
 import time
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+from utils.parse_priority import promote_downloads
 from utils.download_reuse import MediaProbes, completed_file, remember_file
 from urllib.parse import parse_qs, urlsplit
 
@@ -748,53 +749,33 @@ def _run_one_extract_strategy(url: str, cookie_path: str, strat: dict, log=None,
 
 
 def extract_with_strategies(url: str, cookie_path: str = "", log=None, probe=None):
-    """多策略解析，全部尝试后选分数最高的一个。
+    """公开稿件按线路顺序解析。番剧等仍交给专用提取器。"""
+    from utils.bili_backup import BiliBackup
+    from utils.parse_priority import run_parsers
 
-    以前是 for 循环逐套策略同步执行——每套都是一次完整的 yt-dlp 网络请求，
-    串行等待非常慢。现在改用线程池并发跑（有限并发，避免瞬间打太多请求），
-    总耗时约等于「策略数 / 并发数」轮里最慢的一轮，而不是所有策略耗时之和。
-
-    返回 (info, extract_profile)
-    """
-    if not HAS_YTDLP:
-        raise RuntimeError("未安装 yt-dlp")
-
-    cookie_path = ""
-    strategies = [s for s in EXTRACT_STRATEGIES if not s["use_cookie"]]
-    if not strategies:
-        raise RuntimeError("没有可用的解析策略")
-
-    if log:
-        log(f"并发解析 {len(strategies)} 套策略…", "info")
-
-    best = None  # (score, max_q, n_ok, info, profile)
-    last_err = None
     probe = probe or MediaProbes(_probe_media_url)
-    max_workers = min(4, len(strategies))
 
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs = [
-            pool.submit(_run_one_extract_strategy, url, cookie_path, strat, log, probe)
-            for strat in strategies
-        ]
-        for fut in futs:
-            res = fut.result()
-            if not res.get("ok"):
-                if res.get("err"):
-                    last_err = res["err"]
-                continue
-            if best is None or res["score"] > best[0]:
-                best = (res["score"], res["max_q"], res["n_ok"], res["info"], res["profile"])
+    def primary():
+        res = _run_one_extract_strategy(url, "", EXTRACT_STRATEGIES[0], log, probe)
+        if not res.get("ok"):
+            raise RuntimeError(res.get("err") or "未拿到视频流")
+        return res["info"], res["profile"]
 
-    if best is None:
-        detail = (
-            _strip_ansi(str(last_err).strip())
-            if last_err
-            else "所有策略均未拿到视频流"
-        )
-        raise RuntimeError(detail)
+    def alternate(name, fetch):
+        info = fetch()
+        if not _strategy_accept(info, log=log, probe=probe):
+            raise ValueError("未拿到有效的媒体流")
+        return info, dict(name=name, use_cookie=False, cookie_path="", extractor_args=None)
 
-    score, max_q, n_ok, info, profile = best
+    backup = BiliBackup(url)
+    providers = {"yt-dlp": primary}
+    if backup.supported:
+        providers["公开播放接口"] = lambda: alternate("公开播放接口", backup.api)
+        providers["网页内嵌数据"] = lambda: alternate("网页内嵌数据", backup.embedded)
+    info, profile = run_parsers("bilibili" if backup.supported else "bili_special",
+                                providers, (lambda msg: log(msg, "info")) if log else None)
+    profile["_download_route"] = info["_download_route"]
+    max_q, n_ok = _max_video_quality(info), len(_usable_formats(info))
     if log:
         dims = _best_video_dims_label(info)
         extra = f" · {dims}" if dims else ""
@@ -1325,6 +1306,7 @@ class YtDownloadWorker(QThread):
         vid = self.video_meta.get("id") or ""
         base_name = _safe_title_name(title, vid)
 
+        winners = []
         last_ok_path = ""
         wd = self._wd = DownloadWatchdog()
         stall_msg = f"{int(wd.stall_seconds)} 秒无响应，已视为无法下载"
@@ -1368,6 +1350,7 @@ class YtDownloadWorker(QThread):
                         continue
 
 
+                route = profile.get("_download_route")
                 wd.begin(self._active_key)
                 if picked and not audio_only:
                     try:
@@ -1578,6 +1561,7 @@ class YtDownloadWorker(QThread):
                         try:
                             with load_ytdlp().YoutubeDL(opts) as ydl:
                                 info = ydl.extract_info(self.url, download=True)
+                                route = ("bilibili", "yt-dlp") if route and route[0] == "bilibili" else None
                             path = self._last_path
                             if info:
                                 try:
@@ -1621,6 +1605,7 @@ class YtDownloadWorker(QThread):
                     self.err.emit("已取消")
                     return
                 if path and os.path.isfile(path):
+                    winners.append(route)
                     last_ok_path = path
                     self.log.emit(f"✓ {label} → {path}", "ok")
                 else:
@@ -1629,6 +1614,7 @@ class YtDownloadWorker(QThread):
                     raise RuntimeError(f"下载未生成文件：{label}")
 
             self.progress.emit(100, "完成 ✓")
+            promote_downloads(winners)
             self.ok.emit(last_ok_path or save_dir)
         except StalledDownloadError as e:
             self.err.emit(str(e))

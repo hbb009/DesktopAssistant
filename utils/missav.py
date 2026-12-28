@@ -169,12 +169,49 @@ def _master_url(script: str) -> str:
 
 def parse_missav_page(
     body: str, page_url: str, fetch_text: Optional[Callable[[str, str], str]] = None,
+    log_cb=None,
 ) -> Tuple[dict, List[dict]]:
     """解析视频页 HTML。返回 (info, specs)，specs 第一项是最高画质。
 
     fetch_text(url, referer) 用来拉主清单；为空时只用脚本里直接写出的画质。
     """
-    script = _unpack_player(body or "")
+    from utils.parse_priority import run_parsers
+
+    def plain():
+        # Only accept player source variables, never arbitrary URLs from ads.
+        decoded = _html.unescape(body or "").replace(r"\/", "/")
+        matches = re.findall(r"""\b(source\w*)\s*=\s*["'](https?://[^'"<>\s]+)["']""", decoded)
+        return "\n".join(f"{key}='{link}'" for key, link in matches)
+
+    def extract(script):
+        return _player_specs(script, page_url, fetch_text)
+
+    (specs, hls_err), route = run_parsers("missav", {
+        "播放器脚本": lambda: extract(_unpack_player(body or "")),
+        "页面播放地址": lambda: extract(plain()),
+    }, log_cb, MissAVError, with_route=True)
+
+    dur_raw = _meta(body, "og:video:duration")
+    try:
+        duration = int(float(dur_raw)) if dur_raw else 0
+    except (TypeError, ValueError):
+        duration = 0
+    info = {
+        "title": _meta(body, "og:title") or "MissAV",
+        "author": _meta(body, "author") or "MissAV",
+        "id": "",
+        "cover": _meta(body, "og:image"),
+        "duration": duration,
+        "platform": "missav",
+        "_download_route": route,
+        "referer": page_url,
+        "page_url": page_url,
+        "hls_error": hls_err,
+    }
+    return info, specs
+
+
+def _player_specs(script, page_url, fetch_text):
     specs: List[dict] = []
     hls_err = ""
     master = _master_url(script)
@@ -204,23 +241,7 @@ def parse_missav_page(
         specs = _specs_from_script(script)
     if not specs:
         raise MissAVError("页面里没有播放地址（视频可能已删除，或页面结构已变）")
-    dur_raw = _meta(body, "og:video:duration")
-    try:
-        duration = int(float(dur_raw)) if dur_raw else 0
-    except (TypeError, ValueError):
-        duration = 0
-    info = {
-        "title": _meta(body, "og:title") or "MissAV",
-        "author": _meta(body, "author") or "MissAV",
-        "id": "",
-        "cover": _meta(body, "og:image"),
-        "duration": duration,
-        "platform": "missav",
-        "referer": page_url,
-        "page_url": page_url,
-        "hls_error": hls_err,
-    }
-    return info, specs
+    return specs, hls_err
 
 
 def fetch_text(url: str, referer: str = MA_REFERER, timeout: float = 30, session=None, log_cb=None) -> str:
@@ -260,6 +281,7 @@ def parse_missav(url_text: str, session=None, log_cb=None) -> Tuple[dict, List[d
     body = fetch_text(url, MA_REFERER, session=session)
     info, specs = parse_missav_page(
         body, url, lambda u, ref: fetch_text(u, ref, timeout=20, session=session, log_cb=log_cb),
+        log_cb=log_cb,
     )
     if log_cb and info.get("hls_error"):
         log_cb(f"HLS 主清单读取失败，只提供页面里直接写出的画质：{info['hls_error']}", "warn")

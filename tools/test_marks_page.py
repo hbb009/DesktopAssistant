@@ -19,6 +19,117 @@ from styles.side_nav_icons import _DRAWERS, _NAV_COLORS, _raster_nav
 
 
 class TestMarksPage(unittest.TestCase):
+    def test_shared_actions_follow_selected_object(self):
+        from unittest.mock import patch
+        from pages.page_boot import PageBoot
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        boot = PageBoot()
+        self.addCleanup(boot.close)
+        marks = PageMarks(store_path=os.path.join(tmp.name, "marks.json"))
+        marks.apply_settings({})
+        mark = marks.store.add_bookmark("", "示例", "https://example.org/", "")
+        boot.attach_marks(marks)
+        boot.apply_settings({"dirs": [{"path": tmp.name, "name": "目录甲"}],
+                             "sites": [{"name": "常用", "url": "https://example.com"}]})
+        boot.resize(820, 610)
+        boot.show()
+        QApplication.processEvents()
+        self.assertEqual([boot.tabs.tabText(i) for i in range(2)], ["开机项", "网站集"])
+        self.assertLess(boot.btn_delete.geometry().bottom(), marks.bottom.y())
+        self.assertLess(marks.bottom.geometry().bottom(), boot.tabs.y())
+        self.assertTrue(boot.card_sites["title"].isVisible())
+        self.assertFalse(boot.btn_delete.isEnabled())
+        boot._pick("dirs", boot._dirs[0])
+        with patch.object(boot, "_open_selected") as opened:
+            boot.btn_open_sel.click()
+            opened.assert_called_once()
+        boot._pick("sites", boot._sites[0], multi=True)
+        self.assertFalse(boot.btn_rename.isEnabled())
+        self.assertTrue(boot.btn_delete.isEnabled())
+        boot.tabs.setCurrentIndex(1)
+        self.assertFalse(boot.btn_delete.isEnabled())
+        self.assertTrue(marks.btn_delete.isHidden())
+        marks._select_ids([mark["id"]])
+        with patch.object(marks, "_delete") as delete, patch.object(boot, "_delete_selected") as local:
+            boot.btn_delete.click()
+            delete.assert_called_once()
+            local.assert_not_called()
+            boot._pick("sites", boot._sites[0])
+            boot.btn_delete.click()
+            local.assert_called_once()
+            delete.assert_called_once()
+        boot._clear_selection()
+        marks._select_ids([mark["id"]])
+        with patch("pages.page_boot.QApplication") as app:
+            boot.btn_address.click()
+            app.clipboard.return_value.setText.assert_called_once_with(mark["url"])
+        marks.ed_search.setText("不存在的网站")
+        marks._apply_search()
+        self.assertFalse(boot.btn_delete.isEnabled())
+        self.assertFalse(boot.btn_address.isEnabled())
+
+    def test_combined_tabs_selection_and_fields(self):
+        from PyQt5.QtTest import QTest
+        from pages.page_boot import PageBoot
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        boot = PageBoot()
+        self.addCleanup(boot.close)
+        marks = PageMarks(store_path=os.path.join(tmp.name, "marks.json"))
+        marks.apply_settings({})
+        mark = marks.store.add_bookmark("", "网址", "https://example.org/", "网站备注")
+        boot.attach_marks(marks)
+        boot.apply_settings({"dirs": [{"path": tmp.name, "name": "目录甲"}],
+                             "apps": [{"lnk": "a.lnk", "target": "D:/demo.exe"}],
+                             "sites": [{"name": "常用", "url": "https://example.com"}]})
+        boot.resize(900, 660)
+        boot.show()
+        QApplication.processEvents()
+        self.assertEqual(boot.tabs.count(), 2)
+        self.assertIs(boot.tabs.currentWidget(), boot.local)
+        detail = marks.detail
+        folder = boot.findChild(QFrame, "BootDirCard")
+        app = boot.findChild(QFrame, "BootAppTile")
+        QTest.mouseClick(folder, Qt.LeftButton)
+        self.assertTrue(detail.isVisible())
+        self.assertEqual(detail.ed_url.text(), tmp.name)
+        self.assertTrue(detail.ed_url.isReadOnly())
+        height = marks.bottom.height()
+        for window_height in (540, 880):
+            boot.resize(900, window_height)
+            QApplication.processEvents()
+            self.assertEqual(marks.bottom.height(), height)
+            self.assertLessEqual(detail.form.height() - detail.row_note.geometry().bottom() - 1, 2)
+            self.assertTrue(detail.form.rect().contains(detail.row_note.geometry()))
+        detail.ed_note.setText("目录备注")
+        QTest.mouseClick(app, Qt.LeftButton)
+        self.assertEqual(len(boot._sel), 1)
+        self.assertEqual(detail.ed_url.text(), "D:/demo.exe")
+        QTest.mouseClick(folder, Qt.LeftButton, Qt.ControlModifier)
+        self.assertEqual(len(boot._sel), 2)
+        self.assertTrue(detail.form.isHidden())
+        QTest.mouseClick(folder, Qt.LeftButton, Qt.ControlModifier)
+        self.assertEqual(len(boot._sel), 1)
+        detail.ed_note.setText("程序备注")
+        boot.tabs.setCurrentIndex(1)
+        QApplication.processEvents()
+        self.assertFalse(boot._sel)
+        self.assertTrue(detail.isVisible())
+        marks._select_ids([mark["id"]])
+        self.assertFalse(detail.ed_url.isReadOnly())
+        self.assertEqual(detail.ed_note.text(), "网站备注")
+        QTest.mouseClick(boot.findChild(QFrame, "BootSiteCard"), Qt.LeftButton)
+        self.assertFalse(marks._selected)
+        self.assertEqual(detail.ed_name.text(), "常用")
+        detail.ed_note.setText("常用备注")
+        boot.tabs.setCurrentIndex(0)
+        saved = boot.export_settings()
+        boot.apply_settings(saved)
+        for group, text in (("dirs", "目录备注"), ("apps", "程序备注"), ("sites", "常用备注")):
+            self.assertEqual(boot.export_settings()[group][0]["note"], text)
+        self.assertEqual(marks.store.get(mark["id"])["note"], "网站备注")
+
     def test_open_note_and_export_do_not_create_file(self):
         folder = tempfile.mkdtemp()
         path = os.path.join(folder, "marks.json")
@@ -42,7 +153,7 @@ class TestMarksPage(unittest.TestCase):
         order = [lay.itemAt(i).widget() for i in range(lay.count())]
         self.assertLess(order.index(page.btn_paste), order.index(page.btn_restore))
         self.assertLess(order.index(page.btn_restore), order.index(page.btn_undo))
-        self.assertIn("选中上面的一个对象", page.detail.body.toPlainText())
+        self.assertIn("选中一个网站", page.detail.body.toPlainText())
         self.assertIn("border:none", page.detail.body.styleSheet())
         self.assertEqual(page.btn_import.property("kind"), "medium")
         got = page.export_settings()
@@ -193,7 +304,7 @@ class TestMarksPage(unittest.TestCase):
         self.assertEqual(page.detail.item_kind, "boot")
         self.assertEqual(page.detail.ed_name.text(), "示例")
         self.assertEqual(page.detail.ed_url.text(), "https://example.com/")
-        self.assertTrue(page.detail.row_note.isHidden())
+        self.assertFalse(page.detail.row_note.isHidden())
         self.assertFalse(page.detail.row_url.isHidden())
         page.resize(720, 520)
         QApplication.processEvents()
@@ -213,7 +324,7 @@ class TestMarksPage(unittest.TestCase):
         boot.eventFilter(host, blank)
         self.assertEqual(boot._sel, [])
         self.assertEqual(page.detail.item_kind, "")
-        self.assertIn("选中上面的一个对象", page.detail.body.toPlainText())
+        self.assertIn("选中一个网站", page.detail.body.toPlainText())
         boot._pick("sites", boot._sites[0])
         page.detail.ed_name.setText("新站")
         page.detail.ed_url.setText("https://example.com/z")
@@ -312,6 +423,10 @@ class TestMarksPage(unittest.TestCase):
         cover = QPoint(rects[1].right() - 2, rects[0].top() + 4)
         self._mouse(view, QEvent.MouseButtonPress, below, Qt.LeftButton, Qt.LeftButton)
         self._mouse(view, QEvent.MouseMove, cover, Qt.NoButton, Qt.LeftButton)
+        self._mouse(view, QEvent.MouseButtonRelease, cover, Qt.LeftButton, Qt.NoButton)
+        self.assertEqual(page._selected, [])
+        self._mouse(view, QEvent.MouseButtonPress, below, Qt.LeftButton, Qt.LeftButton, Qt.ControlModifier)
+        self._mouse(view, QEvent.MouseMove, cover, Qt.NoButton, Qt.LeftButton, Qt.ControlModifier)
         self.assertIsNotNone(view._band)
         self.assertFalse(view._band.isHidden())
         self._mouse(view, QEvent.MouseButtonRelease, cover, Qt.LeftButton, Qt.NoButton)
@@ -321,13 +436,13 @@ class TestMarksPage(unittest.TestCase):
         only_second = QPoint(rects[1].left() + 4, rects[1].bottom() + 6)
         self.assertFalse(view.indexAt(only_second).isValid())
         self._mouse(
-            view, QEvent.MouseButtonPress, only_second, Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier,
+            view, QEvent.MouseButtonPress, only_second, Qt.LeftButton, Qt.LeftButton, Qt.ControlModifier,
         )
         self._mouse(
-            view, QEvent.MouseMove, rects[1].center(), Qt.NoButton, Qt.LeftButton, Qt.ShiftModifier,
+            view, QEvent.MouseMove, rects[1].center(), Qt.NoButton, Qt.LeftButton, Qt.ControlModifier,
         )
         self._mouse(
-            view, QEvent.MouseButtonRelease, rects[1].center(), Qt.LeftButton, Qt.NoButton, Qt.ShiftModifier,
+            view, QEvent.MouseButtonRelease, rects[1].center(), Qt.LeftButton, Qt.NoButton, Qt.ControlModifier,
         )
         self.assertEqual(page._selected, [first["id"], second["id"]])
         page._select_ids([])
@@ -335,6 +450,13 @@ class TestMarksPage(unittest.TestCase):
         self.assertIsNone(view._band_origin)
         self._mouse(view, QEvent.MouseButtonRelease, rects[0].center(), Qt.LeftButton, Qt.NoButton)
         self.assertEqual(page._selected, [first["id"]])
+        for i, mods, expected in ((1, Qt.NoModifier, [second["id"]]),
+                                  (0, Qt.ControlModifier, [second["id"], first["id"]]),
+                                  (1, Qt.ControlModifier, [first["id"]]),
+                                  (1, Qt.ShiftModifier, [second["id"]])):
+            self._mouse(view, QEvent.MouseButtonPress, rects[i].center(), Qt.LeftButton, Qt.LeftButton, mods)
+            self._mouse(view, QEvent.MouseButtonRelease, rects[i].center(), Qt.LeftButton, Qt.NoButton, mods)
+            self.assertEqual(page._selected, expected)
         page.hide()
 
     def test_page_height_does_not_follow_width(self):

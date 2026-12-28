@@ -1,6 +1,7 @@
 """Local video cache browser. The list follows the cache while this page is open."""
 import os
 import time
+from threading import Event
 from datetime import datetime
 from pathlib import Path
 
@@ -54,7 +55,12 @@ class ChromeCachePanel(QFrame):
         self._watch = CacheWatch()
         self._spin_next = False
         self._images = {}
+        self._metadata = {}
         self._thumb_gen = 0
+        self._thumb_stop = Event()
+        self._scan_stop = Event()
+        self._retry_at = 0
+        self._retry_delay = 2
         self._shown = None
         self.saved_paths = {}
         self.exporting = None
@@ -195,7 +201,7 @@ class ChromeCachePanel(QFrame):
         self.refresh.setIcon(result)
 
     def preview_row(self, row, column):
-        if column < 6 and not self.busy and not self.clips[row].status:
+        if 0 <= row < len(self.clips) and column < 6 and not self.busy and not self.clips[row].status:
             self.table.clearSelection()
             self.table.selectRow(row)
             self.extract(row, preview=True)
@@ -266,7 +272,7 @@ class ChromeCachePanel(QFrame):
         return self._mode not in (None, "scan")
 
     def save_folder(self):
-        video = getattr(self.home.main, "page_douyin", None)
+        video = getattr(getattr(self.home, "main", None), "page_douyin", None)
         edit = getattr(getattr(video, "page_other", None), "save_edit", None)
         return (edit.text().strip() if edit else "") or str(Path.home() / "Downloads")
 
@@ -287,29 +293,34 @@ class ChromeCachePanel(QFrame):
             directory_stamp = folder.stat().st_mtime_ns
         except OSError:
             return None
-        return (stat.st_mtime_ns, stat.st_size, directory_stamp)
+        return (str(folder), stat.st_mtime_ns, stat.st_size, directory_stamp)
 
     def _poll_cache(self):
         if self._mode or QApplication.activeModalWidget():
             return
         path = self.profile.currentData()
-        if not path:
+        now = time.monotonic()
+        if now < self._retry_at:
             return
-        if self._watch.due(self._cache_token(path), time.monotonic()):
+        token = self._cache_token(path) if path else None
+        if token is None:
+            self._retry_at = now + 5
+            self.reload()
+            return
+        if self._retry_at or self._watch.due(token, now):
             self.reload(auto=True)
 
     def _occupy(self, fn, mode):
-        if self._mode is None:
+        # 扫描会逐个探测完整文件。保存和预览直接开始，进行中的扫描结果作废。
+        if self._mode is None or (self._mode == "scan" and mode != "scan"):
+            if self._mode == "scan":
+                self._scan_stop.set()
+                self._stop_spin()
             self._run(fn, mode)
             return
         if mode == "scan":
             return
         self._pending = (fn, mode)
-        if self._mode == "scan":
-            self._gen += 1
-            self._mode = "wait"
-            self._stop_spin()
-            self.buttons()
 
     def _run(self, fn, mode):
         self._mode = mode
@@ -333,7 +344,7 @@ class ChromeCachePanel(QFrame):
             self._refresh_icon()
 
     def _start_pending(self):
-        if not self._pending or self._mode not in (None, "wait"):
+        if not self._pending or self._mode is not None:
             return
         fn, mode = self._pending
         self._pending = None
@@ -343,8 +354,16 @@ class ChromeCachePanel(QFrame):
         self._occupy(fn, "work")
 
     def reload(self, auto=False):
+        if self.busy:
+            if not auto:
+                self._refresh_after = True
+            return
         if not auto:
             self._fill_profiles()
+            if self.profile.currentText() != self._profile_key:
+                self._watch.ack(None)
+                self._apply_clips([])
+                self._scan_stop.set()
         self._spin_next = not auto
         if self._mode:
             if not auto:
@@ -373,35 +392,45 @@ class ChromeCachePanel(QFrame):
             return
         if not self.clips:
             self.note.setText("正在读取本地缓存…")
-        self._occupy(lambda send: self._load(send, path), "scan")
+        self._scan_stop = stop = Event()
+        self._occupy(lambda send: self._load(send, path, stop), "scan")
 
-    def _load(self, send, path):
+    def _load(self, send, path, stop):
         if not path:
             return None
         token = self._cache_token(path)
-        clips = scan(path)
+        clips = scan(path, cancelled=stop.is_set, metadata=self._metadata)
+        if stop.is_set():
+            return
         # 按同一视频最近一次缓存时间排列。
         clips.sort(key=lambda clip: -clip.stamp)
-        send(("clips", token, clips))
+        send(("clips", path, token, clips))
         return None
 
     def _on_update(self, gen, result):
         if gen != self._gen or not isinstance(result, tuple) or result[0] != "clips":
             return
-        _kind, token, clips = result
+        _kind, path, token, clips = result
+        if path != self.profile.currentData() or self._scan_stop.is_set():
+            return
+        self._retry_at, self._retry_delay = 0, 2
+        if self.note.text().startswith(("读取失败", "扫描失败", "未找到支持", "正在核对")):
+            self.note.clear()
         self._watch.ack(token)
         self._apply_clips(clips)
+        self.summary()
 
     def _latest_stamp(self, clip):
         # 排序、显示和刷新都取整组最近时间，画质和操作仍指向最高分辨率。
         return max(c.stamp for c in self._groups[clip.source, clip.media_id])
 
     def _row_sig(self, clips):
-        return tuple((c.source, c.media_id, c.resolution, c.extension, c.status,
-                      c.size, round(c.seconds, 2), int(self._latest_stamp(c))) for c in clips)
+        return tuple((c.source, c.media_id, c.resolution, c.extension, c.codec, c.status,
+                      c.size, round(c.seconds, 2), int(self._latest_stamp(c)),
+                      c.media_version, bool(c.image)) for c in clips)
 
     def _identity(self, clip):
-        return (clip.source, clip.media_id, clip.resolution, clip.extension)
+        return (clip.source, clip.media_id, clip.resolution, clip.extension, clip.codec)
 
     def _apply_clips(self, clips):
         profile = self.profile.currentText()
@@ -418,6 +447,10 @@ class ChromeCachePanel(QFrame):
         sig = (profile, self._row_sig(clips))
         if sig == self._shown:
             self.clips = clips
+            # 文件可能已在资源管理器中移走，缓存本身没有变化。
+            for row, clip in enumerate(clips):
+                if self.clip_key(clip) in self.saved_paths:
+                    self._sync_status(row, clip)
             return
         same_rows = bool(clips) and list(groups) == [(c.source, c.media_id) for c in self.clips]
         if same_rows:
@@ -425,9 +458,9 @@ class ChromeCachePanel(QFrame):
             old, self.clips = self.clips, clips
             for row, clip in enumerate(clips):
                 self._patch_row(row, clip)
-            if profile_changed or any(self._identity(a) != self._identity(b) for a, b in zip(old, clips)):
+            if profile_changed or any(self._thumb_key(a) != self._thumb_key(b) for a, b in zip(old, clips)):
                 self._start_thumbs(clips)
-            elif any(self.table.cellWidget(row, 0) is None and (a.size, a.status) != (b.size, b.status)
+            elif any(self.table.cellWidget(row, 0) is None and (b.image or (a.size, a.status) != (b.size, b.status))
                      for row, (a, b) in enumerate(zip(old, clips))):
                 self._start_thumbs(clips, missing_only=True)
             return
@@ -515,7 +548,7 @@ class ChromeCachePanel(QFrame):
         self.show_save_status(row, clip)
 
     def _thumb_key(self, clip):
-        return (self.profile.currentText(),) + self._identity(clip)
+        return (self.profile.currentText(),) + self._identity(clip) + (clip.media_version[0],)
 
     def _paint_thumb(self, row, data):
         pix = QPixmap()
@@ -527,8 +560,9 @@ class ChromeCachePanel(QFrame):
         self.table.setCellWidget(row, 0, label)
 
     def _start_thumbs(self, clips, missing_only=False):
-        if not missing_only:
-            self._thumb_gen += 1
+        self._thumb_stop.set()
+        self._thumb_stop = stop = Event()
+        self._thumb_gen += 1
         gen = self._thumb_gen
         missing = []
         for row, clip in enumerate(clips):
@@ -546,6 +580,8 @@ class ChromeCachePanel(QFrame):
 
         def load(send):
             for row, clip, key in missing:
+                if stop.is_set():
+                    break
                 try:
                     image = thumbnail(clip)
                 except Exception:
@@ -564,12 +600,13 @@ class ChromeCachePanel(QFrame):
             return
         if self._thumb_key(self.clips[row]) != key:
             return
+        if len(self._images) >= 512 and key not in self._images:
+            self._images.pop(next(iter(self._images)))
         self._images[key] = data
         self._paint_thumb(row, data)
 
     def clip_key(self, clip):
-        return (self.profile.currentText(), clip.source, clip.media_id,
-                clip.resolution, clip.size, clip.extension)
+        return (self.profile.currentText(), self._identity(clip), clip.size, clip.media_version)
 
     def show_save_status(self, row, clip):
         item = self.table.item(row, 5)
@@ -616,18 +653,13 @@ class ChromeCachePanel(QFrame):
 
     def _on_done(self, gen, mode, result):
         if gen != self._gen:
-            if mode == "scan":
-                self._stop_spin()
-            if self._mode == "wait":
-                self._mode = None
-                self._start_pending()
             return
         self._mode = None
         if mode == "scan":
             self._stop_spin()
-            if isinstance(result, Exception):
-                path = self.profile.currentData()
-                self._watch.ack(self._cache_token(path) if path else None)
+            if isinstance(result, Exception) and not self._scan_stop.is_set():
+                self._retry_at = time.monotonic() + self._retry_delay
+                self._retry_delay = min(30, self._retry_delay * 2)
                 self.note.setText("读取失败，请退出 Chrome 后再试。" if isinstance(result, PermissionError)
                                   else f"扫描失败：{result}")
             self.buttons()
@@ -659,7 +691,7 @@ class ChromeCachePanel(QFrame):
             else:
                 self.saved_paths[key] = result
                 self.show_save_status(row, clip)
-                self.note.clear()
+                self.note.setText(f"已保存到 {result}")
         self._finish_idle()
 
     def _finish_idle(self):
@@ -670,4 +702,4 @@ class ChromeCachePanel(QFrame):
             return
         if self._refresh_after:
             self._refresh_after = False
-            self._scan_current()
+            self.reload()

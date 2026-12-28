@@ -14,6 +14,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
+from utils.parse_priority import promote_downloads
 from utils.logger import log_user_error
 from utils.pre_download import note_parse_failed, remember_download, report_download_failure
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
@@ -259,24 +260,34 @@ def _fetch_item_info(item_id: str, page_url: str) -> dict:
 
 
 def load_jimeng_value(url: str, log_cb: Optional[Callable[..., None]] = None) -> dict:
-    """作品页内嵌的 workDetail；分享短链没有内嵌数据时，用跳转后的作品 ID 查接口。"""
-    def emit(msg: str) -> None:
-        if log_cb:
-            log_cb(msg, "info")
+    """短链解析结果在两条线路之间复用。"""
+    from utils.parse_priority import run_parsers
+    from functools import lru_cache
 
-    emit("拉取作品页 HTML…")
-    html, final_url = _http_get_text(url, _browser_headers())
-    emit(f"HTML 长度 {len(html)}，提取 workDetail…")
-    try:
-        return _parse_work_detail(html)
-    except ValueError as exc:
-        if "未找到 workDetail" not in str(exc):
-            raise
-    item_id = _item_id_from_url(final_url) or _item_id_from_url(url)
-    if not item_id:
-        raise ValueError("页面中未找到 workDetail 数据")
-    emit(f"分享页没有内嵌数据，按作品 ID {item_id} 查询…")
-    return _api_item_to_value(_fetch_item_info(item_id, final_url))
+    @lru_cache(maxsize=1)
+    def page():
+        return _http_get_text(url, _browser_headers())
+
+    def checked(value):
+        build_media_specs(value)
+        return value
+
+    def api():
+        item_id = _item_id_from_url(url)
+        final = url
+        if not item_id:
+            _, final = page()
+            item_id = _item_id_from_url(final)
+        if not item_id:
+            raise ValueError("未找到作品 ID")
+        return checked(_api_item_to_value(_fetch_item_info(item_id, final)))
+
+    value, route = run_parsers("jimeng", {
+        "作品页": lambda: checked(_parse_work_detail(page()[0])),
+        "作品详情接口": api,
+    }, log_cb, ValueError, with_route=True)
+    value["_download_route"] = route
+    return value
 
 
 def _parse_work_detail(html: str) -> dict:
@@ -418,6 +429,7 @@ def build_media_specs(value: dict) -> Tuple[dict, List[MediaItem]]:
         "duration_text": _fmt_duration(duration),
         "id": str(value.get("id") or common.get("id") or ""),
         "prefer_origin": bool(ou),
+        "_download_route": value.get("_download_route"),
     }
     return info, items
 
@@ -496,6 +508,7 @@ class DownloadWorker(QThread):
             self.done.emit(self._save_dir, 0)
             return
 
+        winners = []
         for i, job in enumerate(self._jobs):
             if self._cancel and self._cancel[0]:
                 self.cancelled.emit()
@@ -526,6 +539,7 @@ class DownloadWorker(QThread):
                 )
                 if size and size > 0:
                     ok_n += 1
+                    winners.append(job.get("_download_route"))
                     self._emit(f"✓ {label} · {_fmt_size(size)}", "ok")
                 else:
                     self._emit(f"✗ {label} · 空文件", "err")
@@ -544,6 +558,8 @@ class DownloadWorker(QThread):
             pct = int(round((i + 1) * 100.0 / total))
             self.progress.emit(pct)
 
+        if not (self._cancel and self._cancel[0]):
+            promote_downloads(winners)
         self.done.emit(self._save_dir, ok_n)
 
     def _emit_job_progress(self, job_index: int, job_total: int, downloaded: int, total_len: int):
@@ -1128,6 +1144,7 @@ class PageJimeng(QWidget):
                 continue
             it = c.item
             jobs.append({
+                "_download_route": (self._info or {}).get("_download_route"),
                 "label": it.label or "视频",
                 "url": it.url,
                 "filename": self._make_filename(it.label or "视频"),
