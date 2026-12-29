@@ -156,6 +156,17 @@ def _entry(raw, root, path, payload):
 
 
 class CacheScanTests(unittest.TestCase):
+    def test_stream_url_after_long_partition_prefix(self):
+        from utils.chrome_cache import _stream_parts
+        path = "/amplify_video/123/vid/avc1/0/1000/640x360/body.m4s"
+        key = b"prefix " + b"a" * 180 + b" https://video.twimg.com" + path.encode()
+        raw = bytearray(8192 + 512)
+        struct.pack_into("<iqI", raw, 8192+20, 0, 13300000000000000, len(key))
+        struct.pack_into("<I", raw, 8192+44, 32)
+        struct.pack_into("<I", raw, 8192+60, 0xa0000000)
+        raw[8192+96:8192+96+len(key)] = key
+        self.assertEqual([name for name, _ in _stream_parts(Path("."), bytes(raw))], [path])
+
     def test_audio_coverage_before_bitrate(self):
         from utils.chrome_cache import _audio_rank
         self.assertGreater(_audio_rank([1, 1, 1, None], "128000"),
@@ -189,6 +200,53 @@ class CacheScanTests(unittest.TestCase):
                 found = list(scan_files(root, bytes(raw)))
             self.assertEqual(len(found), 1)
             self.assertEqual(found[0].image, b"")
+
+    def test_x_codec_range_mp4(self):
+        from utils.chrome_cache import CHUNK, cached_files
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = bytearray(8192)
+            url = b"https://video.twimg.com/amplify_video/123/vid/avc1/704x1280/demo.mp4?tag=1"
+            total = CHUNK * 4 + 957767
+
+            def entry(key, streams):
+                offset = len(raw)
+                raw.extend(bytes(256))
+                struct.pack_into("<iqI", raw, offset+20, 0, 13300000000000000, len(key))
+                raw[offset+96:offset+96+len(key)] = key
+                for index, data in streams.items():
+                    addr = offset//256 * 4 + index
+                    (root / f"f_{addr:06x}").write_bytes(data)
+                    struct.pack_into("<I", raw, offset+40+index*4, len(data))
+                    struct.pack_into("<I", raw, offset+56+index*4, 0x80000000 + addr)
+
+            entry(url, {0: f"Content-Range: bytes 0-{total-1}/{total}".encode()})
+            for i in range(5):
+                size = min(CHUNK, total - i * CHUNK)
+                blocks, tail = divmod(size, 1024)
+                info = bytearray(192)
+                struct.pack_into("<ii", info, 16, blocks, tail)
+                info[64:] = ((1 << blocks)-1).to_bytes(128, "little")
+                entry(b"Range_" + url + f":abc:{i}".encode(),
+                      {1: b"0000ftypisom" + bytes(size-12), 2: info})
+            self.assertEqual(list(cached_files(root, bytes(raw[:-256]))), [])
+            clips = list(cached_files(root, bytes(raw)))
+            self.assertEqual([(c.source, c.size, len(c.video)) for c in clips], [("X", total, 5)])
+
+    def test_x_codec_excludes_timed_init(self):
+        from utils.chrome_cache import cached_files
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path, expected in (("hvc1/720x1280", 1), ("avc1/0/0/720x1280", 0)):
+                raw = bytearray(8192)
+                tag = b"mdat" if expected else b"moov"
+                body = struct.pack(">I4s4sI4s", 12, b"ftyp", b"isom", 4084, tag) + bytes(4076)
+                _entry(raw, root, "/ext_tw_video/123/pu/vid/" + path + "/clip.mp4", body)
+                header = b"Content-Length: 4096"
+                (root / "f_000100").write_bytes(header)
+                struct.pack_into("<I", raw, 8192+40, len(header))
+                struct.pack_into("<I", raw, 8192+56, 0x80000100)
+                self.assertEqual(len(list(cached_files(root, bytes(raw)))), expected)
 
     def test_image_ftyp_is_not_listed(self):
         from utils.chrome_cache import cached_files
@@ -545,6 +603,19 @@ class PanelWatchTests(unittest.TestCase):
             self.assertIn(datetime.fromtimestamp(stamp).strftime("%H:%M:%S"), p.table.item(0, 1).text())
             self.assertEqual(p.table.item(0, 5).text(), hd.status)
 
+    def test_recheck_unchanged_token(self):
+        from unittest.mock import patch
+        self.use_profile()
+        p = self.panel
+        p._watch.ack(p._cache_token(self.root))
+        p._recheck_at = 100
+        with patch("pages.chrome_cache_panel.time.monotonic", return_value=99) as clock, patch.object(p, "reload") as reload:
+            p._poll_cache()
+            reload.assert_not_called()
+            clock.return_value = 101
+            p._poll_cache()
+            reload.assert_called_once_with(auto=True)
+
     def test_external_cache_creation_changes_token(self):
         before = self.panel._cache_token(self.root)
         (self.root / "f_000001").write_bytes(b"new")
@@ -644,6 +715,52 @@ class PanelWatchTests(unittest.TestCase):
             panel._occupy(lambda send: None, "scan")
             run.assert_not_called()
         self.assertEqual(panel._pending[1], "work")
+
+    def test_save_does_not_scroll_or_resize_table(self):
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QPushButton
+        from unittest.mock import patch
+
+        p = self.panel
+        p._start_thumbs = lambda *args, **kwargs: None
+        p.resize(660, 400)
+        p.show()
+        p._apply_clips([self.clip(media_id=str(i)) for i in range(45)])
+        QTest.qWait(30)
+        table = p.table
+        table.setCurrentCell(2, 1)
+        table.setFocus()
+        bar = table.verticalScrollBar()
+        bar.setValue(24)
+        QTest.qWait(30)
+        geometry = table.geometry()
+        changes = []
+        bar.valueChanged.connect(changes.append)
+        dest = self.root / ("long_folder_" * 6 + "saved") / "video_1920x1080.mp4"
+        dest.parent.mkdir()
+        dest.write_bytes(b"video")
+        button = table.cellWidget(26, 5).findChild(QPushButton, "SaveClip")
+        with patch.object(p, "save_folder", return_value=str(self.root)), patch(
+                "pages.chrome_cache_panel.QThreadPool.globalInstance") as pool:
+            QTest.mouseClick(button, Qt.LeftButton)
+            QTest.qWait(30)
+            pool.return_value.start.assert_called_once()
+            self.assertTrue(p.busy)
+            self.assertEqual(table.geometry(), geometry)
+            self.assertEqual(changes, [])
+            self.assertEqual(table.currentRow(), 2)
+            # 导出期间用户主动滚动，完成后也不能被拉回原位置。
+            bar.setValue(31)
+            changes.clear()
+            p._on_done(p._gen, "work", dest)
+            QTest.qWait(30)
+        self.assertEqual(changes, [])
+        self.assertEqual(bar.value(), 31)
+        self.assertEqual(table.geometry(), geometry)
+        self.assertEqual(table.item(26, 5).text(), "已保存")
+        self.assertIn(str(dest), p.note.toolTip())
+        self.assertEqual(table.currentRow(), 2)
 
     def test_save_note_shows_the_path(self):
         panel = self.panel

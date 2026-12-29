@@ -52,7 +52,7 @@ _PASTE_CLIP_HISTORY_MAX = 100
 # 小会议已拆到 D:\Back\v9.20\小会议，接线见该目录「从主程序拆出的接线.txt」。
 _PAGES_MAIN = {
     "overview", "fast", "download",
-    "boot", "marks", "paste", "img_proc", "media", "video_proc", "voice", "auk", "text_edit", "quick_input", "prompt", "points", "sub_usage", "shot", "region_rec",
+    "boot", "marks", "paste", "img_proc", "media", "video_proc", "voice", "auk", "text_edit", "google_translate", "quick_input", "prompt", "points", "sub_usage", "shot", "region_rec",
     "ratio", "tz_fx", "yun",
     "about",
 }
@@ -75,7 +75,7 @@ _IDLE_SECTION_MAP = {
     "boot": "assistant", "marks": "assistant", "paste": "assistant", "img_proc": "assistant", "media": "assistant", "points": "assistant", "sub_usage": "assistant",
     "prompt": "assistant", "yun": "assistant",
     "ratio": "assistant",
-    "text_edit": "tool", "quick_input": "tool", "tz_fx": "tool",
+    "text_edit": "tool", "google_translate": "tool", "quick_input": "tool", "tz_fx": "tool",
 }
 
 # 导航 key → 按钮属性名（key 与按钮属性名并非一一对应）
@@ -83,7 +83,7 @@ _NAV_BTN_ATTR = {
     "fast": "btn_fast", "download": "btn_download",
     "boot": "btn_boot", "paste": "btn_paste", "img_proc": "btn_img_proc",
     "media": "btn_media",
-    "text_edit": "btn_text_edit", "quick_input": "btn_quick_input",
+    "text_edit": "btn_text_edit", "google_translate": "btn_google_translate", "quick_input": "btn_quick_input",
     "prompt": "btn_prompt",
     "points": "btn_points", "sub_usage": "btn_sub_usage", "shot": "btn_shot", "region_rec": "btn_region_rec",
     "ratio": "btn_ratio", "tz_fx": "btn_tz_fx",
@@ -104,6 +104,7 @@ _PAGE_LOADERS = {
     "auk": ("pages.page_auk", "PageAudioProcess", "page_auk"),
     "quick_input": ("pages.page_quick_input", "PageQuickInput", "page_quick_input"),
     "text_edit": ("pages.page_text_editor", "PageTextEditor", "page_text_editor"),
+    "google_translate": ("pages.page_google_translate", "PageGoogleTranslate", "page_google_translate"),
     "prompt": ("pages.page_prompt_editor", "PagePromptEditor", "page_prompt"),
     "points": ("pages.page_points_calc", "PagePointsCalc", "page_points"),
     "sub_usage": ("pages.page_sub_usage", "PageSubUsage", "page_sub_usage"),
@@ -1960,6 +1961,7 @@ class MainWindow(GlassWindow):
         self.btn_media        = _nav("media", "视频音频") if self._page_enabled("media") else None
         self.btn_quick_input = _nav("quick_input", "急速输入法") if self._page_enabled("quick_input") else None
         self.btn_text_edit    = _nav("text_edit", "文本编辑") if self._page_enabled("text_edit") else None
+        self.btn_google_translate = _nav("google_translate", "Google 翻译") if self._page_enabled("google_translate") else None
         self.btn_prompt       = _nav("prompt", "提示词") if self._page_enabled("prompt") else None
         self.btn_points       = _nav("points", "积分计算") if self._page_enabled("points") else None
         self.btn_sub_usage    = _nav("sub_usage", "订阅用量") if self._page_enabled("sub_usage") else None
@@ -1979,7 +1981,8 @@ class MainWindow(GlassWindow):
                 getattr(self, "btn_boot", None),
                 getattr(self, "btn_paste", None), getattr(self, "btn_img_proc", None),
                 getattr(self, "btn_media", None),
-                getattr(self, "btn_text_edit", None), getattr(self, "btn_quick_input", None),
+                getattr(self, "btn_text_edit", None), getattr(self, "btn_google_translate", None),
+                getattr(self, "btn_quick_input", None),
                 getattr(self, "btn_prompt", None),
                 getattr(self, "btn_yun", None),
                 getattr(self, "btn_points", None), getattr(self, "btn_sub_usage", None),
@@ -2559,6 +2562,8 @@ class MainWindow(GlassWindow):
                 page.system_switch.clicked.connect(self.led_quick.click)
                 self.led_quick.toggled.connect(page.set_system_mode)
                 page.set_system_mode(self.led_quick.isChecked())
+            elif key == "google_translate":
+                page.append_requested.connect(lambda text: self._goto_text_editor(text, append=True))
             elif key == "text_edit":
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
@@ -2811,7 +2816,7 @@ class MainWindow(GlassWindow):
                 page.ensure_output_preview()
             elif key == "media":
                 self._enter_media_tab()
-            elif key in ("prompt", "tz_fx", "yun", "region_rec", "overview", "boot", "marks"):
+            elif key in ("prompt", "google_translate", "tz_fx", "yun", "region_rec", "overview", "boot", "marks"):
                 if hasattr(page, "on_enter"):
                     page.on_enter()
             elif key == "paste":
@@ -3212,6 +3217,7 @@ class MainWindow(GlassWindow):
         if w is getattr(self, "page_auk",          None): return "音频处理"
         if w is getattr(self, "page_quick_input", None): return "急速输入法"
         if w is getattr(self, "page_text_editor",  None): return "文本编辑"
+        if w is getattr(self, "page_google_translate", None): return "Google 翻译"
         if w is getattr(self, "page_points",       None): return "积分计算"
         if w is getattr(self, "page_sub_usage",    None): return "订阅用量"
         if w is getattr(self, "page_shot",         None): return "截图工具"
@@ -5662,6 +5668,7 @@ class MainWindow(GlassWindow):
             getattr(self, "page_voice", None),    # 语音录入（录音 + 转写结果）
             getattr(self, "page_auk", None),     # 音频处理（AUK / CosVoice3）
             getattr(self, "page_text_editor", None),  # 文本编辑
+            getattr(self, "page_google_translate", None),
             getattr(self, "page_douyin", None),   # PageVideo：内含抖音/B站/YouTube
             getattr(self, "page_audio", None),
             getattr(self, "page_gallery", None),

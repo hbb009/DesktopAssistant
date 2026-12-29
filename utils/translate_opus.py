@@ -245,23 +245,41 @@ def make_translate_worker(parent=None):
 
         def __init__(
             self, texts: List[str], direction: str, force_cpu: bool = False,
-            parent=None, glossary: bool = True,
+            parent=None, glossary: bool = True, google: bool = False, service=None,
         ):
             super().__init__(parent)
             self._texts = list(texts)
             self._direction = direction
             self._force_cpu = force_cpu
             self._glossary = bool(glossary)
+            self._service = service or ("google-web" if google else "local")
+            if self._service != "local":
+                from PyQt5.QtCore import QCoreApplication
+                app = QCoreApplication.instance()
+                if app is not None:
+                    app.aboutToQuit.connect(self._stop_web)
+
+        def _stop_web(self):
+            if self.isRunning():
+                self.requestInterruption()
+                self.wait()
 
         def run(self):
             try:
-                outs = translate_batch(
-                    self._texts,
-                    direction=self._direction,
-                    force_cpu=self._force_cpu,
-                    timeout=600.0,
-                    glossary=self._glossary,
-                )
+                if self._service == "google-web":
+                    from utils.google_web import translate_batch as web_translate
+                    outs = web_translate(self._texts, self._direction, self.isInterruptionRequested)
+                elif self._service != "local":
+                    from utils.translation_services import translate_batch as api_translate
+                    outs = api_translate(self._texts, self._direction, self.isInterruptionRequested, self._service)
+                else:
+                    outs = translate_batch(
+                        self._texts,
+                        direction=self._direction,
+                        force_cpu=self._force_cpu,
+                        timeout=600.0,
+                        glossary=self._glossary,
+                    )
                 self.finished_ok.emit(outs, self._direction)
             except Exception as e:
                 self.finished_err.emit(str(e), self._direction)

@@ -86,6 +86,7 @@ _NAV_COLORS = {
     "voice":     ("#8B5CF6", "#6D28D9"),   # 紫 · 语音录入（已拆出语音克隆 → 用扬声器声波图标）
     "auk":       ("#F97316", "#C2410C"),   # 橙 · 音频处理（AUK / CosVoice3）
     "quick_input": ("#38BDF8", "#0284C7"),
+    "google_translate": ("#489EF6", "#2263DC"),
     "text_edit": ("#A3E635", "#84CC16"),   # 黄绿 · 文本编辑
     "digital_human":("#E879F9", "#C026D3"),  # 品红 · 数字人
     "prompt":    ("#38BDF8", "#0284C7"),   # 天蓝 · 提示词
@@ -242,6 +243,14 @@ def _draw_quick_input(p, s):
         for i in range(5):
             p.drawRect(QRectF((.23+i*.12)*s,y*s,.067*s,.064*s))
     p.drawRoundedRect(QRectF(.32*s,.60*s,.36*s,.055*s),1,1)
+
+
+def _draw_translate(p, s):
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor("white"), s * .055))
+    p.drawEllipse(QRectF(.16*s, .16*s, .68*s, .68*s))
+    p.drawEllipse(QRectF(.35*s, .16*s, .30*s, .68*s))
+    p.drawLine(QPointF(.16*s, .50*s), QPointF(.84*s, .50*s))
 
 
 def _draw_text_edit(p, s):
@@ -566,6 +575,7 @@ _DRAWERS = {
     "voice": _draw_voice_clone,
     "auk": _draw_auk,
     "text_edit": _draw_text_edit,
+    "google_translate": _draw_translate,
     "quick_input": _draw_quick_input,
     "digital_human": _draw_digital_human,
     "prompt": _draw_prompt,

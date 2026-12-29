@@ -171,8 +171,10 @@ class QuickInputSystem(QObject):
                 self.composer = KeyboardComposer(self.page, self)
             self.composer.start()
             self.saved = "hook"
-            editor_page = getattr(self.host, "page_text_editor", None)
-            if editor_page is not None and self.host.stack.currentWidget() is editor_page:
+            editor_page = self.host.stack.currentWidget()
+            if editor_page is not None and editor_page in (
+                    getattr(self.host, "page_text_editor", None),
+                    getattr(self.host, "page_google_translate", None)):
                 editor_page.focus_editor()
             else:
                 self.host._open_page("quick_input")

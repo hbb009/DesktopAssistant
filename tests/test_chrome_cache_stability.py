@@ -75,7 +75,7 @@ class CacheRegression(unittest.TestCase):
                         "testsrc2=s=320x180:r=25:d=1", "-f", "lavfi", "-i",
                         "anullsrc=r=48000:cl=stereo:d=1", "-c:v", "libx264", "-c:a", "aac",
                         "-f", "mp4", str(path)], check=True, timeout=20)
-        key = b"https://example.org/movie.mp4"
+        key = b"https://video.twimg.com/new/path/future_codec/stream?tag=3"
         header = f"Content-Length: {path.stat().st_size}".encode()
         (self.root / "f_000002").write_bytes(header)
         raw = bytearray(8192 + 256)
@@ -87,6 +87,7 @@ class CacheRegression(unittest.TestCase):
         metadata = {}
         with patch.object(cc, "probe_file", wraps=cc.probe_file) as probe:
             clip, = cc.scan(self.root, metadata=metadata)
+            self.assertEqual(clip.source, "X")
             self.assertEqual(clip.resolution, "320x180")
             self.assertFalse(clip.image)
             self.assertTrue(cc.thumbnail(clip))

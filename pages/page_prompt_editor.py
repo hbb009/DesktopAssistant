@@ -1207,7 +1207,7 @@ def _opus_mt_bundle_ready(root: str = "") -> bool:
 
 
 def _list_opus_mt_models(*, force: bool = False) -> List[Tuple[str, str]]:
-    """逻辑模型列表：只返回一项 Hy-MT2。5 秒缓存。"""
+    """翻译方式列表。5 秒缓存。"""
     import time
     global _OPUS_MT_CACHE_T, _OPUS_MT_CACHE_ITEMS
     now = time.monotonic()
@@ -1220,6 +1220,7 @@ def _list_opus_mt_models(*, force: bool = False) -> List[Tuple[str, str]]:
     out: List[Tuple[str, str]] = []
     if _opus_mt_bundle_ready():
         out.append((_OPUS_MT_BUNDLE_ID, _OPUS_MT_BUNDLE_LABEL))
+    out.append(("google-web", "Google 网页"))
     _OPUS_MT_CACHE_T = now
     _OPUS_MT_CACHE_ITEMS = list(out)
     return out
@@ -4910,8 +4911,10 @@ class _PromptSheet(QWidget):
             edit.blockSignals(False)
 
     def _tr_cache_get(self) -> Dict[Tuple[str, str, str], str]:
+        model = self._host_translate_model()
         cache = getattr(self, "_tr_cache", None)
-        if cache is None:
+        if cache is None or getattr(self, "_cache_model", None) != model:
+            self._cache_model = model
             self._tr_cache = {}
             cache = self._tr_cache
         return cache
@@ -4935,6 +4938,9 @@ class _PromptSheet(QWidget):
         """英栏译文仍大量汉字 / 中栏译文仍是拉丁主导 → 视为未译成功。"""
         from utils.translate_job import _han_ratio, _mostly_latin
 
+        if self._host_translate_model() == "google-web":
+            # 专有名词可能与原文相同，不反复提交。
+            return not out.strip()
         out = (out or "").strip()
         src = (src or "").strip()
         if not out:
@@ -5022,6 +5028,9 @@ class _PromptSheet(QWidget):
         try:
             if w.isRunning():
                 w.requestInterruption()
+                if getattr(w, "_google", False):
+                    w.setParent(QApplication.instance())
+                    w.finished.connect(w.deleteLater)
         except Exception:
             pass
 
@@ -5036,16 +5045,22 @@ class _PromptSheet(QWidget):
                 return True
         return False
 
-    def _seed_skip_cache(self, src_parts: List[Tuple[str, str]], lang: str) -> None:
+    def _skip_translation(self, text, direction):
+        if self._host_translate_model() == "google-web":
+            if direction == "en-zh":
+                return not re.search("[a-zA-Z]", text)
+            return not re.search("[一-鿿]", text)
         from utils.translate_job import _should_skip
+        return _should_skip(text, direction)
 
+    def _seed_skip_cache(self, src_parts: List[Tuple[str, str]], lang: str) -> None:
         direction = self._opus_direction_for_lang(lang)
         cache = self._tr_cache_get()
         for key, text in src_parts:
             ck = (lang, key, text)
             if ck in cache:
                 continue
-            if _should_skip(text, direction):
+            if self._skip_translation(text, direction):
                 cache[ck] = text
 
     def _start_lang_translate(
@@ -5069,11 +5084,11 @@ class _PromptSheet(QWidget):
             opus_direction_ready,
             make_translate_worker,
         )
-        from utils.translate_job import _should_skip
 
         lang = "en" if lang == "en" else "zh"
         direction = self._opus_direction_for_lang(lang)
-        if not opus_direction_ready(direction):
+        google = self._host_translate_model() == "google-web"
+        if not google and not opus_direction_ready(direction):
             self._tr_status = "missing"
             self._tr_busy_lang = lang
             message_box_warn(
@@ -5093,7 +5108,7 @@ class _PromptSheet(QWidget):
             ck = (lang, key, text)
             if ck in cache:
                 continue
-            if _should_skip(text, direction):
+            if self._skip_translation(text, direction):
                 cache[ck] = text
                 continue
             need_keys.append(key)
@@ -5107,7 +5122,7 @@ class _PromptSheet(QWidget):
         self._tr_status = "translating"
         self._tr_busy_lang = lang
         Worker = make_translate_worker()
-        worker = Worker(need_texts, direction, force_cpu=False, parent=self)
+        worker = Worker(need_texts, direction, force_cpu=False, parent=self, google=google)
         self._tr_worker = worker
 
         def _ok(
@@ -5127,6 +5142,9 @@ class _PromptSheet(QWidget):
             for k, s, o in zip(keys, srcs, outs):
                 text = str(o or "")
                 ck = (want_lang, k, s)
+                if google:
+                    cache[ck] = text
+                    continue
                 if (not text) or _degenerate_translation(s, text):
                     log.warning(
                         "Hy-MT2 degenerate lang=%s field=%s src=%r out=%r — do not cache",
@@ -5191,21 +5209,21 @@ class _PromptSheet(QWidget):
             self._tr_status = "off"
             self._tr_busy_lang = ""
             return
+        if self._host_translate_model() == "google-web":
+            host = getattr(self, "_preset_host", None)
+            if host and host.tabs.currentWidget() is not self:
+                return
+            if self._tr_status.startswith("error:"):
+                return
         for lang in langs:
             self._purge_invalid_tr_cache(lang)
             self._seed_skip_cache(src_parts, lang)
         w = getattr(self, "_tr_worker", None)
         busy = getattr(self, "_tr_status", "") == "translating"
         if busy and w is not None:
-            try:
-                if w.isRunning():
-                    return
-            except Exception:
-                pass
-            # worker 已死但状态卡在 translating
-            self._tr_worker = None
-            self._tr_status = ""
-        elif busy and w is None:
+            # 线程可能已经退出，但结果信号还在 Qt 队列中。由回调释放任务。
+            return
+        if busy:
             self._tr_status = ""
         for lang in langs:
             if self._lang_missing(src_parts, lang):
@@ -5517,6 +5535,8 @@ class _PromptSheet(QWidget):
                 extra = "（翻译失败）"
             elif st == "ready" and on:
                 extra = "（已译）"
+            if self._host_translate_model() == "google-web":
+                base += "原文将发送到 Google 翻译网页。"
             chk.setToolTip(base + extra)
 
     def _make_copy_lang_btn(self, lang: str) -> QPushButton:
@@ -5695,9 +5715,9 @@ class _PromptSheet(QWidget):
         """紧挨复制钮前的语种翻译开关。lang=en→翻译英文；zh→翻译中文。"""
         lang = "en" if lang == "en" else "zh"
         tip = (
-            "翻译英文：打开后加载 Hy-MT2，仅更新英文完整提示词栏（中→英）；仅当前会话，不写入配置。"
+            "翻译英文：使用当前翻译方式，仅更新英文完整提示词栏（中→英）；仅当前会话，不写入配置。"
             if lang == "en"
-            else "翻译中文：打开后加载 Hy-MT2，仅更新中文完整提示词栏（英→中）；仅当前会话，不写入配置。"
+            else "翻译中文：使用当前翻译方式，仅更新中文完整提示词栏（英→中）；仅当前会话，不写入配置。"
         )
         chk = QCheckBox("")  # 仅开关，文案放 tooltip
         chk.setObjectName(
@@ -5785,7 +5805,7 @@ class _PromptSheet(QWidget):
         combo = getattr(self, "cmb_translate_model", None)
         if combo is not None:
             models_ok = any(combo.itemData(i) for i in range(combo.count()))
-            combo.setEnabled(bool(self._translate_is_enabled() and models_ok))
+            combo.setEnabled(models_ok)
 
     def _on_translate_lang_toggled(self, lang: str, checked: bool):
         """仅当前会话生效，不写入 user.txt；只影响对应栏。"""
@@ -5826,7 +5846,7 @@ class _PromptSheet(QWidget):
         combo.setMaximumWidth(150)
         combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         combo.setToolTip(
-            "翻译模型：腾讯混元 Hy-MT2-1.8B（中英双向）。需先打开「翻译英文」或「翻译中文」才会加载并翻译。"
+            "Hy-MT2 在本机翻译。选择 Google 网页并开启翻译后，提示词将发送到 Google 并自动回填。"
         )
         self.cmb_translate_model = combo
         combo.currentIndexChanged.connect(self._on_translate_model_changed)
@@ -5889,6 +5909,14 @@ class _PromptSheet(QWidget):
         if combo is None:
             return
         mid = combo.currentData()
+        host = getattr(self, "_preset_host", None)
+        if host:
+            for i in range(host.tabs.count()):
+                sheet = host.tabs.widget(i)
+                if sheet is not self and isinstance(sheet, _PromptSheet):
+                    sheet._cancel_tr_worker()
+                    sheet._tr_req_id += 1
+                    sheet._tr_status = ""
         self._set_host_translate_model(str(mid or ""))
         self._cancel_tr_worker()
         self._tr_req_id = int(getattr(self, "_tr_req_id", 0) or 0) + 1
@@ -6382,6 +6410,7 @@ class _PromptSheet(QWidget):
                 self._place_lock_veil(key)
         self._sync_translate_enable_chk()
         self._reload_translate_model_combo()
+        self._refresh_full_prompt()
         self._update_tr_status_label()
         QTimer.singleShot(0, self._fit_all_edits)
         QTimer.singleShot(0, self._sync_foot_align)
@@ -6611,6 +6640,7 @@ class _PromptSheet(QWidget):
         return False
 
     def _teardown_click_filter(self, *_):
+        self._cancel_tr_worker()
         if getattr(self, "_click_filter_on", False):
             app = QApplication.instance()
             if app is not None:

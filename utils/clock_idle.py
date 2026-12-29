@@ -59,6 +59,7 @@ _PAGE_ATTR = {
     "voice": "page_voice",
     "auk": "page_auk",
     "text_edit": "page_text_editor",
+    "google_translate": "page_google_translate",
     "quick_input": "page_quick_input",
     "prompt": "page_prompt",
     "points": "page_points",

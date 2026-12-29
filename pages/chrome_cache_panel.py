@@ -10,10 +10,37 @@ from PyQt5.QtCore import (Qt, QObject, QRunnable, QThreadPool, QTemporaryDir,
 from PyQt5.QtGui import QPixmap, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QColor
 from PyQt5.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QPushButton,
     QComboBox, QCheckBox, QLabel, QTableWidget, QTableWidgetItem, QAbstractItemView,
-    QHeaderView, QMessageBox, QApplication)
+    QHeaderView, QMessageBox, QApplication, QSizePolicy)
 
 from styles.style_all import theme, tk
 from utils.chrome_cache import scan, thumbnail, export_clip, delete_clip, CacheWatch
+
+
+class _CacheNote(QLabel):
+    """只在绘制时缩短长路径，提示和无障碍文本仍使用完整内容。"""
+
+    def __init__(self):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setFixedHeight(32)
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
+
+    def clear(self):
+        self.setText("")
+
+    def paintEvent(self, event):
+        rect = self.contentsRect()
+        text = self.text().replace("\n", " ").replace("\r", " ")
+        short = self.fontMetrics().elidedText(text, Qt.ElideMiddle, rect.width())
+        if short == self.text():
+            return super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine, short)
 
 
 class Events(QObject):
@@ -69,6 +96,7 @@ class ChromeCachePanel(QFrame):
         self._profile_key = None
         self.temp = QTemporaryDir()
         self.previews = {}
+        self._recheck_at = time.monotonic() + 20
         self._poll = QTimer(self)
         self._poll.setInterval(1000)
         self._poll.timeout.connect(self._poll_cache)
@@ -86,9 +114,8 @@ class ChromeCachePanel(QFrame):
         self.only_x.toggled.connect(lambda *_: self.apply_filter(scroll_top=True))
         top.addWidget(self.only_x)
         self.deleting = None
-        self.note = QLabel()
+        self.note = _CacheNote()
         self.note.setObjectName("HomeHint")
-        self.note.setWordWrap(True)
         top.addWidget(self.note, 1)
         self.refresh = QPushButton()
         self.refresh.setAccessibleName("重新扫描")
@@ -260,7 +287,7 @@ class ChromeCachePanel(QFrame):
             return
         path = self.profile.currentData()
         token = self._cache_token(path) if path else None
-        if token != self._watch.token and self._mode is None:
+        if self._mode is None and (token != self._watch.token or time.monotonic() >= self._recheck_at):
             self.reload(auto=True)
 
     def hideEvent(self, event):
@@ -281,6 +308,14 @@ class ChromeCachePanel(QFrame):
         for w in (self.profile, self.refresh):
             w.setEnabled(not self.busy)
 
+        # 保存期间只改变当前按钮，其他行由 extract/remove_row 的 busy 检查拦截。
+        if self.exporting is not None and not self.exporting[1]:
+            cell = self.table.cellWidget(self.exporting[0], 5)
+            if cell is not None:
+                button = cell.findChild(QPushButton, "SaveClip")
+                if button is not None:
+                    button.setEnabled(not self.busy)
+            return
         for name in ("SaveClip", "RemoveClip"):
             for button in self.table.findChildren(QPushButton, name):
                 button.setEnabled(not self.busy)
@@ -307,7 +342,8 @@ class ChromeCachePanel(QFrame):
             self._retry_at = now + 5
             self.reload()
             return
-        if self._retry_at or self._watch.due(token, now):
+        # Chrome 持续打开或原地补写时，目录和 data_1 的修改时间可能都没变化。
+        if self._retry_at or self._watch.due(token, now) or now >= self._recheck_at:
             self.reload(auto=True)
 
     def _occupy(self, fn, mode):
@@ -417,6 +453,7 @@ class ChromeCachePanel(QFrame):
         if self.note.text().startswith(("读取失败", "扫描失败", "未找到支持", "正在核对")):
             self.note.clear()
         self._watch.ack(token)
+        self._recheck_at = time.monotonic() + 20
         self._apply_clips(clips)
         self.summary()
 
@@ -436,7 +473,7 @@ class ChromeCachePanel(QFrame):
         profile = self.profile.currentText()
         profile_changed = profile != self._profile_key
         self._profile_key = profile
-        # 只展示像素数最高的版本。仅在像素数相同时才比较完整性和大小。
+        # 固定规则：仅显示最高分辨率，缺片也不降级。只有像素数相同时才比较完整性和大小。
         groups = {}
         for clip in clips:
             key = (clip.source, clip.media_id)
@@ -479,6 +516,7 @@ class ChromeCachePanel(QFrame):
             line.setContentsMargins(4, 0, 4, 0)
             delete = QPushButton("删除")
             delete.setObjectName("RemoveClip")
+            delete.setFocusPolicy(Qt.TabFocus)
             delete.setCursor(Qt.PointingHandCursor)
             delete.setFixedHeight(28)
             delete.setEnabled(not self.busy)
@@ -621,6 +659,8 @@ class ChromeCachePanel(QFrame):
         layout.setContentsMargins(2, 0, 2, 0)
         button = QPushButton("保存")
         button.setObjectName("SaveClip")
+        # 鼠标点击不转移焦点，避免 Qt 自动滚回表格原来的 currentIndex。
+        button.setFocusPolicy(Qt.TabFocus)
         button.setFixedSize(52, 28)
         button.setCursor(Qt.PointingHandCursor)
         button.setEnabled(not self.busy)

@@ -1782,7 +1782,7 @@ class PageTextEditor(QWidget):
             st, ed, source, parts, sel_only, done_msg = snap
             try:
                 cur = self.editor.toPlainText()
-                if cur[st:ed] != source:
+                if cur[st:ed] != source or (not sel_only and cur != source):
                     self._log("编辑区已改动，译文未写入")
                     return
                 new_src, changed, failed = join_translated_pieces(parts, outs)

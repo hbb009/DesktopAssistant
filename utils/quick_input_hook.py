@@ -989,10 +989,12 @@ class KeyboardComposer(QObject):
         info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
         if not fg or not user32.GetGUIThreadInfo(0, ctypes.byref(info)) or not info.hwndFocus:
             return None
-        # Qt 的多个输入框共享窗口句柄，只允许文本编辑正文，并跟踪选区。
+        # 仅两页的正文编辑器接收页内输入，不接管其他 Qt 输入框。
         host = self.page.window()
-        editor = getattr(getattr(host, "page_text_editor", None), "editor", None)
-        if (editor is not None and QApplication.focusWidget() is editor
+        editor = QApplication.focusWidget()
+        if (editor is not None and editor in (
+                getattr(getattr(host, "page_text_editor", None), "editor", None),
+                getattr(getattr(host, "page_google_translate", None), "editor", None))
                 and editor.isVisible() and editor.isEnabled() and not editor.isReadOnly()
                 and fg == int(host.winId())):
             cursor = editor.textCursor()

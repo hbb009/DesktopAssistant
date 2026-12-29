@@ -32,7 +32,7 @@ _PREFS_VERSION = 1
 DEFAULT_SIDE_SECTIONS = (
     ("pinned", None, ("quick_input", "download", "fast", "shot", "region_rec")),
     ("assistant", "助手 · 主手脚", (
-        "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit",
+        "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit", "google_translate",
     )),
     ("tool", "工具 · 小偏门", ("yun", "tz_fx", "prompt", "sub_usage")),
 )

@@ -164,10 +164,7 @@ def cached_files(root, raw):
         key = raw[k+96:k+96+length]
         if b"http" not in key or b"\0" in key:
             continue
-        # X 的独立 MP4 也会使用 Range_ 分块，只有流式播放列表、初始化段和分片交给流扫描。
-        if b"video.twimg.com/" in key and not re.search(
-                rb"https?://video\.twimg\.com/(?:tweet_video/|\w+/\d+/(?:pu/)?vid/(?:\d+x\d+/)?)[^/? :]+\.mp4(?:[?:]|$)", key):
-            continue
+        # 独立视频不按网址、后缀或编码目录筛选。先核对容器和分块，再由 ffprobe 确认视频轨。
         ts = stamp / 1e6 - 11644473600
         if not 0 < ts < 4102444800:
             continue
@@ -220,6 +217,15 @@ def cached_files(root, raw):
                 i >= count or part.size != (min(CHUNK, total-i*CHUNK) if signature else total)
                 for i, part in chunks.items()):
             continue
+        # 小型 fMP4 初始化段只有轨道信息，即使包含时长也不能单独播放。
+        if ext == ".mp4" and total <= 256 * 1024:
+            try:
+                body = read(root, chunks[0].addr, total)
+            except (OSError, ValueError):
+                continue
+            boxes = {name for name, *_ in _boxes(body, 0, total)}
+            if b"moov" in boxes and b"mdat" not in boxes:
+                continue
         source = re.search(rb"https?://([a-zA-Z0-9.-]+)", key)
         host = source[1].decode().removeprefix("www.") if source else "Web"
         if b"video.twimg.com/" in key:
@@ -317,22 +323,19 @@ def scan(root, *, cancelled=lambda: False, metadata=None):
 
 
 def _stream_parts(root, raw):
-    for hit in re.finditer(rb"https://video\.twimg\.com/[\w]+/\d+/", raw):
-        k = 8192 + ((hit.start() - 8192) // 256) * 256
-        if k < 8192 or k + 96 > len(raw):
-            continue
+    # 分区前缀可能跨过首个 256 字节块，从条目起点读取完整键。
+    prefix = b"https://video.twimg.com/"
+    for k in range(8192, len(raw) - 255, 256):
         state, stamp, length = struct.unpack_from("<iqI", raw, k + 20)
-        if state or not 0 < length <= 928:
-            continue
-        if k + 96 + length > len(raw) or hit.start() < k + 96:
+        if state or not 0 < length <= 928 or k + 96 + length > len(raw):
             continue
         full = raw[k+96:k+96+length]
-        if full.startswith(b"Range_") or b"\0" in full:
+        if prefix not in full or full.startswith(b"Range_") or b"\0" in full:
             continue
-        key = raw[hit.start():k+96+length].split(b"?")[0]
-        if not key.startswith(b"https://video.twimg.com/"):
+        key = full.rsplit(None, 1)[-1].split(b"?", 1)[0]
+        if not key.startswith(prefix):
             continue
-        path = key[len(b"https://video.twimg.com"):].decode("ascii", "ignore")
+        path = key[len(prefix)-1:].decode("ascii", "ignore")
         size = struct.unpack_from("<I", raw, k+44)[0]
         addr = struct.unpack_from("<I", raw, k+60)[0]
         ts = stamp / 1e6 - 11644473600
