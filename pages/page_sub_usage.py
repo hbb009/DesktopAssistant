@@ -3,6 +3,7 @@
 # 每条按自己的方向记录：正向 100% 是还剩，反向 100% 是已经用完。
 # 卡片和编辑区共用显示方向，切换时保留原始计量数据。
 
+from styles.action_buttons import mark_action
 import calendar
 from datetime import datetime, timedelta
 
@@ -1124,6 +1125,7 @@ class PageSubUsage(QWidget):
         self.btn_modify = _edit_button("修改")
         self.btn_modify.setEnabled(False)
         self.btn_add.clicked.connect(lambda: self._edit_subscription())
+        mark_action(self.btn_modify)
         self.btn_modify.clicked.connect(lambda: self._edit_subscription(self._current))
         header.addWidget(self.btn_add)
         header.addWidget(self.btn_modify)

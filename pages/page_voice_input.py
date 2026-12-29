@@ -58,7 +58,7 @@ from utils.voice_input import (
     ve_op_msg,
 )
 from utils.qthread_util import stop_qthread
-from MarkdownViewer.cosy_speak import VOICE_CHOICES, selected_voice
+from MarkdownViewer.cosy_speak import VOICE_CHOICES, selected_voice, mini_ready, MINI_VOICES
 
 
 def _record_kind(audio_path: str = "", txt_path: str = "") -> str:
@@ -722,7 +722,23 @@ class PageVoiceInput(QWidget):
         voices = QVBoxLayout(voice_card)
         voices.setContentsMargins(CARD_LEFT_GAP, self._ROW_TOP_PAD, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         voices.setSpacing(6)
-        self._install_section_head(voices, "阅读器朗读音色 · Qwen3-TTS")
+        self._install_section_head(voices, "阅读器朗读音色")
+        engine_row = QHBoxLayout()
+        self.reader_engine = QComboBox()
+        self.reader_engine.setAccessibleName("阅读器朗读引擎")
+        self.reader_engine.setMinimumWidth(0)
+        self.reader_engine.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.reader_engine.addItem("自动 · 优先 NeuTTS Mini 1", "auto")
+        self.reader_engine.addItem("Qwen3-TTS", "qwen")
+        engine_row.addWidget(self.reader_engine, 1)
+        self._mini_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.mini_install = QPushButton("安装 NeuTTS")
+        self.mini_install.clicked.connect(self._install_reader_mini)
+        engine_row.addWidget(self.mini_install)
+        voices.addLayout(engine_row)
+        self._qwen_voices = {g: selected_voice({}, g) for g in VOICE_CHOICES}
+        self._mini_voice = "wei"
+        self._using_mini = False
         self.reader_voice_combos = {}
         for gender, choices in VOICE_CHOICES.items():
             row = QHBoxLayout()
@@ -741,6 +757,8 @@ class PageVoiceInput(QWidget):
             row.addWidget(label)
             row.addWidget(combo, 1)
             voices.addLayout(row)
+        self.reader_engine.currentIndexChanged.connect(self._reader_engine_changed)
+        self._sync_reader_engine()
         right_column = QVBoxLayout()
         right_column.setSpacing(PAGE_ROW_GAP)
         right_column.addWidget(voice_card)
@@ -792,7 +810,38 @@ class PageVoiceInput(QWidget):
         self._theme_titles.append(lbl)
         return lbl
 
+    def _install_reader_mini(self):
+        try:
+            os.startfile(os.path.join(self._mini_path, "2安装-模型.bat"), arguments="--neutts-only")
+        except OSError:
+            self.log_panel.box.append("请在程序目录运行 2安装-模型.bat 安装朗读模型。")
+
+    def _sync_reader_engine(self):
+        ready = mini_ready(self._mini_path)
+        self.mini_install.setVisible(not ready)
+        self.reader_engine.setItemText(0, "NeuTTS Mini 1" if ready else "自动 · 当前 Qwen3-TTS")
+        self._using_mini = ready and self.reader_engine.currentData() == "auto"
+        choices = MINI_VOICES if self._using_mini else VOICE_CHOICES
+        for gender, combo in self.reader_voice_combos.items():
+            blocked = combo.blockSignals(True)
+            combo.clear()
+            for name, desc in choices[gender].items():
+                combo.addItem(f"{name} · {desc}", name)
+            value = self._qwen_voices[gender]
+            if self._using_mini:
+                value = self._mini_voice if gender == "男" else "mei"
+            combo.setCurrentIndex(max(0, combo.findData(value)))
+            combo.blockSignals(blocked)
+
+    def _reader_engine_changed(self, index):
+        self._sync_reader_engine()
+        self._reader_voice_changed(index)
+
     def _reader_voice_changed(self, _index):
+        if self._using_mini:
+            self._mini_voice = self.reader_voice_combos["男"].currentData()
+        else:
+            self._qwen_voices = {g: c.currentData() for g, c in self.reader_voice_combos.items()}
         if self._prefs_dirty:
             self._prefs_dirty()
 
@@ -800,16 +849,20 @@ class PageVoiceInput(QWidget):
         """写入 user.txt 的语音录入段。"""
         return {
             "model": str(self.combo_model.currentData() or ""),
-            "reader_voices": {gender: combo.currentData() for gender, combo in self.reader_voice_combos.items()},
+            "reader_voices": dict(self._qwen_voices),
+            "reader_engine": self.reader_engine.currentData(),
+            "mini_voice": self._mini_voice,
         }
 
     def apply_settings(self, data: dict):
         """恢复模型及朗读音色。"""
         data = data or {}
-        for gender, combo in self.reader_voice_combos.items():
-            blocked = combo.blockSignals(True)
-            combo.setCurrentIndex(combo.findData(selected_voice(data, gender)))
-            combo.blockSignals(blocked)
+        self._qwen_voices = {g: selected_voice(data, g) for g in VOICE_CHOICES}
+        self._mini_voice = data.get("mini_voice", "wei")
+        blocked = self.reader_engine.blockSignals(True)
+        self.reader_engine.setCurrentIndex(int(data.get("reader_engine") == "qwen"))
+        self.reader_engine.blockSignals(blocked)
+        self._sync_reader_engine()
         if "model" in data:
             key = str(data.get("model") or "")
             idx = self.combo_model.findData(key)
@@ -823,6 +876,7 @@ class PageVoiceInput(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._sync_reader_engine()
         # 从「关于」装完依赖再切回来时，重新探测并更新红字提示
         self.refresh_deps()
         if self._state == "idle":

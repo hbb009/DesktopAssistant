@@ -42,6 +42,6 @@ class FileToolsTests(unittest.TestCase):
     def test_default_menu_order(self):
         self.assertEqual(default_prefs()["ui"]["side_order"], [
             "quick_input", "download", "fast", "shot", "region_rec",
-            "@hdr:assistant", "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit",
+            "@hdr:assistant", "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit", "google_translate",
             "@hdr:tool", "yun", "tz_fx", "prompt", "sub_usage",
         ])

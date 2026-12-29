@@ -1,9 +1,14 @@
 # Desktop Assistant v9.21 - model-related dependencies
 # (screenshot OCR / speech-to-text / voice cloning / image matting)
 # Python 3.10 / 3.11 only.
-# 1) pip install -r requirements.txt
-# 2) pip install -r requirements-models.txt
-# 3) python tools/download_models.py   (downloads weights into model/)
+# Run 2安装-模型.bat after 1安装-组件.bat.
+# pip reads only the main packages. The installer sends each @runtime
+# line to its own interpreter to avoid version conflicts.
+# @runtime whisper numpy>=1.24,<2 faster-whisper>=1.2.1,<2 zhconv>=1.4.2
+# @runtime neutts-mini neutts==2.0.1
+# @runtime qwen-voice qwen-asr==0.0.6 av zhconv
+# @runtime reader-tts qwen-tts==0.1.1
+# @runtime hy-mt2 transformers>=5.6,<6 accelerate sentencepiece
 #
 -c constraints-models.txt
 
@@ -38,7 +43,6 @@ onnxruntime-gpu==1.26.0
 # ---- Manual installs (not covered by this file or download_models.py) ----
 # See README.md, section on manually installed optional components:
 #   AuK              -> model/AuK (auk_base.safetensors, config.yaml) + model/AuK-src/src
-#   Qwen2.5-Omni-3B  -> model/Qwen2.5-Omni-3B (used by AuK)
 #   BiRefNet-general -> model/BiRefNet-general/*.onnx (image matting)
 #   Upscayl          -> model/upscayl/upscayl-bin.exe + models (image upscaling)
 # Note: AuK expects transformers 4.57, while CosyVoice pins transformers==4.51.3.

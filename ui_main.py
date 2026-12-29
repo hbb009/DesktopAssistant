@@ -4704,9 +4704,6 @@ class MainWindow(GlassWindow):
         self._failed_retry_pasted = pasted
         self._failed_retry_url = url
         self._pre_dl_start(plat, url)
-        self._refresh_pre_dl_panels()
-        if not self._failed_retry_url:
-            return ""  # 同步启动失败时，收尾逻辑已显示具体结果
         return "正在强制下载" if pasted else "正在重新下载"
 
     def _pre_dl_start(self, plat: str, url: str):
@@ -4744,71 +4741,54 @@ class MainWindow(GlassWindow):
             self._pre_dl_idle_timer.stop()
         except Exception:
             pass
-        try:
-            # 每条开跑清掉上一次成功标志，避免解析→下载空档误删队
-            page0 = self._pre_dl_page_for(plat, create=True)
-            if page0 is not None:
-                try:
-                    page0._last_download_ok = False
-                    page0._pre_dl_hard_fail = False
-                except Exception:
-                    pass
-            # 预下载静默后台开跑：不切侧栏主页、不切子 Tab（避免打断用户当前界面）
-            if plat == "qishui" or plat in (
-                "douyin", "bilibili", "youtube", "jimeng", "liblib", "xvideos",
-                "pornhub", "missav", "xcom",
-            ):
+
+        def prepare():
+            if not self._pre_dl_running or self._pre_dl_job is not job:
+                return
+            try:
+                # 每条开跑清掉上一次成功标志，避免解析→下载空档误删队
                 page = self._pre_dl_page_for(plat, create=True)
                 if page is None:
-                    raise RuntimeError("下载页未加载")
-                if hasattr(page, "url_edit"):
-                    page.url_edit.setText(url)
+                    raise RuntimeError(f"下载页未加载：{plat}")
+                page._last_download_ok = False
+                page._pre_dl_hard_fail = False
+                editor = getattr(page, "url_edit", None)
+                if editor is None and plat == "ehentai":
+                    editor = getattr(self.page_gallery, "url_edit", None)
+                if editor is not None:
+                    editor.setText(url)
                 QTimer.singleShot(0, lambda: launch(page))
-            elif plat in ("ehentai", "pixiv", "hitomi", "nhentai"):
-                self._ensure_page("gallery")
-                gal = getattr(self, "page_gallery", None)
-                if gal is None:
-                    raise RuntimeError("图集页未加载")
-                sub = {
-                    "ehentai": getattr(gal, "page_eh", None),
-                    "pixiv": getattr(gal, "page_pixiv", None),
-                    "hitomi": getattr(gal, "page_hitomi", None),
-                    "nhentai": getattr(gal, "page_nhentai", None),
-                }.get(plat)
-                if sub is None:
-                    raise RuntimeError(f"图集子页未加载 {plat}")
-                if hasattr(sub, "url_edit"):
-                    sub.url_edit.setText(url)
-                elif hasattr(gal, "url_edit") and plat == "ehentai":
-                    gal.url_edit.setText(url)
-                QTimer.singleShot(0, lambda: launch(sub))
-            else:
-                raise RuntimeError(f"未知平台 {plat}")
-            # 若子页未立刻报 busy，稍后仍由定时器/超时收口
-            QTimer.singleShot(1500, lambda: self._pre_dl_check_started() if self._pre_dl_job is job else None)
-        except Exception:
-            log.exception("预下载启动失败 platform=%s", plat)
-            if getattr(self, "_failed_retry_url", "") == url:
-                self._pre_dl_finish_current(ok=False)
-                return
-            # 启动失败：移入无法处理，避免反复开跑同一条
-            write_failed = False
-            try:
-                store = getattr(self, "_pre_dl_store", None)
-                if store is not None and not store.move_to_failed(plat, url, finished_at=time.time()):
-                    store.mark_finished()
-            except OSError:
-                write_failed = True
-                self._pause_pre_dl_on_write_error()
-            self._pre_dl_running = False
-            self._pre_dl_current_plat = ""
-            self._pre_dl_current_url = ""
-            self._refresh_pre_dl_panels(plat)
-            if write_failed:
-                return
-            self._show_pre_dl_switch_toast(
-                "无法处理", hint="无法启动", err=1, accent="err", stay=1800,
-            )
+                # 若子页未立刻报 busy，稍后仍由定时器/超时收口
+                QTimer.singleShot(1500, lambda: self._pre_dl_check_started() if self._pre_dl_job is job else None)
+            except Exception:
+                log.exception("预下载启动失败 platform=%s", plat)
+                if getattr(self, "_failed_retry_url", "") == url:
+                    self._pre_dl_finish_current(ok=False)
+                    return
+                # 启动失败：移入无法处理，避免反复开跑同一条
+                write_failed = False
+                try:
+                    store = getattr(self, "_pre_dl_store", None)
+                    if store is not None and not store.move_to_failed(plat, url, finished_at=time.time()):
+                        store.mark_finished()
+                except OSError:
+                    write_failed = True
+                    self._pause_pre_dl_on_write_error()
+                self._pre_dl_running = False
+                self._pre_dl_current_plat = ""
+                self._pre_dl_current_url = ""
+                self._refresh_pre_dl_panels(plat)
+                if write_failed:
+                    return
+                self._show_pre_dl_switch_toast(
+                    "无法处理", hint="无法启动", err=1, accent="err", stay=1800,
+                )
+
+        if getattr(self, "_failed_retry_url", "") == url:
+            # 先占用下载任务并绘制重试状态，再按需创建平台页。
+            QTimer.singleShot(0, prepare)
+        else:
+            prepare()
 
     def _pre_dl_check_started(self):
         """启动后仍完全空闲 → 再给一段时间；仍无活动才按失败收口。"""

@@ -875,7 +875,7 @@ def transcribe_prompt_wav(path: str, cancel_flag=None) -> str:
     if not whisper_available():
         raise RuntimeError(
             "未安装 faster-whisper，无法识别原声文案。\n"
-            "请退出程序后运行「1安装-组件.bat」修复语音转写运行环境。"
+            "请退出程序后运行「2安装-模型.bat」修复语音转写运行环境。"
         )
     audio, sr = load_wav_float32(path)
     if audio is None or int(sr or 0) <= 0:

@@ -1,4 +1,5 @@
 """Google 免费网页翻译，编辑和选择范围均使用 Qt 文档坐标。"""
+from styles.action_buttons import mark_action
 from collections import deque
 from pathlib import Path
 from time import monotonic
@@ -177,6 +178,8 @@ class PageGoogleTranslate(QWidget):
 
         self.btn_tr_zh = button("译为中文", lambda: self._start("en-zh"), True)
         self.btn_tr_en = button("译为英文", lambda: self._start("zh-en"), True)
+        mark_action(self.btn_tr_zh)
+        mark_action(self.btn_tr_en)
         self.cancel = button("取消翻译", self._cancel)
         self.cancel.hide()
         self.open_web = button("打开网页版", self._open_web)
@@ -184,6 +187,8 @@ class PageGoogleTranslate(QWidget):
         self.open_web.hide()
         tools.addSpacing(6)
         self.paste = button("粘贴", self._paste)
+        QApplication.clipboard().dataChanged.connect(self._sync_paste)
+        self._sync_paste()
         self.copy = button("复制全文", self._copy)
         self.wrap = QCheckBox("自动换行")
         self.wrap.setChecked(True)
@@ -331,6 +336,10 @@ class PageGoogleTranslate(QWidget):
     def _copy(self):
         QApplication.clipboard().setText(self._source())
         self._message("已复制选中文字。" if self.editor.textCursor().hasSelection() else "已复制全文。")
+
+    def _sync_paste(self):
+        mime = QApplication.clipboard().mimeData()
+        self.paste.setEnabled(bool(mime and mime.hasText()))
 
     def _paste(self):
         self.editor.paste()

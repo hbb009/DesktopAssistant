@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from styles.action_buttons import mark_action
 import json
 import math
 import os
@@ -2884,9 +2885,8 @@ class _PromptSheet(QWidget):
         right_lay = QHBoxLayout(right_foot)
         right_lay.setContentsMargins(0, 0, 0, 0)
         right_lay.setSpacing(6)
-        # 右侧：跳转完整提示词 + 历史
+        # 右侧：操作历史
         right_foot.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        right_lay.addWidget(self._make_full_action_btn("jump"), 0)
         hist_mid = QWidget()
         hist_mid.setAttribute(Qt.WA_StyledBackground, True)
         hist_mid.setStyleSheet("background:transparent;border:none;")
@@ -4599,193 +4599,69 @@ class _PromptSheet(QWidget):
             btn.setIcon(_freeze_icon(frozen, _PASTE_ICON, ico))
 
     def _make_full_prompt_section(self) -> QWidget:
-        wrap = _PromptSection(self, "full")
+        wrap = self._full_wrap = _PromptSection(self, "full")
         wrap.setObjectName("PromptFullSection")
-        wrap.setAttribute(Qt.WA_StyledBackground, True)
         wrap.setStyleSheet("background:transparent;border:none;")
         root = QVBoxLayout(wrap)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(PAGE_ROW_GAP)
+        root.setSpacing(6)
         root.setAlignment(Qt.AlignTop)
-
-        cols = QWidget()
-        cols.setObjectName("PromptFullCols")
-        cols.setAttribute(Qt.WA_StyledBackground, True)
-        cols.setStyleSheet("background:transparent;border:none;")
-        cols.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        col_lay = QHBoxLayout(cols)
-        col_lay.setContentsMargins(0, 0, 0, 0)
-        col_lay.setSpacing(PAGE_COLUMN_GAP)
-
-        def _one_col(tint: str, key: str, ph: str, lang: str):
-            col = QWidget()
-            col.setAttribute(Qt.WA_StyledBackground, True)
-            col.setStyleSheet("background:transparent;border:none;")
-            col.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            v = QVBoxLayout(col)
-            v.setContentsMargins(0, 0, 0, 0)
-            v.setSpacing(6)
-            bar, title_lab = self._make_full_col_bar(lang)
-            edit = self._make_edit(tint, key, ph, persist=False)
-            edit.setReadOnly(True)
-            edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            edit._after_fit = lambda: self._sync_full_prompt_layout()
-            v.addWidget(bar, 0)
-            v.addWidget(edit, 0)
-            return col, edit, bar, title_lab
-
-        # 左右对调：英(绿)在左、中(蓝)在右；色随内容走
-        # 标题：完整提示词 + 状态；开关；复制按钮（只复制这一栏）
-        en_col, edit_en, bar_en, lab_en = _one_col(
-            "green", "full_en", "英文完整提示词", "en"
-        )
-        zh_col, edit_zh, bar_zh, lab_zh = _one_col(
-            "blue", "full_zh", "中文完整提示词", "zh"
-        )
-        self._full_prompt_zh = edit_zh
-        self._full_prompt_en = edit_en
-        self._full_prompt = edit_zh
-        self._full_col_zh = zh_col
-        self._full_col_en = en_col
-        self._full_prompt_bars = (bar_en, bar_zh)
-        self._full_prompt_labs = {"en": lab_en, "zh": lab_zh}
-        self._full_prompt_bar = bar_en
-        self._full_prompt_lab = lab_en
-        self._full_cols = cols
-        self._full_wrap = wrap
-        self._full_parts_sig_zh = None
-        self._full_parts_sig_en = None
-
-        col_lay.addWidget(en_col, 1)
-        col_lay.addWidget(zh_col, 1)
-        root.addWidget(cols, 0)
+        bar = self._full_prompt_bar = QFrame()
+        bar.setFixedHeight(_COPY_H)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(6, 0, 0, 0)
+        row.setSpacing(6)
+        self._full_prompt_lab = QLabel("提示词")
+        row.addWidget(self._full_prompt_lab)
+        self.lbl_tr_status = QLabel()
+        self.lbl_tr_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        row.addWidget(self.lbl_tr_status, 1)
+        self.btn_tr_zh = QPushButton("转中文")
+        self.btn_tr_en = QPushButton("转英文")
+        self.btn_copy_prompt = QPushButton("复制")
+        for button in (self.btn_tr_zh, self.btn_tr_en, self.btn_copy_prompt):
+            button.setObjectName("PromptFullAct")
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setEnabled(False)
+            row.addWidget(button)
+        self.btn_tr_zh.clicked.connect(lambda: self._convert_prompt("zh"))
+        self.btn_tr_en.clicked.connect(lambda: self._convert_prompt("en"))
+        self.btn_copy_prompt.clicked.connect(self._copy_prompt)
+        root.addWidget(bar)
+        edit = self._full_prompt = self._make_edit("blue", "full", "提示词", persist=False)
+        edit.setReadOnly(True)
+        edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        edit._after_fit = self._sync_full_prompt_layout
+        root.addWidget(edit)
+        self._preview_source = ()
+        self._output_lang = ""
+        self._full_parts_sig = None
         self._style_full_title_bar()
         QTimer.singleShot(0, self._refresh_full_prompt)
         return wrap
 
-    def _make_full_col_bar(self, lang: str):
-        """一列标题：完整提示词 + 状态，翻译开关，复制按钮。"""
-        lang = "en" if lang == "en" else "zh"
-        bar = QFrame()
-        bar.setObjectName(f"PromptFullBar_{lang}")
-        bar.setFrameShape(QFrame.NoFrame)
-        bar.setAttribute(Qt.WA_StyledBackground, True)
-        bar.setAutoFillBackground(True)
-        bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        bar.setFixedHeight(_COPY_H)
-        lay = QHBoxLayout(bar)
-        lay.setContentsMargins(10, 0, 10, 0)
-        lay.setSpacing(8)
-        title = QLabel("完整提示词 原文")
-        title.setObjectName(f"PromptFullTitle_{lang}")
-        title.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
-        chk = self._make_translate_lang_chk(lang)
-        copy_btn = self._make_copy_lang_btn(lang)
-        lay.addStretch(1)
-        lay.addWidget(title, 0, Qt.AlignVCenter)
-        lay.addWidget(chk, 0, Qt.AlignVCenter)
-        lay.addWidget(copy_btn, 0, Qt.AlignVCenter)
-        lay.addStretch(1)
-        return bar, title
-
     def _style_full_title_bar(self):
-        bg, fg = _surface(), tk("text")
-        bars = list(getattr(self, "_full_prompt_bars", None) or [])
-        if not bars:
-            one = getattr(self, "_full_prompt_bar", None)
-            if one is not None:
-                bars = [one]
-        for bar in bars:
-            if bar is None:
-                continue
-            oid = bar.objectName() or "PromptFullBar"
-            bar.setStyleSheet(
-                f"QFrame#{oid}{{"
-                f"background:{bg};border:none;border-radius:4px;}}"
-            )
-            bar.setFixedHeight(_COPY_H)
-            pal = bar.palette()
-            pal.setColor(QPalette.Window, QColor(bg))
-            pal.setColor(QPalette.Base, QColor(bg))
-            bar.setPalette(pal)
-        labs_map = getattr(self, "_full_prompt_labs", None) or {}
-        if isinstance(labs_map, dict):
-            labs = list(labs_map.values())
-        else:
-            labs = list(labs_map)
-        if not labs:
-            one = getattr(self, "_full_prompt_lab", None)
-            if one is not None:
-                labs = [one]
-        for lab in labs:
-            if lab is None:
-                continue
-            oid = lab.objectName() or "PromptFullTitle"
-            lab.setStyleSheet(
-                f"QLabel#{oid}{{color:{fg};background:transparent;border:none;"
-                f"font-size:13px;font-weight:700;}}"
-            )
-        for attr in ("btn_copy_en", "btn_copy_zh"):
-            btn = getattr(self, attr, None)
-            if btn is not None:
-                self._style_full_copy_btn(btn)
+        self._full_prompt_lab.setStyleSheet(f"color:{tk('text')};font-size:13px;font-weight:700;")
+        self.lbl_tr_status.setStyleSheet(f"color:{tk('text_dim')};font-size:12px;")
+        for button in (self.btn_tr_zh, self.btn_tr_en, self.btn_copy_prompt):
+            self._style_full_copy_btn(button)
 
     def _sync_full_prompt_layout(self):
-        wrap = getattr(self, "_full_wrap", None)
-        edit_zh = getattr(self, "_full_prompt_zh", None)
-        edit_en = getattr(self, "_full_prompt_en", None)
-        if wrap is None or edit_zh is None or edit_en is None:
-            return
-        if getattr(self, "_syncing_full", False):
+        edit = getattr(self, "_full_prompt", None)
+        if edit is None or getattr(self, "_syncing_full", False):
             return
         self._syncing_full = True
         try:
-            # 两列由等权布局分配宽度，避免固定宽度反过来撑住滚动区。
-            signature = tuple(
-                (ed.viewport().width(), ed.document().revision(), ed.font().toString(),
-                 ed.height() - ed.viewport().height(), ed.document().documentMargin())
-                for ed in (edit_zh, edit_en)
-            )
+            signature = (edit.viewport().width(), edit.document().revision(), edit.font().toString(),
+                         edit.height() - edit.viewport().height(), edit.document().documentMargin())
             cached = getattr(self, "_full_height_cache", None)
-            if cached is not None and cached[0] == signature:
-                h = cached[1]
-            else:
-                h = max(
-                    self._full_prompt_needed_h(edit_zh),
-                    self._full_prompt_needed_h(edit_en),
-                )
-                self._full_height_cache = (signature, h)
-            edit_zh.apply_height(h)
-            edit_en.apply_height(h)
-            cols = getattr(self, "_full_cols", None)
-            # 每列自带标题栏：列高 = 标题 + 间距 + 编辑区
-            bar_h = _COPY_H
-            for bar in list(getattr(self, "_full_prompt_bars", None) or []):
-                if bar is not None and int(bar.height() or 0) > 0:
-                    bar_h = max(bar_h, int(bar.height()))
-            block_h = bar_h + 6 + h
-            if cols is not None:
-                cols.setMinimumHeight(block_h)
-                cols.setFixedHeight(block_h)
-            for col in (
-                getattr(self, "_full_col_zh", None),
-                getattr(self, "_full_col_en", None),
-            ):
-                if col is not None:
-                    col.setMinimumHeight(block_h)
-                    col.setFixedHeight(block_h)
-            # 整段最小高度就是双列（标题已在列内）。勿 adjustSize，会把 scroll host 缩矮
-            try:
-                wrap_h = block_h
-                wrap.setMinimumHeight(wrap_h)
-                wrap.updateGeometry()
-                scroll = getattr(self, "_scroll", None)
-                if scroll is not None:
-                    host = scroll.widget()
-                    if host is not None:
-                        host.updateGeometry()
-            except Exception:
-                pass
+            if not cached or cached[0] != signature:
+                self._full_height_cache = (signature, self._full_prompt_needed_h(edit))
+            height = self._full_height_cache[1]
+            edit.apply_height(height)
+            self._full_wrap.setMinimumHeight(self._full_prompt_bar.height() + 6 + height)
+            self._full_wrap.updateGeometry()
         finally:
             self._syncing_full = False
 
@@ -4977,27 +4853,6 @@ class _PromptSheet(QWidget):
                 n += 1
         return n
 
-    def _preview_parts_for_lang(self, lang: str) -> List[Tuple[str, str]]:
-        """按语种从缓存生成完整提示词分段（源文为左侧字段组装）。
-
-        对应语种翻译开关关闭时直接返回源文，不读译缓存。
-        英栏开启时：无效缓存（仍是中文）当作未命中，显示原文并继续排队翻译。
-        """
-        src_parts = self._compose_parts("orig")
-        lang = "en" if lang == "en" else "zh"
-        if not self._translate_lang_is_enabled(lang):
-            return list(src_parts)
-        cache = self._tr_cache_get()
-        out: List[Tuple[str, str]] = []
-        for key, text in src_parts:
-            hit = cache.get((lang, key, text))
-            if hit is not None and self._tr_out_still_source_lang(lang, text, str(hit)):
-                # 脏缓存：删掉，当未译
-                cache.pop((lang, key, text), None)
-                hit = None
-            out.append((key, hit if hit is not None else text))
-        return out
-
     def _invalidate_tr_cache_for_sources(self, src_parts: List[Tuple[str, str]]) -> None:
         """源文变化时丢掉过期缓存项（任意语种）。"""
         cache = self._tr_cache_get()
@@ -5028,9 +4883,8 @@ class _PromptSheet(QWidget):
         try:
             if w.isRunning():
                 w.requestInterruption()
-                if getattr(w, "_google", False):
-                    w.setParent(QApplication.instance())
-                    w.finished.connect(w.deleteLater)
+                w.setParent(QApplication.instance())
+                w.finished.connect(w.deleteLater)
         except Exception:
             pass
 
@@ -5064,22 +4918,9 @@ class _PromptSheet(QWidget):
                 cache[ck] = text
 
     def _start_lang_translate(
-        self, src_parts: List[Tuple[str, str]], lang: str, *, quiet: bool = False,
+        self, src_parts: List[Tuple[str, str]], lang: str,
     ) -> None:
-        """缺译分段送进 opus-MT；中栏=en-zh，英栏=zh-en。该语种开关关闭时不加载。"""
-        lang = "en" if lang == "en" else "zh"
-        if not self._translate_lang_is_enabled(lang):
-            self._tr_status = "off"
-            self._tr_busy_lang = ""
-            if not quiet:
-                tag = "翻译英文" if lang == "en" else "翻译中文"
-                message_box_warn(
-                    self,
-                    "中英翻译",
-                    f"「{tag}」开关未打开。\n\n请先勾选这一栏标题上的开关，再翻译该栏。",
-                )
-            self._update_tr_status_label()
-            return
+        """只翻译本次明确选择的目标语言。"""
         from utils.translate_opus import (
             opus_direction_ready,
             make_translate_worker,
@@ -5171,19 +5012,11 @@ class _PromptSheet(QWidget):
                 cache[ck] = text
             self._tr_worker = None
             self._tr_busy_lang = ""
-            if pending:
-                self._tr_status = "translating"
-                self._full_parts_sig_en = None
-                self._full_parts_sig_zh = None
-                self._refresh_full_prompt()
-                # 稍后重试缺译段（模型偶发退回原文）
-                QTimer.singleShot(400, self._refresh_full_prompt)
+            if pending or len(outs) != len(srcs):
+                self._tr_status = "error:部分文字未能翻译"
             else:
                 self._tr_status = "ready"
-                self._full_parts_sig_en = None
-                self._full_parts_sig_zh = None
-                self._refresh_full_prompt()
-            self._update_translate_switch_tips()
+            self._refresh_full_prompt()
 
         def _err(msg: str, _direction: str, rid=req_id):
             if rid != getattr(self, "_tr_req_id", 0):
@@ -5199,68 +5032,54 @@ class _PromptSheet(QWidget):
 
         worker.finished_ok.connect(_ok)
         worker.finished_err.connect(_err)
+        worker.finished.connect(worker.deleteLater)
         worker.start()
         self._update_tr_status_label()
 
-    def _ensure_dual_translates(self, src_parts: List[Tuple[str, str]]) -> None:
-        """仅对已打开的语种开关填 skip / 排队翻译（一次一个 worker）。"""
-        langs = [L for L in ("en", "zh") if self._translate_lang_is_enabled(L)]
-        if not langs:
-            self._tr_status = "off"
-            self._tr_busy_lang = ""
-            return
-        if self._host_translate_model() == "google-web":
-            host = getattr(self, "_preset_host", None)
-            if host and host.tabs.currentWidget() is not self:
-                return
-            if self._tr_status.startswith("error:"):
-                return
-        for lang in langs:
-            self._purge_invalid_tr_cache(lang)
-            self._seed_skip_cache(src_parts, lang)
-        w = getattr(self, "_tr_worker", None)
-        busy = getattr(self, "_tr_status", "") == "translating"
-        if busy and w is not None:
-            # 线程可能已经退出，但结果信号还在 Qt 队列中。由回调释放任务。
-            return
-        if busy:
-            self._tr_status = ""
-        for lang in langs:
-            if self._lang_missing(src_parts, lang):
-                self._start_lang_translate(src_parts, lang, quiet=True)
-                return
-        self._tr_status = "ready" if src_parts else ""
+    def _reset_prompt_translation(self):
+        self._tr_req_id += 1
+        self._cancel_tr_worker()
+        self._output_lang = ""
+        self._tr_status = "off"
         self._tr_busy_lang = ""
+
+    def _convert_prompt(self, lang):
+        self._refresh_full_prompt()
+        if not self._preview_source or self._tr_worker is not None:
+            return
+        self._output_lang = lang
+        self._purge_invalid_tr_cache(lang)
+        self._seed_skip_cache(self._preview_source, lang)
+        if self._lang_missing(self._preview_source, lang):
+            self._start_lang_translate(self._preview_source, lang)
+        else:
+            self._tr_status = "ready"
+        self._refresh_full_prompt()
 
     def _plain_from_parts(self, parts: List[Tuple[str, str]]) -> str:
         return "\n".join(text for _k, text in parts)
 
     def _refresh_full_prompt(self):
-        edit_zh = getattr(self, "_full_prompt_zh", None)
-        edit_en = getattr(self, "_full_prompt_en", None)
-        if edit_zh is None or edit_en is None:
+        edit = getattr(self, "_full_prompt", None)
+        if edit is None or getattr(self, "_loading", False):
             return
-        if getattr(self, "_loading", False):
-            return
-        src_parts = self._compose_parts("orig")
-        self._invalidate_tr_cache_for_sources(src_parts)
-        self._ensure_dual_translates(src_parts)
-        parts_zh = self._preview_parts_for_lang("zh")
-        parts_en = self._preview_parts_for_lang("en")
-        sig_zh = ("zh", theme.is_dark, tuple(k for k, _t in parts_zh), self._plain_from_parts(parts_zh))
-        sig_en = ("en", theme.is_dark, tuple(k for k, _t in parts_en), self._plain_from_parts(parts_en))
-        if getattr(self, "_full_parts_sig_zh", None) != sig_zh:
-            self._apply_full_prompt_document(edit_zh, parts_zh)
-            self._full_parts_sig_zh = sig_zh
-            self._style_one_edit(edit_zh, "blue")
-        if getattr(self, "_full_parts_sig_en", None) != sig_en:
-            self._apply_full_prompt_document(edit_en, parts_en)
-            self._full_parts_sig_en = sig_en
-            self._style_one_edit(edit_en, "green")
+        source = tuple(self._compose_parts("orig"))
+        if source != self._preview_source:
+            self._reset_prompt_translation()
+            self._preview_source = source
+            self._invalidate_tr_cache_for_sources(source)
+        parts = source
+        if self._output_lang and self._tr_status == "ready":
+            cache = self._tr_cache_get()
+            parts = tuple((k, cache.get((self._output_lang, k, text), text)) for k, text in source)
+        signature = (theme.is_dark, parts)
+        if self._full_parts_sig != signature:
+            self._apply_full_prompt_document(edit, parts)
+            self._full_parts_sig = signature
+            self._style_one_edit(edit, "blue")
+            self._sync_full_prompt_layout()
+            QTimer.singleShot(0, self._sync_full_prompt_layout)
         self._update_tr_status_label()
-        self._sync_full_prompt_layout()
-        # 宽度落定后再算一次（离线文档测高，不依赖 PTE 视口）
-        QTimer.singleShot(0, self._sync_full_prompt_layout)
 
     def _make_order_box(self) -> QFrame:
 
@@ -5416,146 +5235,20 @@ class _PromptSheet(QWidget):
             host._translate_model = model_id
         self._translate_model = model_id
 
-    def _translate_lang_is_enabled(self, lang: str) -> bool:
-        """完整提示词标题上的「英文」/「中文」分开关；默认关，不落盘。"""
-        lang = "en" if lang == "en" else "zh"
-        attr = "_translate_en_enabled" if lang == "en" else "_translate_zh_enabled"
-        host = getattr(self, "_preset_host", None)
-        if host is not None:
-            return bool(getattr(host, attr, False))
-        return bool(getattr(self, attr, False))
-
-    def _translate_is_enabled(self) -> bool:
-        """任一侧翻译开关打开即视为启用（模型列表可交互）。"""
-        return self._translate_lang_is_enabled("en") or self._translate_lang_is_enabled("zh")
-
-    def _set_host_translate_lang_enabled(self, lang: str, on: bool):
-        lang = "en" if lang == "en" else "zh"
-        attr = "_translate_en_enabled" if lang == "en" else "_translate_zh_enabled"
-        on = bool(on)
-        host = getattr(self, "_preset_host", None)
-        if host is not None:
-            setattr(host, attr, on)
-        setattr(self, attr, on)
-        # 兼容旧字段：任一侧开则为 True
-        any_on = self._translate_is_enabled()
-        if host is not None:
-            host._translate_enabled = any_on
-        self._translate_enabled = any_on
-
-    def _make_tr_status_label(self) -> QLabel:
-        lab = QLabel("")
-        lab.setObjectName("PromptTrStatus")
-        lab.setAttribute(Qt.WA_StyledBackground, True)
-        lab.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
-        lab.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        lab.setFixedHeight(_COPY_H)
-        self.lbl_tr_status = lab
-        self._update_tr_status_label()
-        return lab
-
-    def _tr_status_text(self) -> str:
-        if not self._translate_is_enabled():
-            return ""
-        st = str(getattr(self, "_tr_status", "") or "")
-        busy = str(getattr(self, "_tr_busy_lang", "") or "")
-        if st == "translating":
-            tag = "中栏" if busy == "zh" else "英栏"
-            return f"〔{tag} · 翻译中…〕"
-        if st.startswith("error:"):
-            return "〔翻译失败，暂显示原文〕"
-        if st == "missing":
-            return "〔缺少 Hy-MT2〕"
-        if st == "off":
-            return "〔翻译关闭〕"
-        if st == "ready":
-            return ""  # 底栏已去掉状态提示
-        return ""
-
-    def _full_col_status_word(self, lang: str) -> str:
-        """标题状态：关=原文，进行中=翻译中，该栏译完=英文或中文。"""
-        lang = "en" if lang == "en" else "zh"
-        if not self._translate_lang_is_enabled(lang):
-            return "原文"
-        src_parts = self._compose_parts("orig")
-        if not src_parts:
-            return "原文"
-        if not self._lang_missing(src_parts, lang):
-            return "英文" if lang == "en" else "中文"
-        st = str(getattr(self, "_tr_status", "") or "")
-        busy = str(getattr(self, "_tr_busy_lang", "") or "")
-        if st == "missing" or st.startswith("error"):
-            if not busy or busy == lang:
-                return "原文"
-        return "翻译中"
-
-    def _update_full_title_status(self) -> None:
-        labs = getattr(self, "_full_prompt_labs", None) or {}
-        if not isinstance(labs, dict):
+    def _update_tr_status_label(self):
+        if not hasattr(self, "btn_copy_prompt"):
             return
-        for lang, lab in labs.items():
-            if lab is None:
-                continue
-            word = self._full_col_status_word(lang)
-            lab.setText(f"完整提示词 {word}")
-
-    def _update_tr_status_label(self) -> None:
-        self._update_full_title_status()
-        lab = getattr(self, "lbl_tr_status", None)
-        if lab is None:
-            self._update_translate_switch_tips()
-            return
-        lab.setText(self._tr_status_text())
-        lab.setStyleSheet(
-            f"QLabel#PromptTrStatus{{color:{tk('text_dim')};background:transparent;"
-            f"border:none;font-size:12px;padding:0 4px;}}"
-        )
-        self._update_translate_switch_tips()
-
-    def _update_translate_switch_tips(self) -> None:
-        """底栏已无状态标签：把 translating/missing/ready 写到开关 tip。"""
-        st = str(getattr(self, "_tr_status", "") or "")
-        busy = str(getattr(self, "_tr_busy_lang", "") or "")
-        for lang, attr, base in (
-            ("en", "chk_translate_en", "翻译英文：中→英，仅当前会话。"),
-            ("zh", "chk_translate_zh", "翻译中文：英→中，仅当前会话。"),
-        ):
-            chk = getattr(self, attr, None)
-            if chk is None:
-                continue
-            on = self._translate_lang_is_enabled(lang)
-            extra = ""
-            if not on:
-                extra = "（关）"
-            elif st == "translating" and (busy == lang or not busy):
-                extra = "（翻译中…）"
-            elif st == "missing":
-                extra = "（缺少 Hy-MT2）"
-            elif st.startswith("error:"):
-                extra = "（翻译失败）"
-            elif st == "ready" and on:
-                extra = "（已译）"
-            if self._host_translate_model() == "google-web":
-                base += "原文将发送到 Google 翻译网页。"
-            chk.setToolTip(base + extra)
-
-    def _make_copy_lang_btn(self, lang: str) -> QPushButton:
-        """标题上的复制钮：只把这一栏正文放进剪贴板。"""
-        lang = "en" if lang == "en" else "zh"
-        text = "复制英文" if lang == "en" else "复制中文"
-        btn = QPushButton(text)
-        btn.setObjectName(f"PromptFullAct_copy_{lang}")
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setFocusPolicy(Qt.NoFocus)
-        btn.setToolTip("复制这一栏当前显示的完整提示词")
-        self._style_full_copy_btn(btn)
-        if lang == "en":
-            self.btn_copy_en = btn
-            btn.clicked.connect(self._copy_full_en)
-        else:
-            self.btn_copy_zh = btn
-            btn.clicked.connect(self._copy_full_zh)
-        return btn
+        busy = self._tr_status == "translating"
+        available = bool(self._preview_source and self._host_translate_model()) and not busy
+        for button in (self.btn_tr_en, self.btn_tr_zh):
+            button.setEnabled(available)
+        self.btn_copy_prompt.setEnabled(bool(self._full_column_clipboard_text(self._full_prompt)) and not busy)
+        status = "翻译中…" if busy else ""
+        if self._tr_status.startswith("error:"):
+            status = "翻译失败，已保留原文"
+        elif self._tr_status == "missing":
+            status = "本地模型未安装"
+        self.lbl_tr_status.setText(status)
 
     def _style_full_copy_btn(self, btn: QPushButton):
         h = _PromptSheet._hot_colors()
@@ -5580,56 +5273,7 @@ class _PromptSheet(QWidget):
             f"background:{h['press_bg']};border-color:{h['press_bd']};color:{h['press_fg']};}}"
         )
 
-    def _make_full_action_btn(self, kind: str) -> QPushButton:
-        labels = {
-            "jump": "跳转完整提示词",
-        }
-        text = labels.get(kind, kind)
-        btn = QPushButton(text)
-        btn.setObjectName(f"PromptFullAct_{kind}")
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setFocusPolicy(Qt.NoFocus)
-        btn.setFixedHeight(_COPY_H)
-        if kind == "jump":
-            self.btn_jump_full = btn
-            btn.clicked.connect(self._jump_to_full_prompt)
-            self._style_jump_btn(btn)
-            return btn
-        btn.setStyleSheet(self._copy_all_qss())
-        try:
-            need = int(btn.fontMetrics().horizontalAdvance(text) + 40)
-        except Exception:
-            need = 108
-        btn.setFixedWidth(max(need, 100))
-        return btn
-
-    def _style_jump_btn(self, btn: QPushButton = None):
-        """底栏「跳转完整提示词」：蓝底白字。"""
-        btn = btn or getattr(self, "btn_jump_full", None)
-        if btn is None:
-            return
-        text = btn.text() or "跳转完整提示词"
-        bh = _COPY_H
-        try:
-            need = int(btn.fontMetrics().horizontalAdvance(text) + 28)
-        except Exception:
-            need = 148
-        btn.setFixedHeight(bh)
-        btn.setFixedWidth(max(need, 132))
-        name = btn.objectName() or "PromptFullAct_jump"
-        bg, bd, fg = "#006cdb", "#006cdb", "#ffffff"
-        btn.setStyleSheet(
-            f"QPushButton#{name}{{"
-            f"min-height:{bh}px;max-height:{bh}px;"
-            f"padding:0 12px;border-radius:9px;"
-            f"border:1px solid {bd};"
-            f"background:{bg};color:{fg};"
-            f"font-size:13px;font-weight:700;text-align:center;}}"
-            f"QPushButton#{name}:hover{{"
-            f"background:#3b82f6;border-color:#60a5fa;color:{fg};}}"
-            f"QPushButton#{name}:pressed{{"
-            f"background:#1d4ed8;border-color:#1e3a8a;color:{fg};}}"
-        )
+        mark_action(btn)
 
     def _full_column_clipboard_text(self, edit: QPlainTextEdit) -> str:
         """去掉 NBSP 分隔占位，保留真实空行折叠为单空行。"""
@@ -5643,199 +5287,13 @@ class _PromptSheet(QWidget):
                 lines.append(s)
         return "\n".join(lines)
 
-    def _copy_full_zh(self):
-        text = self._full_column_clipboard_text(getattr(self, "_full_prompt_zh", None))
-        if not text.strip():
-            text = self._plain_from_parts(self._preview_parts_for_lang("zh"))
-        if not text.strip():
-            return
-        QApplication.clipboard().setText(_fullwidth_symbols_to_halfwidth(text))
-
-    def _copy_full_en(self):
-        text = self._full_column_clipboard_text(getattr(self, "_full_prompt_en", None))
-        if not text.strip():
-            text = self._plain_from_parts(self._preview_parts_for_lang("en"))
-        if not text.strip():
-            return
-        QApplication.clipboard().setText(_fullwidth_symbols_to_halfwidth(text))
+    def _copy_prompt(self):
+        text = self._full_column_clipboard_text(self._full_prompt)
+        if text:
+            QApplication.clipboard().setText(text)
 
     def _center_full_prompt_in_view(self):
-        """Scroll PromptScroll so「完整提示词」title row sits near vertical center."""
-        target = None
-        for bar in list(getattr(self, "_full_prompt_bars", None) or []):
-            if bar is None:
-                continue
-            try:
-                if bar.isHidden():
-                    continue
-                target = bar
-                break
-            except RuntimeError:
-                continue
-        if target is None:
-            lab = getattr(self, "_full_prompt_lab", None)
-            if lab is not None:
-                try:
-                    lab.objectName()
-                    target = lab
-                except RuntimeError:
-                    target = None
-        if target is None:
-            target = getattr(self, "_full_wrap", None)
-        if target is None:
-            return
-        self._center_widget_in_scroll(target)
-
-    def _jump_to_full_prompt(self):
-        """把「完整提示词」标题滚到滚动区顶部。"""
-        scroll = getattr(self, "_scroll", None)
-        wrap = getattr(self, "_full_wrap", None)
-        if scroll is None or wrap is None:
-            return
-        target = wrap
-        for bar in list(getattr(self, "_full_prompt_bars", None) or []):
-            if bar is not None:
-                target = bar
-                break
-        try:
-            content = scroll.widget()
-            vbar = scroll.verticalScrollBar()
-            if content is None or vbar is None:
-                raise RuntimeError("no scroll")
-            scroll.ensureWidgetVisible(target, 0, 8)
-            y = int(target.mapTo(content, QPoint(0, 0)).y())
-            vbar.setValue(max(0, min(int(vbar.maximum()), y - 4)))
-        except Exception:
-            try:
-                scroll.ensureWidgetVisible(wrap, 0, 24)
-            except Exception:
-                pass
-
-    def _make_translate_lang_chk(self, lang: str) -> QCheckBox:
-        """紧挨复制钮前的语种翻译开关。lang=en→翻译英文；zh→翻译中文。"""
-        lang = "en" if lang == "en" else "zh"
-        tip = (
-            "翻译英文：使用当前翻译方式，仅更新英文完整提示词栏（中→英）；仅当前会话，不写入配置。"
-            if lang == "en"
-            else "翻译中文：使用当前翻译方式，仅更新中文完整提示词栏（英→中）；仅当前会话，不写入配置。"
-        )
-        chk = QCheckBox("")  # 仅开关，文案放 tooltip
-        chk.setObjectName(
-            "PromptTranslateEn" if lang == "en" else "PromptTranslateZh"
-        )
-        chk.setFocusPolicy(Qt.NoFocus)
-        chk.setCursor(Qt.PointingHandCursor)
-        chk.setFixedHeight(_COPY_H)
-        chk.setToolTip(tip)
-        if lang == "en":
-            self.chk_translate_en = chk
-            # clicked(bool) 在嵌入复合按钮时比 toggled 更稳（避免样式/同步吞掉）
-            chk.clicked.connect(self._on_translate_en_toggled)
-        else:
-            self.chk_translate_zh = chk
-            chk.clicked.connect(self._on_translate_zh_toggled)
-        self._style_translate_lang_chk(chk)
-        # 初始同步在两者都建好后由 _sync_translate_enable_chk 统一做
-        return chk
-
-    def _tr_check_mark_url(self) -> str:
-        """勾选指示器白色对勾 SVG（QSS image:url，正斜杠）。"""
-        import os
-        import sys
-        try:
-            from utils.app_paths import resource_root
-            base = resource_root()
-        except Exception:
-            base = getattr(sys, "_MEIPASS", None)
-            if not base:
-                base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return os.path.join(base, "assets", "check_mark_white.svg").replace("\\", "/")
-
-    def _style_translate_lang_chk(self, chk: QCheckBox = None):
-        """底部翻译开关：未选=描边空框；已选=强调色底 + 白色对勾（勿只填纯色块）。"""
-        targets = []
-        if chk is not None:
-            targets = [chk]
-        else:
-            for attr in ("chk_translate_en", "chk_translate_zh"):
-                w = getattr(self, attr, None)
-                if w is not None:
-                    targets.append(w)
-        mark = self._tr_check_mark_url()
-        for w in targets:
-            oid = w.objectName() or "PromptTranslateLang"
-            bd = tk("border")
-            bg = tk("input_bg")
-            acc = tk("accent")
-            # 一旦写了 indicator 的 background/border，原生勾消失；
-            # checked 必须显式 image 对勾，否则只剩一整块强调色。
-            w.setStyleSheet(
-                f"QCheckBox#{oid}{{"
-                f"color:{tk('text')};background:transparent;border:none;"
-                f"spacing:0;padding:0;margin:0;}}"
-                f"QCheckBox#{oid}::indicator{{"
-                f"width:15px;height:15px;border-radius:3px;"
-                f"border:1px solid {bd};background:{bg};image:none;}}"
-                f"QCheckBox#{oid}::indicator:hover{{"
-                f"border-color:{acc};}}"
-                f"QCheckBox#{oid}::indicator:checked{{"
-                f"background:{acc};border-color:{acc};"
-                f"image:url({mark});}}"
-                f"QCheckBox#{oid}::indicator:checked:hover{{"
-                f"background:{acc};border-color:{acc};"
-                f"image:url({mark});}}"
-            )
-
-    def _style_translate_enable_chk(self):
-        """restyle 兼容名 → 刷新两侧开关样式。"""
-        self._style_translate_lang_chk(None)
-
-    def _sync_translate_enable_chk(self):
-        """同步两侧开关勾选态；任一侧开则启用模型列表。"""
-        for lang, attr in (("en", "chk_translate_en"), ("zh", "chk_translate_zh")):
-            chk = getattr(self, attr, None)
-            if chk is None:
-                continue
-            on = self._translate_lang_is_enabled(lang)
-            chk.blockSignals(True)
-            try:
-                chk.setChecked(on)
-            finally:
-                chk.blockSignals(False)
-        combo = getattr(self, "cmb_translate_model", None)
-        if combo is not None:
-            models_ok = any(combo.itemData(i) for i in range(combo.count()))
-            combo.setEnabled(models_ok)
-
-    def _on_translate_lang_toggled(self, lang: str, checked: bool):
-        """仅当前会话生效，不写入 user.txt；只影响对应栏。"""
-        lang = "en" if lang == "en" else "zh"
-        on = bool(checked)
-        self._set_host_translate_lang_enabled(lang, on)
-        if self._translate_lang_is_enabled(lang) != on:
-            self._set_host_translate_lang_enabled(lang, on)
-        self._cancel_tr_worker()
-        self._tr_req_id = int(getattr(self, "_tr_req_id", 0) or 0) + 1
-        self._tr_status = "" if self._translate_is_enabled() else "off"
-        self._tr_busy_lang = ""
-        if on:
-            # 打开时清掉该侧脏缓存（曾把中文源文当成英文译文）
-            self._purge_invalid_tr_cache(lang)
-        self._full_parts_sig_en = None
-        self._full_parts_sig_zh = None
-        self._sync_translate_enable_chk()
-        self._update_tr_status_label()
-        self._update_translate_switch_tips()
-        self._refresh_full_prompt()
-        if on:
-            # 再踢一次，避免首帧 worker 未起
-            QTimer.singleShot(0, self._refresh_full_prompt)
-
-    def _on_translate_en_toggled(self, checked: bool):
-        self._on_translate_lang_toggled("en", checked)
-
-    def _on_translate_zh_toggled(self, checked: bool):
-        self._on_translate_lang_toggled("zh", checked)
+        self._center_widget_in_scroll(self._full_prompt_bar)
 
     def _make_translate_model_combo(self) -> QComboBox:
         combo = QComboBox()
@@ -5846,7 +5304,7 @@ class _PromptSheet(QWidget):
         combo.setMaximumWidth(150)
         combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         combo.setToolTip(
-            "Hy-MT2 在本机翻译。选择 Google 网页并开启翻译后，提示词将发送到 Google 并自动回填。"
+            "Hy-MT2 在本机翻译。选择 Google 网页并点击转中文或转英文后，提示词将发送到 Google 并自动回填。"
         )
         self.cmb_translate_model = combo
         combo.currentIndexChanged.connect(self._on_translate_model_changed)
@@ -5902,7 +5360,6 @@ class _PromptSheet(QWidget):
                     self._set_host_translate_model(str(chosen))
         finally:
             combo.blockSignals(False)
-        self._sync_translate_enable_chk()
 
     def _on_translate_model_changed(self, _index: int):
         combo = getattr(self, "cmb_translate_model", None)
@@ -5914,39 +5371,12 @@ class _PromptSheet(QWidget):
             for i in range(host.tabs.count()):
                 sheet = host.tabs.widget(i)
                 if sheet is not self and isinstance(sheet, _PromptSheet):
-                    sheet._cancel_tr_worker()
-                    sheet._tr_req_id += 1
-                    sheet._tr_status = ""
+                    sheet._reset_prompt_translation()
         self._set_host_translate_model(str(mid or ""))
-        self._cancel_tr_worker()
-        self._tr_req_id = int(getattr(self, "_tr_req_id", 0) or 0) + 1
+        self._reset_prompt_translation()
         self._tr_cache = {}
-        self._tr_status = "" if self._translate_is_enabled() else "off"
-        self._full_parts_sig_zh = None
-        self._full_parts_sig_en = None
         self._refresh_full_prompt()
         self._schedule_persist()
-
-    def _make_copy_all_btn(self, side: str) -> QPushButton:
-        # 不用 apply_mini_button：全局 kind=mini 易限制宽度，中文左右被裁
-        btn = QPushButton("复制全部")
-        btn.setFocusPolicy(Qt.NoFocus)
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        btn.setFixedHeight(_COPY_H)
-        btn.setStyleSheet(self._copy_all_qss())
-        try:
-            need = int(btn.fontMetrics().horizontalAdvance("复制全部") + 40)
-        except Exception:
-            need = 108
-        btn.setFixedWidth(max(need, 100))
-        if side == "orig":
-            self.btn_copy_orig = btn
-            btn.clicked.connect(lambda: self._copy_side("orig"))
-        else:
-            self.btn_copy_new = btn
-            btn.clicked.connect(lambda: self._copy_side("new"))
-        return btn
 
     def _make_hist_btn(self, kind: str) -> QPushButton:
         btn = QPushButton()
@@ -6070,25 +5500,6 @@ class _PromptSheet(QWidget):
             f"background:{h['hover_bg']};border-color:{h['hover_bd']};color:{h['hover_fg']};}}"
             f"QPushButton:pressed{{"
             f"background:{h['press_bg']};border-color:{h['press_bd']};color:{h['press_fg']};}}"
-        )
-
-    @staticmethod
-    def _copy_all_qss() -> str:
-        h = _PromptSheet._hot_colors()
-        return (
-            f"QPushButton{{"
-            f"min-height:{_COPY_H}px;max-height:{_COPY_H}px;"
-            f"padding:0 18px;border-radius:6px;"
-            f"border:1px solid {tk('border')};"
-            f"background:{tk('input_bg')};color:{tk('text')};"
-            f"font-size:13px;font-weight:700;text-align:center;}}"
-            f"QPushButton:hover{{"
-            f"background:{h['hover_bg']};border-color:{h['hover_bd']};color:{h['hover_fg']};}}"
-            f"QPushButton:pressed{{"
-            f"background:{h['press_bg']};border-color:{h['press_bd']};color:{h['press_fg']};}}"
-            f"QPushButton:disabled{{"
-            f"background:{tk('accent_dis')};border-color:{tk('border')};"
-            f"color:{tk('text_dim')};}}"
         )
 
     def _style_pick_btn(self, btn: QPushButton):
@@ -6338,19 +5749,11 @@ class _PromptSheet(QWidget):
             self._style_xfer_btn(b)
         for b in self._paste_btns:
             self._style_paste_btn(b)
-        self._style_jump_btn()
-        zh = getattr(self, "_full_prompt_zh", None)
-        en = getattr(self, "_full_prompt_en", None)
-        if zh is not None:
-            self._style_one_edit(zh, "blue")
-        if en is not None:
-            self._style_one_edit(en, "green")
+        self._style_one_edit(self._full_prompt, "blue")
         self._style_full_title_bar()
         self._refresh_full_prompt()
         self._update_tr_status_label()
         self._style_translate_combo()
-        self._style_translate_enable_chk()
-        self._sync_translate_enable_chk()
         for attr in ("btn_undo", "btn_redo"):
             btn = getattr(self, attr, None)
             if btn is not None:
@@ -6408,7 +5811,6 @@ class _PromptSheet(QWidget):
                 self._apply_lock_visual(key)
             else:
                 self._place_lock_veil(key)
-        self._sync_translate_enable_chk()
         self._reload_translate_model_combo()
         self._refresh_full_prompt()
         self._update_tr_status_label()
@@ -7214,13 +6616,6 @@ class _PromptSheet(QWidget):
                 parts.append(text)
         return "\n".join(parts)
 
-    def _copy_side(self, side: str):
-        # 兼容：orig→中栏，其它→英栏
-        if side == "orig":
-            self._copy_full_zh()
-        else:
-            self._copy_full_en()
-
     def _snapshot(self) -> dict:
         return {
             "orig": self._side_values("orig"),
@@ -7654,12 +7049,8 @@ class PagePromptEditor(QWidget):
         self._h3_expanded: Dict[str, bool] = {}
         self._tab_rename_index = -1
         self._tab_filter_on = False
-        # 完整提示词翻译模型（双栏常显，无 full_lang 切换）
+        # 只保存翻译模型，点击转换按钮时才发起请求。
         self._translate_model = ""
-        # 翻译分开关：默认关且不落盘，避免进页/启动就加载 opus-MT
-        self._translate_enabled = False  # 兼容：任一侧开则为 True
-        self._translate_en_enabled = False
-        self._translate_zh_enabled = False
         self._last_applied_pages = []  # guard against empty export after failed restore
 
         root = QVBoxLayout(self)
@@ -8189,10 +7580,6 @@ class PagePromptEditor(QWidget):
         if not mid and _opus_mt_bundle_ready():
             mid = _OPUS_MT_BUNDLE_ID
         self._translate_model = mid
-        # 翻译开关不读 user.txt、不恢复：每次进页/启动一律关（会话内可再打开）
-        self._translate_enabled = False
-        self._translate_en_enabled = False
-        self._translate_zh_enabled = False
         # 旧版 user.txt 里的 preset_mru 忽略：顺序以 提示词分类.txt 为准
         self._loading = True
         self.tabs.blockSignals(True)

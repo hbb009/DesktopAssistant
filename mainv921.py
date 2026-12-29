@@ -303,6 +303,7 @@ from PyQt5.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QTimer
 from PyQt5.QtWidgets import QApplication, QDialog, QMenu
 from ui_main import MainWindow
 from utils.scroll_layout import reserve_vertical_scrollbar
+from styles.action_buttons import stable_scroll_button
 
 
 class _ApplicationUiFilter(QObject):
@@ -314,9 +315,10 @@ class _ApplicationUiFilter(QObject):
     def eventFilter(self, obj, event):
         kind = event.type()
         if kind == QEvent.ToolTip:
-            return True
+            return not bool(obj.property("showFullPath"))
         if kind == QEvent.Show:
             reserve_vertical_scrollbar(obj)
+            stable_scroll_button(obj)
         if kind == QEvent.Show and isinstance(obj, (QDialog, QMenu)) and obj.parentWidget() is None:
             sheet = getattr(QApplication.instance(), "_assistant_sheet", "")
             if sheet and not getattr(obj, "_assistant_popup", False):

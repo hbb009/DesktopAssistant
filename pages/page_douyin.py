@@ -14,6 +14,7 @@
 #       阉割了 images[i].video，6 格全被当成静图。现 A/B/C 并发，合并每格视频轨，
 #       有真实视频流的格子产出「视频」卡，纯静图仍为「图片」卡。
 
+from styles.action_buttons import mark_action
 import warnings, urllib3
 warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
 
@@ -2972,6 +2973,7 @@ class PageDouyin(QWidget):
         self.btn_open_dir.setEnabled(True)
         self.btn_all.clicked.connect(self._select_all)
         self.btn_none.clicked.connect(self._deselect_all)
+        mark_action(self.btn_dl_sel)
         self.btn_dl_sel.clicked.connect(self._download_selected)
         self.btn_open_dir.clicked.connect(self._open_save_dir)
         root.addLayout(media_head)
@@ -3200,6 +3202,7 @@ class PageDouyin(QWidget):
         """
         self._batch_emit_gen = batch_signal_gen(self)
         self._nav_busy = bool(active)
+        self._sync_download_choice()
         if not active:
             try:
                 self.nav_progress.emit(False, 0, "")
@@ -3425,7 +3428,7 @@ class PageDouyin(QWidget):
         report_download_failure(self)
         self._last_download_ok = False
         self._auto_dl = False
-        self.btn_dl_sel.setEnabled(True)
+        self.btn_dl_sel.setEnabled(False)
         self._set_status("解析失败 ✗", "#ef4444")
         self._log("━" * 40, "err")
         for line in msg.split("\n"):
@@ -3487,8 +3490,10 @@ class PageDouyin(QWidget):
         for item in items:
             card = MediaCard(item)
             self._cards.append(card)
+            card.chk.toggled.connect(self._sync_download_choice)
             self._card_layout.addWidget(card)
         self._card_layout.addStretch(1)
+        self._sync_download_choice()
         self._log(f"显示 {len(items)} 个媒体项", "ok")
 
     def _clear_cards(self):
@@ -3496,6 +3501,10 @@ class PageDouyin(QWidget):
         self.btn_none.setEnabled(False)
         self.btn_dl_sel.setEnabled(False)
         self._show_empty_card()
+
+    def _sync_download_choice(self):
+        self.btn_dl_sel.setEnabled(not self._nav_busy and any(
+            card.is_checked() for card in live(self._cards)))
 
     def _select_all(self):
         for c in live(self._cards): c.chk.setChecked(True)

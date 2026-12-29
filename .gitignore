@@ -39,5 +39,7 @@ docs/_draft_*.md
 !assets/quick_input/wubi.dict.yaml.gz
 *.bak
 *.bak_*
+*.bak-*
+*.bak.*
 *.pyw.bak*
 # NOTE: assets/ (qss/icons/guides) and docs/提示词分类.txt are needed at runtime -> tracked

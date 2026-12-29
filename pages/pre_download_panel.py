@@ -371,6 +371,14 @@ def _new_export_card_path(label: str) -> str:
 def write_section_card(queues, plat, lines):
     """先原子写入记录卡，成功后只从待提交副本移除已转出行。"""
     lab = _EXPORT_CARD_NAME.get(plat, _SECTION_LABELS[plat])
+    path = write_queue_card(lab, lines)
+    exported = set(lines)
+    for source in (_OTHER_PLATFORMS if plat == "other" else (plat,)):
+        queues[source] = [line for line in queues[source] if line not in exported]
+    return path
+
+
+def write_queue_card(lab, lines):
     path = _new_export_card_path(lab)
     body = "\n".join(lines) + "\n"
     tmp = path + ".tmp"
@@ -382,9 +390,6 @@ def write_section_card(queues, plat, lines):
         except Exception:
             pass
     os.replace(tmp, path)
-    exported = set(lines)
-    for source in (_OTHER_PLATFORMS if plat == "other" else (plat,)):
-        queues[source] = [line for line in queues[source] if line not in exported]
     return path
 
 
@@ -430,7 +435,8 @@ def open_pre_process_file_dialog(
             )
         )
 
-    if section is not None and section not in _SECTION_KEYS:
+    flat = section == "all"
+    if not flat and section is not None and section not in _SECTION_KEYS:
         raise ValueError(section)
 
     def _classify_pre(line: str) -> str:
@@ -456,7 +462,7 @@ def open_pre_process_file_dialog(
         minimum_size=(560, 420),
         size_key="preprocess",
         classify=_classify_pre,
-        hint=("每行一条，只修改当前分类。" if section else
+        hint=("每行一条，按队列顺序处理。" if flat else "每行一条，只修改当前分类。" if section else
               "按「# 平台名」分段，每行一条。「转出」写入记录卡并清空该段。"),
     )
     preview = dlg
@@ -465,6 +471,10 @@ def open_pre_process_file_dialog(
 
     def _refresh_snapshot(store):
         nonlocal initial
+        if flat:
+            initial = list(store.items)
+            preview.setPlainText("\n".join(line for _, line in initial))
+            return
         initial = {k: store.list_platform(k) for k in SECTION_KEYS}
         preview.setPlainText("\n".join(_section_lines(initial, section))
                              if section else _format_sections(initial))
@@ -506,6 +516,28 @@ def open_pre_process_file_dialog(
             message_box_warn(dlg, "保存失败", "无法读取预下载队列，请重新打开窗口。")
             return None
         queues = _draft()
+        if flat:
+            sources = {}
+            for pair in initial:
+                sources.setdefault(pair[1], []).append(pair)
+            edited = []
+            for line in queues["all"]:
+                if line in sources:
+                    edited.extend(sources[line])
+                    continue
+                try:
+                    platform = detect_platform(line)
+                except ValueError:
+                    platform = ""
+                if platform not in SECTION_KEYS:
+                    message_box_warn(dlg, "未识别平台", f"请核对新增链接：{line[:120]}")
+                    return None
+                edited.append((platform, line))
+            try:
+                return _merge_section(initial, edited, store.items)
+            except ValueError as exc:
+                message_box_warn(dlg, "队列已更新", str(exc))
+                return None
         if section:
             # 编辑单页时其余分类沿用原始快照，合并时保留后台变化。
             queues = {**initial, **queues}
@@ -540,7 +572,10 @@ def open_pre_process_file_dialog(
 
     def _save_queues(store, queues, *, notify=True):
         try:
-            if any(store.list_platform(k) != queues[k] for k in SECTION_KEYS):
+            if flat:
+                if queues != store.items:
+                    store.replace_items(queues)
+            elif any(store.list_platform(k) != queues[k] for k in SECTION_KEYS):
                 store.replace_queues(queues)
         except OSError as exc:
             log.exception("预处理队列保存失败")

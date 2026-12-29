@@ -1,4 +1,5 @@
-"""阅读器的 Qwen3-TTS 中文朗读和分段播放。"""
+"""阅读器的 NeuTTS Mini 1 / Qwen3-TTS 中文朗读和分段播放。"""
+from collections import deque
 import json
 import os
 import subprocess
@@ -17,7 +18,7 @@ from utils.idle_unload import IdleUnload
 
 
 
-_FIRST = 32
+_FIRST = 24
 _REST = 96
 _MIN = 16
 _ENDS = '。！？!?…\n'
@@ -35,7 +36,9 @@ def speak_pieces(text, first=_FIRST, rest=_REST):
     for ch in raw:
         buf.append(ch)
         ended = ch in _ENDS or (ch in '；;' and len(buf) >= 12)
-        if ended or len(buf) >= rest:
+        if not bits and len(buf) >= 10 and ch in "，,：:、":
+            ended = True
+        if ended or len(buf) >= (rest if bits else first):
             piece = ''.join(buf).strip()
             if piece:
                 bits.append(piece)
@@ -69,6 +72,34 @@ def speak_pieces(text, first=_FIRST, rest=_REST):
     return merged
 
 
+class _StreamBuffer:
+    """Single producer and one audio callback. Temporary starvation is not EOF."""
+    def __init__(self):
+        self.blocks = deque()
+        self.length = 0
+        self.done = False
+        self.offset = 0
+
+    def append(self, pcm):
+        import numpy as np
+        samples = np.frombuffer(pcm, dtype="<i2")
+        self.length += len(samples)
+        self.blocks.append(samples)
+
+    def read(self, out):
+        pos = 0
+        while self.blocks and pos < len(out):
+            block = self.blocks[0]
+            n = min(len(out) - pos, len(block) - self.offset)
+            out[pos:pos+n] = block[self.offset:self.offset+n]
+            pos += n
+            self.offset += n
+            if self.offset == len(block):
+                self.blocks.popleft()
+                self.offset = 0
+        return pos
+
+
 class _AudioPlay:
     """把模型生成的单声道 PCM 直接送到音频设备。"""
     def __init__(self):
@@ -82,6 +113,12 @@ class _AudioPlay:
         import sounddevice as sd
 
         self.close()
+        if isinstance(pcm, _StreamBuffer):
+            self._buffer = pcm
+            self._stream = sd.OutputStream(samplerate=rate, channels=1, dtype="int16",
+                                           callback=self._fill_stream)
+            self._stream.start()
+            return
         samples = np.frombuffer(pcm, dtype="<i2")
         self._length = len(samples)
         self._position = 0
@@ -100,6 +137,15 @@ class _AudioPlay:
         self._stream = sd.OutputStream(samplerate=rate, channels=1, dtype="int16", callback=fill)
         self._stream.start()
 
+    def _fill_stream(self, out, frames, timing, status):
+        import sounddevice as sd
+        out.fill(0)
+        if self._paused:
+            return
+        self._position += self._buffer.read(out[:, 0])
+        if self._buffer.done and not self._buffer.blocks:
+            raise sd.CallbackStop
+
     def sync(self, paused):
         self._paused = paused
 
@@ -107,6 +153,8 @@ class _AudioPlay:
         return self._stream is None or not self._stream.active
 
     def progress(self):
+        if getattr(self, "_buffer", None) is not None and self._buffer.done:
+            self._length = self._buffer.length
         return self._position / self._length if self._length else None
 
     def close(self):
@@ -116,6 +164,7 @@ class _AudioPlay:
             finally:
                 self._stream.close()
                 self._stream = None
+        self._buffer = None
         self._length = self._position = 0
         self._paused = False
 
@@ -152,6 +201,25 @@ def _model_ready(model):
     return all((model / name).is_file() for name in MODEL_FILES)
 
 
+MINI = "NeuTTS-Mini-1"
+MINI_VOICES = {"男": {"wei": "普通话", "hao": "普通话"}, "女": {"mei": "普通话"}}
+
+
+def mini_ready(root):
+    root = Path(root)
+    directory = root / "model" / MINI
+    if not (root / "runtime/neutts-mini/Scripts/python.exe").is_file():
+        return False
+    try:
+        source = (directory / "ready-v2").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return False
+    if source == "local":
+        return all((directory / name).is_file() for name in (
+            "config.json", "neutts-backbone-q8_0.gguf", "neutts-decoder-q8_0.gguf"))
+    return source == "2.0.1"
+
+
 def resolve_voice(root, gender="男"):
     model = Path(root) / "model" / MODEL
     ready = _model_ready(model)
@@ -161,20 +229,33 @@ def resolve_voice(root, gender="男"):
     except (OSError, ValueError):
         prefs = {}
     settings = prefs.get("voice_input") if isinstance(prefs, dict) else None
+    settings = settings if isinstance(settings, dict) else {}
+    gender = gender or "男"
+    if settings.get("reader_engine") != "qwen" and mini_ready(root):
+        choices = MINI_VOICES[gender]
+        voice = settings.get("mini_voice") if gender == "男" else "mei"
+        return {"ok": True, "error": "", "model_dir": Path(root) / "model" / MINI,
+                "voice": voice if voice in choices else next(iter(choices))}
     return {"ok": ready, "error": "" if ready else "缺少 Qwen3-TTS 模型",
             "model_dir": model, "voice": selected_voice(settings, gender or "男")}
 
 
 def tts_model_label(root=None):
-    return MODEL if _model_ready(Path(root or ".") / "model" / MODEL) else TTS_MISSING
+    cfg = resolve_voice(root or ".")
+    if not cfg["ok"]:
+        return TTS_MISSING
+    return "NeuTTS Mini 1" if cfg["model_dir"].name == MINI else MODEL
 
 
-class _GpuWorker:
+class _ReaderWorker:
     def __init__(self, directory):
-        python = directory.parent.parent / "runtime" / "reader-tts" / "Scripts" / "python.exe"
+        self.directory = directory
+        self.streaming = directory.name == MINI
+        runtime = "neutts-mini" if self.streaming else "reader-tts"
+        python = directory.parent.parent / "runtime" / runtime / "Scripts" / "python.exe"
         if not python.is_file():
-            raise RuntimeError("缺少阅读器推理环境 runtime/reader-tts")
-        script = Path(__file__).with_name("qwen_tts_worker.py")
+            raise RuntimeError(f"缺少阅读器推理环境 runtime/{runtime}")
+        script = Path(__file__).with_name("neutts_worker.py" if self.streaming else "qwen_tts_worker.py")
         self.proc = subprocess.Popen(
             [str(python), "-B", str(script), str(directory)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -185,7 +266,7 @@ class _GpuWorker:
     def response(self):
         line = self.proc.stdout.readline()
         if not line:
-            raise RuntimeError("Qwen3-TTS 推理进程已退出")
+            raise RuntimeError("阅读器推理进程已退出")
         result = json.loads(line)
         if "error" in result:
             raise RuntimeError(result["error"])
@@ -194,11 +275,16 @@ class _GpuWorker:
     def generate(self, text, voice):
         self.proc.stdin.write((json.dumps({"text": text, "voice": voice}) + "\n").encode("ascii"))
         self.proc.stdin.flush()
-        meta = self.response()
-        pcm = self.proc.stdout.read(meta["bytes"])
-        if len(pcm) != meta["bytes"]:
-            raise RuntimeError("朗读音频传输中断")
-        return pcm, meta["rate"]
+        while True:
+            meta = self.response()
+            if meta.get("done"):
+                return
+            pcm = self.proc.stdout.read(meta["bytes"])
+            if len(pcm) != meta["bytes"]:
+                raise RuntimeError("朗读音频传输中断")
+            yield pcm, meta["rate"]
+            if not self.streaming:
+                return
 
     def terminate(self):
         if self.proc.poll() is None:
@@ -218,12 +304,12 @@ class QwenReader:
         self._emit = emit
         self._play = player if player is not None else _AudioPlay()
         self._model = None
-        self._idle = IdleUnload("Qwen3-TTS", self._release_model)
+        self._idle = IdleUnload("Reader-TTS", self._release_model)
         self._q = queue.Queue()
         self._lock = threading.Lock()
         self._paused = False
         self._live = None
-        self._thread = threading.Thread(target=self._loop, name="reader-qwen-tts", daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="reader-tts", daemon=True)
         self._thread.start()
 
     def start(self, text, gen, cfg):
@@ -296,13 +382,15 @@ class QwenReader:
             model.close()
 
     def _say(self, text, gen, cfg):
+        if self._model is not None and self._model.directory != cfg["model_dir"]:
+            self._release_model()
         if self._model is None:
             self._emit(gen, "status", "加载模型…")
             with self._lock:
                 if self._live != gen:
                     return
-                self._model = _GpuWorker(cfg["model_dir"])
-            self._model.response()  # 模型已在指定 GPU 就绪
+                self._model = _ReaderWorker(cfg["model_dir"])
+            self._model.response()
         if self._live != gen:
             return
         self._emit(gen, "status", "合成中…")
@@ -310,16 +398,30 @@ class QwenReader:
             for piece in speak_pieces(text):
                 if self._live != gen:
                     return
-                pcm, rate = self._model.generate(piece, cfg["voice"])
+                blocks = self._model.generate(piece, cfg["voice"])
+                pcm, rate = next(blocks)
+                buffer = None
+                if self._model.streaming:
+                    buffer = _StreamBuffer()
+                    buffer.append(pcm)
                 if not self._wait_for_turn(gen):
+                    if buffer is not None:
+                        self._release_model()
                     return
                 with self._lock:
-                    if self._live != gen:
-                        return
-                    self._play.start(pcm, rate)
-                    self._play.sync(self._paused)
+                    if self._live == gen:
+                        self._play.start(buffer or pcm, rate)
+                        self._play.sync(self._paused)
                 self._emit(gen, "play", piece)
                 self._emit(gen, "status", "朗读中")
+                if buffer is not None:
+                    for block, _ in blocks:
+                        if self._live != gen:
+                            # Discard the interrupted pipe, including unread frames.
+                            self._release_model()
+                            return
+                        buffer.append(block)
+                    buffer.done = True
             self._wait_for_turn(gen)
         finally:
             with self._lock:

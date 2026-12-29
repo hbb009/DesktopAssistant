@@ -1,3 +1,4 @@
+from styles.action_buttons import mark_action
 import ctypes
 from pathlib import Path
 from string import punctuation
@@ -764,6 +765,7 @@ class PageQuickInput(QWidget):
         self.english_mode_name, self.english_mode = add_switch(
             options, "英文", "轻按右 Shift 切换中英文，中文状态下 Shift＋字母临时输入一个英文单词", "右 Shift",
             off_title="中文")
+        self._system_active = False
         self._temporary_english = False
         self.right_shift_tap = False
         self.english_mode.toggled.connect(self._english_changed)
@@ -826,6 +828,10 @@ class PageQuickInput(QWidget):
         self.quick_add.setCursor(Qt.PointingHandCursor)
         self.quick_add.setFocusPolicy(Qt.NoFocus)
         self.quick_add.clicked.connect(self._quick_add_word)
+        mark_action(self.quick_add)
+        self.quick_word.textChanged.connect(self._sync_quick_add)
+        self.quick_word.candidates_changed.connect(self._sync_quick_add)
+        self._sync_quick_add()
         button_row.addWidget(self.quick_word, 1, Qt.AlignVCenter)
         button_row.addWidget(self.quick_add, 0, Qt.AlignVCenter)
         header.addWidget(self.stats_group)
@@ -982,6 +988,16 @@ class PageQuickInput(QWidget):
             switch.update()
 
     def set_system_mode(self, active):
+        # 页内开关可能先于实际启用变亮，侧栏还会重复同步同一次启用。
+        starting = active and not self._system_active
+        self._system_active = active
+        if starting:
+            if self.english_mode.isChecked():
+                self.english_mode.setChecked(False)
+            else:
+                self.right_shift_tap = False
+                self._temporary_english = False
+                self._clear_english()
         self.system_switch.setChecked(active)
         hint = "跨应用输入已开启 · Alt＋· 关闭" if active else "Alt＋· 开启跨应用输入"
         self.system_switch.setToolTip(hint)
@@ -1306,6 +1322,9 @@ class PageQuickInput(QWidget):
         else:
             self.engine.add_custom_word(word, codes)
 
+    def _sync_quick_add(self):
+        self.quick_add.setEnabled(bool(self.quick_word.text().strip() or self.quick_word.code))
+
     def _quick_add_word(self):
         field = self.quick_word
         if field.code:
@@ -1435,6 +1454,7 @@ class PageQuickInput(QWidget):
         def show_problem(text):
             file_note["text"] = text
             file_note["kind"] = "err"
+            add.setEnabled(bool(term.text().strip()))
             drop.set_result(text, "err", text)
             paint_feedback(text, "err")
 
@@ -1451,6 +1471,7 @@ class PageQuickInput(QWidget):
                     note = f"已处理「{name}」。"
             file_note["text"] = note
             file_note["kind"] = kind
+            add.setEnabled(kind == "ok" or bool(term.text().strip()))
             paint_feedback(note, kind)
 
         def use_file(path):
@@ -1496,6 +1517,7 @@ class PageQuickInput(QWidget):
 
         def lookup(text):
             word = text.strip()
+            add.setEnabled(bool(word) or file_note["kind"] == "ok")
             add_codes.set_codes(self._word_codes(word), has_word=bool(word))
             if word:
                 paint_feedback("", "")
@@ -1536,6 +1558,8 @@ class PageQuickInput(QWidget):
         add_codes.problem.connect(lambda text: paint_feedback(text, "err"))
         add = button("保存并关闭", save)
         add.setProperty("primary", True)
+        mark_action(add)
+        add.setEnabled(False)
         add.setProperty("wordAction", True)
         add.setAutoDefault(False)
         buttons = QHBoxLayout()

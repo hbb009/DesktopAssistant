@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """文件阅读。Markdown 按 Obsidian 常用写法排版，纯文本按原样显示，Word 与 PDF 抽出文字。Ctrl+左右 切换同目录同一种文件，F11 全屏，Esc 退出全屏或关闭，Ctrl+O 打开。"""
+from bisect import bisect_right
 import ctypes
 import json
 import os
@@ -741,25 +742,30 @@ def speakable_text(view):
     return text
 
 
-def _plain_char_stream(view, start, end=None):
-    """从 start 起，按 plain_widget 的规则列出每个可见字及其文本框位置。"""
+def _speak_spans(view, start, end=None):
+    """从 start 起，按正文区间记录起点，避免逐字调用 Tk。"""
     start = view.index(start)
     end = view.index(end or 'end-1c')
     if view.compare(start, '>=', end):
-        return []
+        return "", [], []
     try:
         ranges = list(view.tag_ranges('brk'))
     except tk.TclError:
         ranges = []
     chunks = []
+    offsets, anchors = [], []
+    size = 0
     cursor = start
+
     def take(a, b):
-        text = view.get(a, b)
-        off = 0
-        for ch in text:
-            idx = view.index('%s + %dc' % (a, off))
-            chunks.append((idx, ' ' if ch == '\u00a0' else ch))
-            off += 1
+        nonlocal size
+        text = view.get(a, b).replace('\u00a0', ' ')
+        if text:
+            offsets.append(size)
+            anchors.append(a)
+            chunks.append(text)
+            size += len(text)
+
     for i in range(0, len(ranges), 2):
         a, b = str(ranges[i]), str(ranges[i + 1])
         if view.compare(b, '<=', cursor):
@@ -772,34 +778,39 @@ def _plain_char_stream(view, start, end=None):
         if view.compare(b, '>', cursor):
             cursor = b
         if view.compare(cursor, '>=', end):
-            return chunks
+            return "".join(chunks), offsets, anchors
     if view.compare(cursor, '<', end):
         take(cursor, end)
-    return chunks
+    return "".join(chunks), offsets, anchors
 
 
 def locate_speak_ranges(view, start, pieces):
     """把朗读分段对回文本框区间。分段里被收掉的空白在正文里会跳过。"""
     try:
-        stream = _plain_char_stream(view, start)
+        stream, offsets, anchors = _speak_spans(view, start)
     except tk.TclError:
         return [None] * len(pieces or [])
+
+    def index_at(pos, extra=0):
+        k = bisect_right(offsets, pos) - 1
+        return view.index('%s + %dc' % (anchors[k], pos - offsets[k] + extra))
+
     i = 0
     n = len(stream)
-    while i < n and stream[i][1].isspace():
+    while i < n and stream[i].isspace():
         i += 1
     found = []
     for piece in pieces or []:
         piece = piece or ''
-        while i < n and stream[i][1].isspace() and (not piece or not piece[0].isspace()):
+        while i < n and stream[i].isspace() and (not piece or not piece[0].isspace()):
             i += 1
         begin = i
         j = 0
         while j < len(piece) and i < n:
-            pch, sch = piece[j], stream[i][1]
+            pch, sch = piece[j], stream[i]
             if pch.isspace():
                 if sch.isspace():
-                    while i < n and stream[i][1].isspace():
+                    while i < n and stream[i].isspace():
                         i += 1
                 j += 1
                 while j < len(piece) and piece[j].isspace():
@@ -815,9 +826,8 @@ def locate_speak_ranges(view, start, pieces):
         if j < len(piece) or begin >= i:
             found.append(None)
             continue
-        a = stream[begin][0]
-        last = stream[i - 1][0]
-        b = view.index('%s + 1c' % last)
+        a = index_at(begin)
+        b = index_at(i - 1, 1)
         found.append((a, b, piece))
     return found
 
@@ -2505,10 +2515,10 @@ class Reader:
         self._speak_on = True
         self._speak_paused = False
         self._speak_note = '合成中…' if speaker is not None else '加载模型…'
-        self._prepare_speak_ranges(text)
         self._paint_speak_btn()
         self._sync_speak_status()
         self._ensure_cosy().start(text, gen, cfg)
+        self._prepare_speak_ranges(text)
         self._arm_cosy_poll()
 
     def _pause_speak(self):

@@ -1,5 +1,6 @@
 # 目录映射：新建映射、映射记录。嵌在视频处理右列，顶对齐。
 
+from styles.action_buttons import mark_action
 import os
 import subprocess
 import ctypes
@@ -138,6 +139,8 @@ class DirLinkPanel(QWidget):
         row.addWidget(self.cb_admin)
         row.addStretch(1)
         self.btn_run = apply_medium_button(QPushButton("创建映射"))
+        mark_action(self.btn_run)
+        self.btn_run.setEnabled(False)
         self.btn_run.clicked.connect(self._create_link)
         row.addWidget(self.btn_run)
         body_lay.addLayout(row)
@@ -217,6 +220,7 @@ class DirLinkPanel(QWidget):
     def _update_preview(self):
         src = self.src_path.text().strip()
         dst = self.dst_path.text().strip()
+        self.btn_run.setEnabled(bool(src and dst) and os.path.isdir(src) and not os.path.lexists(dst))
         if src and dst:
             self.cmd_preview.setText(f'mklink /D "{dst}" "{src}"')
         else:
@@ -270,6 +274,7 @@ class DirLinkPanel(QWidget):
 
         ok, msg = _run_mklink(dst, src)
         if ok:
+            self._update_preview()
             self.list.addItem(f"创建成功：{msg}")
             self.list.addItem(f"链接：{dst}  →  {src}")
         else:

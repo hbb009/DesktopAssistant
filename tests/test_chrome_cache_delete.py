@@ -590,6 +590,33 @@ class PanelWatchTests(unittest.TestCase):
         self.assertEqual(p.clips, [hd])
         self.assertIsNotNone(p.table.cellWidget(0, 5))
 
+    def test_play_button_tracks_highest_quality_and_busy_state(self):
+        from PyQt5.QtWidgets import QPushButton
+        from unittest.mock import patch
+        p = self.panel
+        p._start_thumbs = lambda *args, **kwargs: None
+        low = self.clip(resolution="320x320")
+        incomplete = self.clip(status="缺 3 片")
+        p._apply_clips([low, incomplete])
+        play = p.table.cellWidget(0, 6).findChild(QPushButton, "PlayClip")
+        with patch.object(p, "extract") as extract:
+            p.buttons()
+            self.assertFalse(play.isEnabled())
+            play.click()
+            extract.assert_not_called()
+            p._apply_clips([low, self.clip()])
+            self.assertTrue(play.isEnabled())
+            p._mode = "export"
+            p.buttons()
+            self.assertFalse(play.isEnabled())
+            p._mode = None
+            p.buttons()
+            self.assertTrue(play.isEnabled())
+            play.click()
+            extract.assert_called_once_with(0, preview=True)
+            p._apply_clips([incomplete, low])
+            self.assertFalse(play.isEnabled())
+
     def test_latest_time_tracks_lower_quality_without_replacing_hd(self):
         from datetime import datetime
         p = self.panel

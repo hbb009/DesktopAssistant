@@ -367,20 +367,14 @@ def _dot_icon(color: str):
 
 
 def _primary_css() -> str:
-    return (
-        "QPushButton{background:@primary;color:white;border:1px solid @edge;"
-        "border-radius:9px;padding:6px 14px;font-size:14px;font-weight:600;}"
-        "QPushButton:hover{background:@primary_hover;}"
-        "QPushButton:pressed{background:#0063c4;}"
-        "QPushButton:disabled{background:@row;color:@disabled;}"
-    )
+    return _paste_css()
 
 
 def _paste_css() -> str:
     return (
         "QPushButton{background:#f79428;color:#402100;border:1px solid #da7610;"
         "border-radius:9px;padding:6px 14px;font-size:14px;font-weight:600;}"
-        "QPushButton:hover{background:#ffab47;}"
+        "QPushButton:enabled:hover{background:#ffab47;}"
         "QPushButton:pressed{background:#e8871d;}"
         "QPushButton:disabled{background:@row;color:@disabled;border-color:@edge;}"
     )
@@ -760,11 +754,11 @@ class PageYun(QWidget):
         who_row.setSpacing(8)
         self.btn_folder = _button("本机数据", _outline_css())
         self.btn_folder.clicked.connect(self._open_folder)
-        self.chk_keep15 = QCheckBox("存放15天")
-        _station_style(self.chk_keep15, "QCheckBox{color:@ink;background:transparent;font-size:13px;}")
-        self.chk_keep15.setEnabled(False)
+        self.chk_keep7 = QCheckBox("存放7天")
+        _station_style(self.chk_keep7, "QCheckBox{color:@ink;background:transparent;font-size:13px;}")
+        self.chk_keep7.setEnabled(False)
         self._saving_retention = False
-        self.chk_keep15.clicked.connect(self._change_retention)
+        self.chk_keep7.clicked.connect(self._change_retention)
         self.who_name = QLabel("正在连接…")
         self.who_name.setWordWrap(True)
         self.who_name.setMinimumWidth(0)
@@ -777,7 +771,7 @@ class PageYun(QWidget):
         self._people_row.setSpacing(6)
         self._people_row.addStretch(1)
         who_row.addWidget(self.btn_folder, 0, Qt.AlignVCenter)
-        who_row.addWidget(self.chk_keep15, 0, Qt.AlignVCenter)
+        who_row.addWidget(self.chk_keep7, 0, Qt.AlignVCenter)
         who_row.addWidget(self.who_name, 1, Qt.AlignVCenter)
         who_row.addWidget(self._people, 0, Qt.AlignRight | Qt.AlignVCenter)
         self.btn_stop = _PowerSwitch()
@@ -861,6 +855,7 @@ class PageYun(QWidget):
         head = QHBoxLayout()
         head.setSpacing(8)
         self.btn_create = _button("创建", _primary_css())
+        self.btn_create.setMinimumWidth(self.btn_create.fontMetrics().horizontalAdvance("已创建") + 36)
         self.btn_create.clicked.connect(self._create_host)
         self.btn_exit_room = _button("退出", _outline_css())
         self.btn_exit_room.clicked.connect(self._stop_announce)
@@ -1116,6 +1111,10 @@ class PageYun(QWidget):
         self.btn_paste = _button("粘贴", _paste_css())
         self.btn_paste.setFixedSize(72, 39)
         self.btn_paste.clicked.connect(self._paste_text)
+        self._posting_text = False
+        self.draft.textChanged.connect(self._sync_text_actions)
+        QApplication.clipboard().dataChanged.connect(self._sync_text_actions)
+        self._sync_text_actions()
         title.setFixedHeight(39)
         head.addWidget(title, 0, Qt.AlignTop)
         head.addSpacing(8)
@@ -1233,6 +1232,8 @@ class PageYun(QWidget):
             button.setIcon(_dot_icon(color))
 
     def _show_gate(self, message: str, connection: str):
+        self._sync_text_actions()
+        self.btn_pick.setEnabled(False)
         self.gate.hide()
         self.home.show()
         self.lbl_gate.setText(message)
@@ -1247,6 +1248,8 @@ class PageYun(QWidget):
             self._say(message)
 
     def _show_home(self):
+        self._sync_text_actions()
+        self.btn_pick.setEnabled(not self._uploading)
         self.gate.hide()
         self.home.show()
         if yun_host.remote_active():
@@ -1563,7 +1566,7 @@ class PageYun(QWidget):
             self.lbl_host_state.setVisible(True)
             return
         self.btn_create.setText("创建")
-        self.btn_create.setEnabled(not self._booting and not self._joining)
+        self.btn_create.setEnabled(not self._booting and not self._joining and not self._uploading)
         self.btn_exit_room.hide()
         self.lbl_host_state.clear()
         self.lbl_host_state.hide()
@@ -1746,6 +1749,8 @@ class PageYun(QWidget):
         else:
             self._stop_announce()
         self._joining = True
+        self._sync_text_actions()
+        self.btn_pick.setEnabled(False)
         self._clear_station_views()
         self._set_create_button()
         self.lbl_connection.setText("正在加入")
@@ -2016,16 +2021,16 @@ class PageYun(QWidget):
 
     def _change_retention(self, enabled):
         if enabled and not _confirm(
-            self, "存放15天",
-            "开启后，本机文件箱和信息箱中已存满15天的文件和信息将自动永久删除，"
+            self, "存放7天",
+            "开启后，本机文件箱和信息箱中已存满7天的文件和信息将自动永久删除，"
             "包括现有内容。写字板不受影响。", "开启并清理",
         ):
-            self.chk_keep15.setChecked(False)
+            self.chk_keep7.setChecked(False)
             return
         self._saving_retention = True
-        self.chk_keep15.setEnabled(False)
+        self.chk_keep7.setEnabled(False)
         self._submit(("retention", enabled, False),
-                     lambda: yun_host.post_json("/api/admin/retention", {"keep15": enabled}))
+                     lambda: yun_host.post_json("/api/admin/retention", {"keep7": enabled}))
 
     def _open_folder(self):
         self._submit(("folder", 0, False), lambda: yun_host.post_json("/api/admin/folder", {}))
@@ -2069,6 +2074,7 @@ class PageYun(QWidget):
             return
         self.panes.setCurrentWidget(self.files_page)
         self._uploading = True
+        self._set_create_button()
         self._hint_timer.stop()
         self.upload_hint.setToolTip("")
         self.upload_hint.setText(f"正在上传 {len(files)} 个文件…")
@@ -2097,6 +2103,13 @@ class PageYun(QWidget):
 
         self._submit(("upload", 0, False), run)
 
+    def _sync_text_actions(self):
+        ready = self._online and not self._posting_text and not self._joining and not self._booting
+        text = self.draft.toPlainText()
+        self.btn_send_text.setEnabled(ready and 0 < len(text) <= 64000 and bool(text.strip()))
+        clipboard = QApplication.clipboard().text() if ready else ""
+        self.btn_paste.setEnabled(ready and 0 < len(clipboard) <= 64000 and bool(clipboard.strip()))
+
     def _send_text(self):
         self._post_text(self.draft.toPlainText(), clear_draft=True)
 
@@ -2104,7 +2117,7 @@ class PageYun(QWidget):
         self._post_text(QApplication.clipboard().text() or "", clear_draft=False)
 
     def _post_text(self, text: str, clear_draft: bool):
-        if not self.btn_send_text.isEnabled():
+        if self._posting_text:
             return
         if not str(text).strip():
             self._note("请先输入信息。" if clear_draft else "剪贴板是空的。")
@@ -2116,8 +2129,8 @@ class PageYun(QWidget):
         if not self._online:
             self._note("中转站还没连上。")
             return
-        self.btn_send_text.setEnabled(False)
-        self.btn_paste.setEnabled(False)
+        self._posting_text = True
+        self._sync_text_actions()
         sent = text if clear_draft else ""
 
         def run():
@@ -2184,8 +2197,8 @@ class PageYun(QWidget):
         if name == "retention":
             self._saving_retention = False
             if self._admin and not yun_host.remote_active():
-                self.chk_keep15.setEnabled(True)
-                self.chk_keep15.setChecked(not token[1] if error else value["keep15"])
+                self.chk_keep7.setEnabled(True)
+                self.chk_keep7.setChecked(not token[1] if error else value["keep7"])
                 if error:
                     self._say(error)
             return
@@ -2260,12 +2273,13 @@ class PageYun(QWidget):
             self._show_gate(error, "等待连接")
         elif name == "upload":
             self._uploading = False
-            self.btn_pick.setEnabled(True)
+            self._set_create_button()
+            self.btn_pick.setEnabled(self._online)
             self.bar.hide()
             self._upload_result("上传失败，悬停查看详情", error)
         elif name == "text":
-            self.btn_send_text.setEnabled(True)
-            self.btn_paste.setEnabled(True)
+            self._posting_text = False
+            self._sync_text_actions()
             self._note(error)
         elif name == "doc":
             self._doc_dirty = True
@@ -2393,7 +2407,7 @@ class PageYun(QWidget):
         self._online = True
         self._admin = me.get("admin") is True
         if not self._saving_retention:
-            self.chk_keep15.setChecked(self._admin and bool(me.get("keep15")))
+            self.chk_keep7.setChecked(self._admin and bool(me.get("keep7")))
         self._show_home()
         guest = yun_host.remote_active()
         if self._admin:
@@ -2445,7 +2459,7 @@ class PageYun(QWidget):
         self.btn_random_avatar.setToolTip("换一个本机头像，已加入的房间会同步")
         self.btn_folder.setVisible(True)
         self.btn_folder.setEnabled(not on)
-        self.chk_keep15.setEnabled(not on and not self._saving_retention)
+        self.chk_keep7.setEnabled(not on and not self._saving_retention)
         self.btn_folder.setToolTip(tip if on else "")
         self.btn_stop.setVisible(True)
         self._sync_power()
@@ -3314,7 +3328,8 @@ class PageYun(QWidget):
 
     def _finish_upload(self, info: dict):
         self._uploading = False
-        self.btn_pick.setEnabled(True)
+        self._set_create_button()
+        self.btn_pick.setEnabled(self._online)
         self.bar.hide()
         failed = info.get("failed") or []
         done = info.get("done", 0)
@@ -3326,8 +3341,8 @@ class PageYun(QWidget):
             self._sync(reset=True)
 
     def _finish_text(self, value: str):
-        self.btn_send_text.setEnabled(True)
-        self.btn_paste.setEnabled(True)
+        self._posting_text = False
+        self._sync_text_actions()
         if value and self.draft.toPlainText() == value:
             self.draft.clear()
         self._note("已添加信息，点击该行可复制。")

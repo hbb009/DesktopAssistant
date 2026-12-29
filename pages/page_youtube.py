@@ -3,6 +3,7 @@
 # 布局对齐抖音：解析与下载卡 → 视频信息区 → 运行日志
 # 引擎：yt-dlp（可选依赖；未安装时给出安装提示，不阻塞其它页面）
 
+from styles.action_buttons import mark_action
 from utils.parse_priority import promote_downloads
 from utils.parse_priority import priority
 from utils import download_media as dm
@@ -2157,6 +2158,7 @@ class PageYoutube(QWidget):
         self.btn_open_dir.setEnabled(True)
         self.btn_all.clicked.connect(self._select_all)
         self.btn_none.clicked.connect(self._deselect_all)
+        mark_action(self.btn_dl_sel)
         self.btn_dl_sel.clicked.connect(self._download_selected)
         self.btn_open_dir.clicked.connect(self._open_save_dir)
         root.addLayout(media_head)
@@ -2809,7 +2811,7 @@ class PageYoutube(QWidget):
         report_download_failure(self)
         self._last_download_ok = False
         self._auto_dl = False
-        self.btn_dl_sel.setEnabled(True)
+        self.btn_dl_sel.setEnabled(False)
         self._set_status("解析失败 ✗", "#ef4444")
         self._reset_quality_cards()
         self._log("━" * 40, "err")

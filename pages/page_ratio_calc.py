@@ -1,6 +1,7 @@
 # pages/page_ratio_calc.py
 # 比例计算：五张独立功能卡，共用页面滚动区。
 
+from styles.action_buttons import mark_action
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QFrame, QButtonGroup, QScrollArea, QSizePolicy, QApplication,
@@ -275,6 +276,11 @@ class PageRatioCalc(QWidget):
         btn_convert.setProperty("role", "primary")
         btn_convert.style().unpolish(btn_convert); btn_convert.style().polish(btn_convert)
         btn_convert.setFixedHeight(40)
+        mark_action(btn_convert)
+        btn_convert.setEnabled(False)
+        self.amount_input.textChanged.connect(lambda text: btn_convert.setEnabled(
+            bool(text.strip().lstrip("-").replace(".", "", 1).isdigit())
+            and text.strip().count("-") <= 1))
         btn_convert.clicked.connect(self._convert_amount)
         self.amount_input.returnPressed.connect(self._convert_amount)
         row_in.addWidget(lbl_small); row_in.addWidget(self.amount_input); row_in.addWidget(btn_convert)
@@ -360,6 +366,9 @@ class PageRatioCalc(QWidget):
         calc_box.addLayout(btn_calc_row)
         btn_eval = QPushButton("计算"); btn_eval.setProperty("role", "primary")
         btn_eval.style().unpolish(btn_eval); btn_eval.style().polish(btn_eval)
+        mark_action(btn_eval)
+        btn_eval.setEnabled(False)
+        self.calc_expr.textChanged.connect(lambda text: btn_eval.setEnabled(bool(text.strip())))
         btn_eval.clicked.connect(self._calc_eval); btn_calc_row.addWidget(btn_eval)
         btn_clear = QPushButton("清空")
         btn_clear.clicked.connect(lambda: (self.calc_expr.clear(), self.calc_result.clear()))

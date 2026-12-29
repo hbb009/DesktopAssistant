@@ -2,6 +2,7 @@
 # 「时区汇率」页面：
 #   左栏为基准时间和世界时钟，右栏为汇率和重量换算，两栏独立滚动。
 
+from styles.action_buttons import mark_action
 import json, os
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from datetime import datetime, timedelta, timezone
@@ -607,6 +608,8 @@ class PageTimezoneFx(QWidget):
         self.btn_now = QPushButton("还原时间")
         self.btn_now.setProperty("role", "primary")
         self._fit_page_btn(self.btn_now)
+        mark_action(self.btn_now)
+        self.btn_now.setEnabled(False)
         self.btn_now.clicked.connect(self._restore_now)
         btn_row.addWidget(self.btn_date, 0)
         btn_row.addWidget(self.btn_now, 0)
@@ -846,6 +849,7 @@ class PageTimezoneFx(QWidget):
         self.btn_fx_refresh.setToolTip("刷新实时汇率")
         self.btn_fx_refresh.setCursor(Qt.PointingHandCursor)
         self._fit_page_btn(self.btn_fx_refresh)
+        mark_action(self.btn_fx_refresh)
         self.btn_fx_refresh.clicked.connect(self._fx_fetch)
         head.addStretch(1)
         head.addWidget(self.btn_fx_refresh)
@@ -1259,6 +1263,7 @@ class PageTimezoneFx(QWidget):
         self._tick()
 
     def _tick(self):
+        self.btn_now.setEnabled(bool(self._offset))
         now_utc = self._display_utc()
         for cc in self._cities:
             cc.apply_utc(now_utc)
@@ -1480,11 +1485,15 @@ class PageTimezoneFx(QWidget):
         return f"{val:.2f}"
 
     def _fx_fetch(self):
+        if not self.btn_fx_refresh.isEnabled():
+            return
+        self.btn_fx_refresh.setEnabled(False)
         self.fx_status.setText("汇率 · 更新中")
         req = QNetworkRequest(QUrl("https://open.er-api.com/v6/latest/CNY"))
         self._nam.get(req)
 
     def _fx_on_response(self, reply):
+        self.btn_fx_refresh.setEnabled(True)
         try:
             data = bytes(reply.readAll()).decode("utf-8")
             obj = json.loads(data)

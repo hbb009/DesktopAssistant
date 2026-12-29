@@ -2,11 +2,12 @@
 # 文本编辑 —— 独立整理排版区（语音编辑分离出来的「编辑整理」部分）
 # 功能：主编辑区 + 一键整理/智能换行/加序号/加符号前缀 + 前缀符号历史卡片（拖拽排序）
 
+from styles.action_buttons import mark_action
 import os
 import re
 from datetime import datetime
 
-from PyQt5.QtCore import Qt, QEvent, QTimer, QSize, QPoint, QRect, QRectF, QMimeData, pyqtSignal
+from PyQt5.QtCore import QIODevice, QSaveFile, Qt, QEvent, QTimer, QSize, QPoint, QRect, QRectF, QMimeData, pyqtSignal
 from PyQt5.QtGui import (
     QIcon, QTextCursor, QFont, QPixmap, QPainter, QColor, QPen, QKeySequence, QDrag,
 )
@@ -910,6 +911,13 @@ class PageTextEditor(QWidget):
         self._h_seps = []
         self._symbol_history = []      # 用过的前缀符号（顺序即卡片顺序）
         self._selected_symbol = None   # 当前选中的前缀卡（白框）；点空白取消
+        self._draft_loaded = False
+        self._draft_dirty = False
+        self._draft_timer = QTimer(self)
+        self._draft_timer.setSingleShot(True)
+        self._draft_timer.setInterval(400)
+        self._draft_timer.timeout.connect(self._save_draft)
+        QApplication.instance().aboutToQuit.connect(self._save_draft)
         self._prefs_dirty = None       # 主窗口注入：有变动就安排落盘 user.txt
         self._click_filter_on = False
         self._undo_stack = []
@@ -1230,9 +1238,14 @@ class PageTextEditor(QWidget):
         self.btn_replace_text.setCursor(Qt.PointingHandCursor)
         self.btn_replace_text.setToolTip("替换选区内的所有匹配，未选中文字时替换全文")
         self.btn_replace_text.setEnabled(False)
-        self.inp_find_text.textChanged.connect(
-            lambda value: self.btn_replace_text.setEnabled(bool(value))
-        )
+        for button in (self.btn_tr_en, self.btn_tr_zh, self.btn_quick_keep, self.btn_replace_text):
+            mark_action(button)
+        self.inp_find_text.textChanged.connect(self._sync_editor_actions)
+        self.inp_replace_text.textChanged.connect(self._sync_editor_actions)
+        self.editor.textChanged.connect(self._sync_editor_actions)
+        self.editor.selectionChanged.connect(self._sync_editor_actions)
+        self.chk_tr_selection.toggled.connect(self._sync_editor_actions)
+        self._sync_editor_actions()
         self.inp_find_text.returnPressed.connect(self.inp_replace_text.setFocus)
         self.inp_replace_text.returnPressed.connect(self.btn_replace_text.click)
         self.btn_replace_text.clicked.connect(self._replace_text)
@@ -1712,10 +1725,25 @@ class PageTextEditor(QWidget):
             return None
         return idx, idx + len(picked), picked
 
+    def _sync_editor_actions(self):
+        text = self.editor.toPlainText()
+        cursor = self.editor.textCursor()
+        selected = cursor.selectedText().replace("\u2029", "\n")
+        has_text = bool(text.strip())
+        self.btn_copy.setEnabled(has_text)
+        self.btn_quick_keep.setEnabled(has_text)
+        self.btn_clear_editor.setEnabled(bool(text))
+        scope = selected if cursor.hasSelection() else text
+        target = self.inp_find_text.text()
+        self.btn_replace_text.setEnabled(bool(target) and target in scope and
+                                         target != self.inp_replace_text.text())
+        self._set_tr_buttons(not self._tr_busy)
+
     def _set_tr_buttons(self, enabled: bool):
-        for btn in (getattr(self, "btn_tr_en", None), getattr(self, "btn_tr_zh", None)):
-            if btn is not None:
-                btn.setEnabled(enabled)
+        text = (self.editor.textCursor().selectedText() if self.chk_tr_selection.isChecked()
+                else self.editor.toPlainText())
+        for btn in (self.btn_tr_en, self.btn_tr_zh):
+            btn.setEnabled(enabled and bool(text.strip()))
 
     def _finish_translate(self):
         self._tr_busy = False
@@ -2147,6 +2175,7 @@ class PageTextEditor(QWidget):
         self._install_blank_click_filter()
 
     def hideEvent(self, e):
+        self._save_draft()
         self._teardown_click_filter()
         super().hideEvent(e)
         # 只在本页真正离开界面时停（切走、关闭），避免改按钮样式等瞬时 Hide 把朗读掐掉。
@@ -2200,7 +2229,24 @@ class PageTextEditor(QWidget):
             except Exception:
                 pass
 
+    def _queue_draft(self):
+        self._draft_dirty = True
+        self._draft_timer.start()
+
+    def _save_draft(self):
+        if not self._draft_dirty:
+            return
+        self._draft_timer.stop()
+        target = QSaveFile(str(self._draft_path))
+        data = self.editor.toPlainText().encode("utf8")
+        if (not target.open(QIODevice.WriteOnly) or target.write(data) != len(data)
+                or not target.commit()):
+            self._log("编辑区草稿保存失败，请先复制正文。" + target.errorString())
+            return
+        self._draft_dirty = False
+
     def shutdown(self):
+        self._save_draft()
         self._stop_speak()
         speak = getattr(self, "_speak", None)
         if speak is not None:
@@ -2241,9 +2287,22 @@ class PageTextEditor(QWidget):
                 chk.setChecked(wrap)
                 chk.blockSignals(False)
                 self._apply_word_wrap(wrap)
-        if "editor_text" in data and hasattr(self, "editor"):
-            text = data.get("editor_text")
-            text = text if isinstance(text, str) else str(text or "")
+        # 设置会重复下发。仅首次加载正文，空草稿同样代表用户明确清空。
+        if not self._draft_loaded:
+            from pathlib import Path
+            from utils.app_paths import records_file
+            self._draft_path = Path(records_file("text_editor_draft.txt"))
+            self._draft_loaded = True
+            text = str(data.get("editor_text") or "")
+            can_save = True
+            migrate = False
+            try:
+                text = self._draft_path.read_text(encoding="utf8")
+            except FileNotFoundError:
+                migrate = bool(text)
+            except (OSError, UnicodeError):
+                can_save = False
+                self._log("无法读取编辑区草稿，已暂停草稿写入，避免覆盖原文件。")
             if self.editor.toPlainText() != text:
                 self._stop_speak()
                 self._suspend_history = True
@@ -2255,6 +2314,10 @@ class PageTextEditor(QWidget):
             self._undo_stack = []
             self._redo_stack = []
             self._refresh_undo_btns()
+            if can_save:
+                self.editor.textChanged.connect(self._queue_draft)
+                if migrate:
+                    self._queue_draft()
         raw = data.get("symbol_history")
         if isinstance(raw, list):
             hist = []
@@ -2383,7 +2446,7 @@ class PageTextEditor(QWidget):
                     self._clear_symbol_selection()
         except Exception:
             pass
-        return super().eventFilter(obj, ev)
+        return False
 
     def _remove_symbol(self, symbol: str):
         if symbol in self._symbol_history:

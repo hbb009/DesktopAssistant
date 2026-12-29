@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from styles.action_buttons import mark_action
 import html as html_mod
 import json
 from utils import download_media as dm
@@ -529,6 +530,7 @@ class PageLiblib(QWidget):
         self.btn_open_dir.setEnabled(True)
         self.btn_all.clicked.connect(self._select_all)
         self.btn_none.clicked.connect(self._deselect_all)
+        mark_action(self.btn_dl_sel)
         self.btn_dl_sel.clicked.connect(self._download_selected)
         self.btn_open_dir.clicked.connect(self._open_save_dir)
         root.addLayout(media_head)
@@ -664,6 +666,7 @@ class PageLiblib(QWidget):
 
     def _emit_nav_progress(self, active: bool, pct: int = 0, mode: str = "progress"):
         self._nav_busy = bool(active)
+        self._sync_download_choice()
         if not active:
             try:
                 self.nav_progress.emit(False, 0, "")
@@ -787,12 +790,18 @@ class PageLiblib(QWidget):
             card = MediaCard(it)
             self._card_layout.addWidget(card)
             self._cards.append(card)
+            card.chk.toggled.connect(self._sync_download_choice)
             self._quality_cards.append(card)
             self._quality_options.append((it.label or f"画质{i+1}", it.url or "", False))
         self._card_layout.addStretch(1)
         enabled = bool(self._cards)
         for b in (self.btn_all, self.btn_none, self.btn_dl_sel):
             b.setEnabled(enabled)
+        self._sync_download_choice()
+
+    def _sync_download_choice(self):
+        self.btn_dl_sel.setEnabled(not self._nav_busy and any(
+            card.is_checked() for card in live(self._cards)))
 
     def _select_all(self):
         for c in live(self._cards):

@@ -5,6 +5,7 @@
 # 说明：抖音页走自研 HTTP 解析；B站与 YouTube 一样走 yt-dlp 官方提取器
 #       （BiliBili / Bangumi 等）。只下载公开稿件。
 
+from styles.action_buttons import mark_action
 from utils import download_media as dm
 import os
 import re
@@ -1752,6 +1753,7 @@ class PageBilibili(QWidget):
         self.btn_open_dir.setEnabled(True)
         self.btn_all.clicked.connect(self._select_all)
         self.btn_none.clicked.connect(self._deselect_all)
+        mark_action(self.btn_dl_sel)
         self.btn_dl_sel.clicked.connect(self._download_selected)
         self.btn_open_dir.clicked.connect(self._open_save_dir)
         root.addLayout(media_head)
@@ -2397,7 +2399,7 @@ class PageBilibili(QWidget):
         report_download_failure(self)
         self._last_download_ok = False
         self._auto_dl = False
-        self.btn_dl_sel.setEnabled(True)
+        self.btn_dl_sel.setEnabled(False)
         self._set_status("解析失败 ✗", "#ef4444")
         self._reset_quality_cards()
         self._log("━" * 40, "err")

@@ -2067,6 +2067,7 @@ class PagePaste(QWidget):
         self.btn_save.setFixedHeight(self._row_btn_h)
         self.btn_save.setCursor(Qt.PointingHandCursor)
         self.btn_save.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_save.setEnabled(False)
         self.btn_save.clicked.connect(self._on_save_clicked)
         row_save.addWidget(self.btn_save, 1)
         row_save.addSpacing(8)
@@ -2864,6 +2865,7 @@ class PagePaste(QWidget):
             content = self.inp_content.toPlainText().strip()
         except Exception:
             content = ""
+        btn.setEnabled(bool(content) and not self._assist_watch)
         if self._editing_id is not None and theme:
             btn.setText("更新")
             return
@@ -3336,6 +3338,7 @@ class PagePaste(QWidget):
         self.inp_content.clear()
         self.color_bar.set_color(DEFAULT_COLOR)
         self.btn_save.setText("保存")
+        self.btn_save.setEnabled(False)
         self._set_selection_actions_frozen(True)
         self._set_theme_mode("draft")
         self._set_entry_copied(False)
@@ -3414,6 +3417,7 @@ class PagePaste(QWidget):
             theme_text=theme if not same else None,
         )
         self.btn_save.setText("更新")
+        self._sync_save_button()
         self._set_selection_actions_frozen(False)
         self._mark_selected()
         if copied:
@@ -3502,6 +3506,7 @@ class PagePaste(QWidget):
         self.inp_content.clear()
         self.color_bar.set_color(DEFAULT_COLOR)
         self.btn_save.setText("保存")
+        self.btn_save.setEnabled(False)
         self._set_selection_actions_frozen(True)
         self._set_theme_mode("draft")
         self._set_entry_copied(False)

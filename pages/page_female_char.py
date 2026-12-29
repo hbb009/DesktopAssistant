@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from styles.action_buttons import mark_action
 from typing import Dict, List, Tuple
 
 from PyQt5.QtCore import Qt, QTimer, QSize, QRectF
@@ -584,6 +585,7 @@ class PageFemaleChar(QWidget):
         foot.setContentsMargins(0, 0, 0, 0)
         foot.setSpacing(6)
         self.btn_copy = self._make_foot_btn("复制提示词", "把组装好的英文提示词复制到剪贴板")
+        mark_action(self.btn_copy)
         self.btn_copy.clicked.connect(self._copy_prompt)
         foot.addWidget(self.btn_copy, 1)
         foot_wrap = QWidget()
@@ -1049,6 +1051,8 @@ class PageFemaleChar(QWidget):
         if preview is None:
             return
         text, spans = compose_prompt_ex(self._field_values(), self._body_text())
+        if hasattr(self, "btn_copy"):
+            self.btn_copy.setEnabled(bool(text.strip()))
         if preview.toPlainText() != text:
             preview.blockSignals(True)
             preview.setPlainText(text)

@@ -15,6 +15,7 @@ JPG 固定最高品质（quality=100），无品质控件。
 
 from __future__ import annotations
 
+from styles.action_buttons import mark_action
 import io
 import os
 import re
@@ -767,8 +768,8 @@ class OutputImageCard(QFrame):
     THUMB_W = 120
     THUMB_H = 90
     LINE_H = 16
-    # 卡宽略大于缩略图，保证「3840×2160 · 12.34 MB」一行能放下
-    CARD_W = 136
+    # 最小窗口宽 920，扣除侧栏和内边距后五张卡共占 634px，缩略图高度保持原值。
+    CARD_W = 122
     CARD_H = THUMB_H + 4 + LINE_H * 2 + 6
     BADGE_W = 33
     BADGE_H = 16
@@ -2262,6 +2263,7 @@ class PageImageProc(QWidget):
         foot_row.setSpacing(8)
         self.btn_ocr = apply_medium_button(QPushButton("OCR"))
         self.btn_ocr.setToolTip("识别图片中的文字")
+        mark_action(self.btn_ocr)
         self.btn_ocr.clicked.connect(self._on_ocr_clicked)
         foot_row.addWidget(self.btn_ocr, 0, Qt.AlignLeft | Qt.AlignVCenter)
         self.lbl_meta = _ElideLabel("")
@@ -2617,7 +2619,7 @@ class PageImageProc(QWidget):
         self._out_host.setStyleSheet(
             "#ImgProcOutHost{background:transparent;border:none;}"
         )
-        self._out_lay = FlowLayout(self._out_host, margin=0, h_spacing=10, v_spacing=10)
+        self._out_lay = FlowLayout(self._out_host, margin=0, h_spacing=6, v_spacing=10)
 
         self.out_scroll.setWidget(self._out_host)
         self._empty_output = QLabel("处理完成后，输出图片会显示在这里")

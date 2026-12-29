@@ -3,6 +3,7 @@
 # 左半列：上面三分之一是操作，下面三分之二是结果。
 # 右半列：目录映射（新建映射、映射记录），顶对齐。
 
+from styles.action_buttons import mark_action
 import os
 
 from PyQt5.QtCore import Qt, QEvent, QSize, QThread, pyqtSignal
@@ -419,6 +420,7 @@ class PageVideoProc(QWidget):
         cl.addWidget(self.lbl_deps)
 
         self.btn_replace = apply_medium_button(QPushButton("开始替换"))
+        mark_action(self.btn_replace)
         self.btn_replace.clicked.connect(self._replace)
         self.cancel_task = QAction("取消当前任务和排队任务", self)
         self.cancel_task.triggered.connect(self._on_stop)
@@ -523,6 +525,10 @@ class PageVideoProc(QWidget):
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
         self.dir_link = DirLinkPanel()
+        buttons = (self.btn_replace, self.dir_link.btn_run)
+        width = max(84, *(btn.sizeHint().width() for btn in buttons))
+        for btn in buttons:
+            btn.setFixedWidth(width)
         self.dir_link.cb_admin.toggled.connect(self._mark_dirty)
         right.addWidget(self.dir_link, 0, Qt.AlignTop)
         right.addStretch(1)

@@ -18,6 +18,7 @@
 # AI 聊天/反推/无滚轮下拉等已拆到 styles_api/（APIv913 专用）。
 # ---------------------------------------------------------------------------
 
+from styles.action_buttons import mark_action
 import re
 
 from PyQt5.QtCore import QObject, pyqtSignal, Qt, QRect
@@ -730,9 +731,9 @@ QPushButton#BtnDownload:pressed {
     color: #241300;
 }
 QPushButton#BtnDownload:disabled {
-    background: rgba(240,165,66,0.35);
-    border-color: rgba(240,165,66,0.30);
-    color: rgba(36,19,0,0.55);
+    background: rgba(128,132,140,0.18);
+    border-color: rgba(128,132,140,0.24);
+    color: rgba(132,136,145,0.85);
 }
 """
 
@@ -774,7 +775,8 @@ def apply_primary_button(btn: QPushButton) -> QPushButton:
     """
     btn.setProperty("kind", "primary")
     try:
-        btn.setStyleSheet("")  # 清掉内联样式，让 QSS kind=primary 生效
+        btn.setStyleSheet("")
+        mark_action(btn)
     except Exception:
         pass
     try:

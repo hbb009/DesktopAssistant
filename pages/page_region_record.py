@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from styles.action_buttons import mark_action
 import os
 import sys
 import subprocess
@@ -1134,6 +1135,7 @@ class PageRegionRecord(QWidget):
         actions = QHBoxLayout()
         self.btn_start = QPushButton()
         self.btn_start.setObjectName("RecStart")
+        mark_action(self.btn_start)
         self.btn_start.clicked.connect(self._on_primary_click)
         self.btn_clear_region = apply_medium_button(QPushButton("清除选区"))
         self.btn_clear_region.clicked.connect(self._clear_default_region)

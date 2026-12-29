@@ -56,11 +56,11 @@ cd DesktopAssistant
 3启动-程序.bat
 ```
 
-1. **安装组件**：安装 Python 依赖、ffmpeg 等，不下载大模型。
-2. **安装模型**：按需选择要下载到 `model\` 的模型。OCR、语音、翻译等功能需要对应模型。
+1. **基础组件**。安装主程序依赖和 FFmpeg、Deno、Git。只用基础功能可以跳过第 2 步。
+2. **全部模型**。安装模型运行库并补齐可自动下载的权重。已有权重会跳过。NeuTTS 首次下载需要接受模型条款。
 3. **启动程序**：检查环境后无窗口启动。也可以直接运行 `python mainv921.py`。
 
-手动安装、可选模型（AuK、BiRefNet、Upscayl、千问等）和排障方法见 [docs/安装与模型.md](docs/安装与模型.md)。
+手动安装、可选模型（AuK、BiRefNet、Upscayl 等）和排障方法见 [docs/安装与模型.md](docs/安装与模型.md)。
 
 ## 📚 文档
 

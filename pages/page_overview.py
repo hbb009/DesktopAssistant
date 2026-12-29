@@ -1,5 +1,6 @@
 # pages/page_overview.py
 
+from styles.action_buttons import mark_action
 from PyQt5.QtCore import Qt, QThread, QTimer, QSize, QEvent, QAbstractNativeEventFilter, QCoreApplication, pyqtSignal
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar,
@@ -775,6 +776,7 @@ class PageOverview(QWidget):
         pick_title_row.addWidget(self._color_hk_hint, 0, Qt.AlignVCenter)
         self.btn_color_pick = apply_mini_button(QPushButton("取色"))
         self.btn_color_pick.setMinimumWidth(0)
+        mark_action(self.btn_color_pick)
         self.btn_color_pick.clicked.connect(self._toggle_color_pick)
         pick_box.addLayout(pick_title_row)
 

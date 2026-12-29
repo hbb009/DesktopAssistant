@@ -119,27 +119,24 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(h.failures._shown, 1)
         self.assertEqual(scroll.value(), 0)
 
-    def test_empty_tabs_and_selection(self):
+    def test_flat_queue_follows_store_order(self):
         home = self.home
-        self.assertTrue(home.tabs.isHidden())
+        self.assertIsNone(home.findChild(QWidget, "QueueTabs"))
         self.assertFalse(home.export.isEnabled())
         self.store.enqueue("youtube", "Y")
         home.refresh()
-        self.assertEqual(home.section, "youtube")
+        self.assertEqual(home.rows.lines, ["Y"])
         self.store.enqueue("douyin", "D")
         home.refresh()
-        self.assertEqual(home.tabs.count(), 2)
-        self.assertEqual(home.section, "youtube")
+        self.assertEqual(home.rows.lines, ["Y", "D"])
         self.store.remove_match("youtube", "Y")
         home.refresh()
-        self.assertEqual(home.section, "douyin")
         self.assertEqual(home.rows.lines, ["D"])
 
-    def test_export_group_keeps_new_and_unrelated_links(self):
+    def test_export_queue_keeps_new_and_running_links(self):
         self.store.replace_queues({"jimeng": ["A"], "xcom": ["B"], "youtube": ["C"]})
         self.home.refresh()
-        self.home.tabs.setCurrentIndex(1)
-        self.assertEqual(self.home.section, "other")
+        self.win._pre_dl_current_url = "C"
         self.store.enqueue("jimeng", "arrived")
         self.home.export_section()
         card, = self.folder.glob("card_*.txt")
@@ -155,10 +152,10 @@ class HomeTests(unittest.TestCase):
         self.home.refresh()
 
         def interact(dialog):
-            self.assertEqual(dialog.toPlainText().splitlines(), ["one", "two"])
+            self.assertEqual(dialog.toPlainText().splitlines(), ["one", "two", "other"])
             self.store.remove_match("douyin", "one")
             self.store.enqueue("douyin", "fresh")
-            dialog.setPlainText("one\nnew")
+            dialog.setPlainText("one\nnew\nother")
             next(b for b in dialog.findChildren(QPushButton) if b.text() == "保存并关闭").click()
             self.assertEqual(dialog.result(), dialog.Accepted)
 
@@ -187,17 +184,65 @@ class HomeTests(unittest.TestCase):
         self.win._pre_dl_current_url = "A"
         self.home.refresh()
         busy = self.home.rows.index(0, 3)
-        self.assertEqual(busy.data(), "")
+        self.assertEqual(busy.data(), "处理中")
         self.home.row_action(busy)
         self.assertEqual(self.store.failed, ["B"])
         self.assertEqual(self.store.list_platform("jimeng"), ["A"])
 
-    def test_requeue_and_retry_are_separate(self):
+    def test_retry_prepares_page_once_after_click_and_ignores_stale_job(self):
+        from ui_main import MainWindow
+        win = self.win
+        win._failed_retry_url = "retry"
+        win._pre_dl_idle_timer = Mock()
+        win._pre_dl_page_for = Mock()
+        queued = []
+        with patch("ui_main.QTimer.singleShot", side_effect=lambda ms, fn: queued.append(fn)):
+            MainWindow._pre_dl_start(win, "youtube", "retry")
+            win._pre_dl_page_for.assert_not_called()
+            win._pre_dl_job = None
+            queued.pop(0)()
+            win._pre_dl_page_for.assert_not_called()
+            MainWindow._pre_dl_start(win, "youtube", "retry")
+            queued.pop(0)()
+            win._pre_dl_page_for.assert_called_once_with("youtube", create=True)
+            queued.pop(0)()
+            win._pre_dl_page_for.return_value._start_flow.assert_called_once_with(False)
+
+    def test_retry_updates_buttons_in_place(self):
+        self.store.failed = [f"failed {i}" for i in range(120)]
+        self.win.resize(850, 640)
+        self.home.resize(840, 620)
+        self.home.views.setCurrentIndex(1)
+        self.win.show()
+        self.app.processEvents()
+        panel = self.home.failures
+        scroll = panel.scroller.verticalScrollBar()
+        scroll.setValue(100)
+        old = scroll.value()
+        card, button = panel._cards["failed 115"]
+        self.win._detect_pre_download_platform.reset_mock()
+        self.win._failed_retry_url = "failed 115"
+        self.home.refresh()
+        self.assertEqual(button.text(), "下载中…")
+        self.assertFalse(button.isEnabled())
+        self.win._failed_retry_url = ""
+        self.home.refresh()
+        self.assertEqual(button.text(), "重试")
+        self.assertTrue(button.isEnabled())
+        self.assertIs(card, panel._cards["failed 115"][0])
+        self.assertEqual(scroll.value(), old)
+        self.win._detect_pre_download_platform.assert_not_called()
+
+    def test_copy_delete_and_retry_are_separate(self):
         self.store.replace_queues({"douyin": ["A", "B"]})
         self.store.record_failure("C")
         self.home.refresh()
-        self.home.row_action(self.home.rows.index(1, 2))
-        self.assertEqual(self.store.items, [("douyin", "B"), ("douyin", "A")])
+        with patch("pages.download_home.copy_download_text") as copy:
+            self.home.row_action(self.home.rows.index(1, 2))
+            copy.assert_called_once_with("B")
+        self.assertEqual(self.store.items, [("douyin", "A"), ("douyin", "B")])
+        self.home.row_action(self.home.rows.index(1, 4))
+        self.assertEqual(PreDownloadStore().items, [("douyin", "A")])
         self.assertEqual(self.store.failed, ["C"])
         self.win.retry_failed_download.assert_not_called()
         self.home.failures._retry("C")

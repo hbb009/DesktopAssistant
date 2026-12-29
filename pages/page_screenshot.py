@@ -1,3 +1,4 @@
+from styles.action_buttons import mark_action
 from styles.style_all import (
     restyle_card_frame,
     make_card,
@@ -2160,6 +2161,7 @@ class PageScreenshot(QWidget):
         self.btn_shot_now = QPushButton("立即截图")
         self.btn_shot_now.setObjectName("ShotNow")
         self.btn_shot_now.setCursor(Qt.PointingHandCursor)
+        mark_action(self.btn_shot_now)
         self.btn_shot_now.clicked.connect(self._show_overlay)
         vb_en.addWidget(self.btn_shot_now)
 

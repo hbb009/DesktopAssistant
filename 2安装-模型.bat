@@ -7,13 +7,13 @@ set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
 echo.
 echo ========================================
-echo   Step 2/3  Download models
+echo   Step 2/2  Install model dependencies and weights
 echo   DesktopAssistant v9.21
 echo ========================================
 echo.
 where python >nul 2>&1
 if errorlevel 1 goto no_python
-python tools\install_step2.py
+python tools\install_step2.py %*
 set RC=%ERRORLEVEL%
 echo.
 echo Step 2 finished. Exit code=%RC%
@@ -24,7 +24,7 @@ exit /b %RC%
 :no_python
 echo.
 echo [FAIL] python not found in PATH.
-echo Install Python 3.10+ and check "Add python.exe to PATH".
+echo Install Python 3.10 or 3.11 and check "Add python.exe to PATH".
 echo.
 pause
 exit /b 1

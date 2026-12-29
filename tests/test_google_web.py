@@ -316,12 +316,13 @@ class PageTests(unittest.TestCase):
         with patch.object(page, "_compose_parts", return_value=[("scene", "红色汽车")]), \
              patch("pages.page_prompt_editor.message_box_warn"), \
              patch.object(web, "translate_batch", side_effect=RuntimeError("断网")) as run:
-            page.chk_translate_en.click()
+            page._refresh_full_prompt()
+            page.btn_tr_en.click()
             self.wait(lambda: page._tr_status.startswith("error:"))
             page._refresh_full_prompt()
             self.assertEqual(run.call_count, 1)
-            self.assertIn("红色汽车", page._full_prompt_en.toPlainText())
-            page.chk_translate_en.click()
+            self.assertIn("红色汽车", page._full_prompt.toPlainText())
+            self.assertTrue(page.btn_tr_en.isEnabled())
 
     def test_prompt_translation(self):
         page = _PromptSheet()
@@ -331,9 +332,15 @@ class PageTests(unittest.TestCase):
         self.assertEqual(page._host_translate_model(), "google-web")
         with patch.object(page, "_compose_parts", return_value=[("scene", "Red car")]), \
              patch.object(web, "translate_batch", return_value=["红色汽车"]) as run:
-            page.chk_translate_zh.click()
+            page._refresh_full_prompt()
+            page.btn_tr_zh.click()
             self.wait(lambda: page._tr_status == "ready")
             self.assertEqual(run.call_count, 1)
-            self.assertIn("红色汽车", page._full_prompt_zh.toPlainText())
-            page.chk_translate_zh.click()
+            self.assertIn("红色汽车", page._full_prompt.toPlainText())
+            with patch("pages.page_prompt_editor.QApplication.clipboard") as clipboard:
+                page.btn_copy_prompt.click()
+                clipboard.return_value.setText.assert_called_once_with("红色汽车")
+            page.btn_tr_en.click()
+            self.assertEqual(page._full_prompt.toPlainText(), "Red car")
+            self.assertEqual(run.call_count, 1)
 

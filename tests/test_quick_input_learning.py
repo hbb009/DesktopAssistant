@@ -309,6 +309,30 @@ class LearningTests(unittest.TestCase):
             self.select("ni", "你")
             self.assertEqual(self.page.editor.toPlainText(), ("about" if right else "Ab\n") + "你")
 
+    def test_activation_starts_in_chinese_once(self):
+        page = self.page
+        page.english_mode.setChecked(True)
+        page.system_switch.setChecked(True)  # 页内点击已先切换按钮
+        page.set_system_mode(True)
+        self.assertFalse(page.english_mode.isChecked())
+        self.assertEqual(page.english_mode_name.text(), "中文")
+        page.english_mode.click()
+        page.set_system_mode(True)  # 同步状态不能覆盖手动选择
+        self.assertTrue(page.english_mode.isChecked())
+        page.set_system_mode(False)
+        page.set_system_mode(True)
+        self.assertFalse(page.english_mode.isChecked())
+        self.select("ni", "你")
+
+    def test_activation_clears_temporary_english(self):
+        page = self.page
+        page.soft_key(Qt.Key_A, "A", Qt.ShiftModifier)
+        self.assertTrue(page._temporary_english)
+        page.set_system_mode(True)
+        self.assertFalse(page._temporary_english)
+        self.assertFalse(page.english_prefix.text)
+        self.select("ni", "你")
+
     def test_caps_and_shift_symbol_are_not_english(self):
         self.page.soft_key(Qt.Key_1, "!", Qt.ShiftModifier)
         self.page.soft_key(Qt.Key_N, "N")

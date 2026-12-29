@@ -2,6 +2,7 @@
 # 图集下载 —— 粘贴漫画/图站网址，解析页面内图片源并一键下载
 # 优先支持：e-hentai / exhentai 图库；其它站点走通用 HTML 抽图
 
+from styles.action_buttons import mark_action
 import json
 from utils import download_media as dm
 import os
@@ -4966,6 +4967,7 @@ class _GalleryEHentaiPage(QWidget):
         self.btn_sel_dl.setMinimumWidth(84)
         self.btn_sel_dl.setEnabled(False)
         self.btn_sel_dl.setStyleSheet("QPushButton{padding:2px 10px;} QPushButton:disabled{color:#555555;background:transparent;border-color:#333333;}")
+        mark_action(self.btn_sel_dl)
         self.btn_sel_dl.clicked.connect(self._download_selected)
         media_head.addWidget(self.btn_sel_dl)
         self.btn_open_dir = QPushButton("打开目录")
@@ -7748,6 +7750,7 @@ class _GalleryPixivPage(QWidget):
         self.btn_sel_dl.setMinimumWidth(84)
         self.btn_sel_dl.setEnabled(False)
         self.btn_sel_dl.setStyleSheet("QPushButton{padding:2px 10px;} QPushButton:disabled{color:#555555;background:transparent;border-color:#333333;}")
+        mark_action(self.btn_sel_dl)
         self.btn_sel_dl.clicked.connect(self._download_selected)
         media_head.addWidget(self.btn_sel_dl)
         self.btn_open_dir = QPushButton("打开目录")

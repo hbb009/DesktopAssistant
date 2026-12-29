@@ -1,4 +1,5 @@
 """Local video cache browser. The list follows the cache while this page is open."""
+from styles.action_buttons import mark_action
 import os
 import time
 from threading import Event
@@ -116,6 +117,7 @@ class ChromeCachePanel(QFrame):
         self.deleting = None
         self.note = _CacheNote()
         self.note.setObjectName("HomeHint")
+        self.note.setProperty("showFullPath", True)
         top.addWidget(self.note, 1)
         self.refresh = QPushButton()
         self.refresh.setAccessibleName("重新扫描")
@@ -145,7 +147,7 @@ class ChromeCachePanel(QFrame):
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
         table.setColumnWidth(0, 86)
         table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Fixed)
-        table.setColumnWidth(6, 62)
+        table.setColumnWidth(6, 108)
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         layout.addWidget(table, 1)
         self.refresh.clicked.connect(lambda: self.reload())
@@ -165,7 +167,7 @@ class ChromeCachePanel(QFrame):
             QPushButton {{padding:0;border:1px solid transparent;border-radius:8px;background:{base};}}
             QPushButton:enabled:hover {{background:{hover};border-color:{focus};}}
             QPushButton:enabled:pressed {{background:{pressed};border-color:{focus};}}
-            QPushButton:enabled:focus {{border:2px solid {focus};}}
+            QPushButton:enabled:focus {{border-color:{focus};}}
             QPushButton:disabled {{background:rgba(128,138,154,24);}}
         """)
         self._refresh_icon()
@@ -308,14 +310,10 @@ class ChromeCachePanel(QFrame):
         for w in (self.profile, self.refresh):
             w.setEnabled(not self.busy)
 
-        # 保存期间只改变当前按钮，其他行由 extract/remove_row 的 busy 检查拦截。
-        if self.exporting is not None and not self.exporting[1]:
-            cell = self.table.cellWidget(self.exporting[0], 5)
+        for row, clip in enumerate(self.clips):
+            cell = self.table.cellWidget(row, 6)
             if cell is not None:
-                button = cell.findChild(QPushButton, "SaveClip")
-                if button is not None:
-                    button.setEnabled(not self.busy)
-            return
+                self._sync_play(cell, clip)
         for name in ("SaveClip", "RemoveClip"):
             for button in self.table.findChildren(QPushButton, name):
                 button.setEnabled(not self.busy)
@@ -514,6 +512,14 @@ class ChromeCachePanel(QFrame):
             cell = QFrame()
             line = QHBoxLayout(cell)
             line.setContentsMargins(4, 0, 4, 0)
+            line.setSpacing(4)
+            play = QPushButton("播放")
+            play.setObjectName("PlayClip")
+            mark_action(play)
+            play.setFocusPolicy(Qt.TabFocus)
+            play.setFixedSize(52, 28)
+            play.clicked.connect(lambda checked=False, r=row: self.extract(r, preview=True))
+            line.addWidget(play)
             delete = QPushButton("删除")
             delete.setObjectName("RemoveClip")
             delete.setFocusPolicy(Qt.TabFocus)
@@ -560,8 +566,17 @@ class ChromeCachePanel(QFrame):
         self._cell(row, 3, clip.resolution.replace("x", " × "), blocked)
         self._cell(row, 4, f"{clip.size / 1048576:.2f} MB", blocked)
         self._sync_status(row, clip)
-        delete = self.table.cellWidget(row, 6).findChild(QPushButton, "RemoveClip")
+        cell = self.table.cellWidget(row, 6)
+        self._sync_play(cell, clip)
+        delete = cell.findChild(QPushButton, "RemoveClip")
         delete.setAccessibleName(f"删除全部画质的缓存 {when} {source}")
+
+    def _sync_play(self, cell, clip):
+        button = cell.findChild(QPushButton, "PlayClip")
+        ready = not self.busy and not clip.status
+        button.setEnabled(ready)
+        button.setCursor(Qt.PointingHandCursor if ready else Qt.ArrowCursor)
+        button.setToolTip(clip.status or "使用默认播放器播放缓存视频")
 
     def _sync_status(self, row, clip):
         item = self.table.item(row, 5)
@@ -659,6 +674,7 @@ class ChromeCachePanel(QFrame):
         layout.setContentsMargins(2, 0, 2, 0)
         button = QPushButton("保存")
         button.setObjectName("SaveClip")
+        mark_action(button)
         # 鼠标点击不转移焦点，避免 Qt 自动滚回表格原来的 currentIndex。
         button.setFocusPolicy(Qt.TabFocus)
         button.setFixedSize(52, 28)

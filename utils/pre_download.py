@@ -274,6 +274,10 @@ class PreDownloadStore:
             if old_item in seen and groups[plat]:
                 merged.extend(groups[plat].popleft())
         merged.extend(trailing)
+        self.replace_items(merged)
+
+    def replace_items(self, merged):
+        """写回已校验的跨平台队列，保留原有的队头优先规则。"""
         items = self._pin_priority_front(merged)
         in_queue = {u for _p, u in items}
         self._commit(items, self.failed)
@@ -321,19 +325,14 @@ class PreDownloadStore:
             return False
         if not allow_dup and any(p == plat and u == line for p, u in self.items):
             return False
-        failed = [u for u in self.failed if u != line]
-        failed_changed = failed != self.failed
+        if line in self.failed:
+            # 失败记录重新入队需同时修改两个文件，写入异常时由 _commit 回滚。
+            return self.enqueue(plat, line, allow_dup=allow_dup)
         new_items = self.items + [(plat, line)]
         self.items = new_items
-        self.failed = failed
         self._rebuild_queues()
         queue_text = format_sectioned_txt(new_items, self.last_finish_ts)
-        self._submit_async_write(
-            _store_path(),
-            queue_text,
-            self.failed_path,
-            list(failed) if failed_changed else None,
-        )
+        self._submit_async_write(_store_path(), queue_text, self.failed_path, None)
         return True
 
     def remove_at(self, plat: str, index: int) -> Optional[str]:

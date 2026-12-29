@@ -1,6 +1,7 @@
 # pages/page_marks.py — 网站收藏夹。树在 userdata/marks.json，本页只负责整理和导入导出。
 from __future__ import annotations
 
+from styles.action_buttons import mark_action
 import os
 
 from PyQt5.QtCore import Qt, QEvent, QSize, QUrl, QTimer, QRect, QMimeData, QAbstractListModel, QModelIndex
@@ -916,6 +917,7 @@ class PageMarks(QWidget):
         self.btn_rename = self._button("改名", self._rename)
         self.btn_delete = self._button("删除", self._delete)
         self.btn_open = self._button("打开选中", self._open_selected)
+        mark_action(self.btn_open)
         self.btn_chrome = self._button("Chrome 导入", self._import_chrome)
         self.btn_import = self._button("导入", self._import)
         self.btn_export = self._button("导出", self._export)

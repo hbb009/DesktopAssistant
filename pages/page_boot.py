@@ -1,6 +1,7 @@
 # pages/page_boot.py — 开机员：目录、网站、程序，以及本机启动项
 from __future__ import annotations
 
+from styles.action_buttons import mark_action
 import os
 from collections import deque
 from pathlib import Path
@@ -524,6 +525,8 @@ class PageBoot(QWidget):
             "QPushButton#BootOpenSel:disabled{background:rgba(58,142,224,0.30);"
             "border-color:rgba(90,166,238,0.28);color:rgba(255,255,255,0.55);}"
         )
+        mark_action(self.btn_open_sel)
+        mark_action(self.btn_all)
         self.btn_open_sel.clicked.connect(lambda: self._selection_action("open"))
         self.btn_rename = apply_medium_button(QPushButton("改名"))
         self.btn_rename.clicked.connect(lambda: self._selection_action("rename"))
@@ -636,7 +639,8 @@ class PageBoot(QWidget):
             restore = False
         else:
             count = len(self._sel)
-            can_open = can_copy = True
+            can_copy = True
+            can_open = any(self._item_ready(k, item) for k, item in self._selected_items())
             restore = bool(self._sel_undo) and not count
         self.btn_open_sel.setText("恢复选中" if restore else "打开选中")
         for button, enabled in (
@@ -891,6 +895,7 @@ class PageBoot(QWidget):
                 button.setStyleSheet("QPushButton {min-width:0; padding:0 6px; font-size:13px;}")
                 button.setFixedWidth(button.fontMetrics().horizontalAdvance(button.text()) + 18)
         btn_add.clicked.connect(on_add)
+        mark_action(btn_open)
         btn_open.clicked.connect(on_open)
         btn_record = None
         if on_record is not None:
@@ -1420,6 +1425,15 @@ class PageBoot(QWidget):
         return out
 
     def _apply_pick_style(self):
+        any_ready = False
+        for kind, section, items in (("dirs", self.card_dirs, self._dirs),
+                                     ("sites", self.card_sites, self._sites),
+                                     ("apps", self.card_apps, self._apps)):
+            ready = any(self._item_ready(kind, item) for item in items)
+            any_ready |= ready
+            if section:
+                section["open"].setEnabled(ready)
+        self.btn_all.setEnabled(any_ready)
         available = {
             (kind, item.get("id"))
             for kind, items in (("dirs", self._dirs), ("sites", self._sites), ("apps", self._apps))

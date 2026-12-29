@@ -2502,8 +2502,8 @@ class PageFastSave(QWidget):
             bg, fg, bd = "#64748B", "#E2E8F0", "#475569"
             hover = bg
         else:
-            bg, fg, bd = ("#91B6FF", "#172744", "#83ABEE") if theme.is_dark else ("#2765CE", "#ffffff", "#215BBC")
-            hover = "#A9C7FF" if theme.is_dark else "#1E55B4"
+            bg, fg, bd = "#f5982c", "#321b04", "#dd821d"
+            hover = "#ffb95f"
         self.btn_record.setStyleSheet(
             f"QPushButton{{background:{bg};color:{fg};"
             f"border:1px solid {bd};border-radius:6px;"

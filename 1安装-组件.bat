@@ -7,7 +7,7 @@ set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
 echo.
 echo ========================================
-echo   Step 1/3  Install components
+echo   Step 1/2  Install base components
 echo   DesktopAssistant v9.21
 echo ========================================
 echo.
@@ -27,7 +27,7 @@ exit /b %RC%
 :no_python
 echo.
 echo [FAIL] python not found in PATH.
-echo Install Python 3.10+ and check "Add python.exe to PATH".
+echo Install Python 3.10 or 3.11 and check "Add python.exe to PATH".
 echo Then open a NEW cmd window and run this bat again.
 echo.
 pause

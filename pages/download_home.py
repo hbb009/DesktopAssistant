@@ -1,16 +1,13 @@
 """下载助手首页。预处理分页只投影现有队列，所有改动都写回同一个 store。"""
-from PyQt5.QtCore import Qt, QAbstractTableModel, QSignalBlocker
+from PyQt5.QtCore import Qt, QAbstractTableModel
 from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
     QTableView, QHeaderView, QAbstractItemView, QSizePolicy,
     QStackedWidget,
 )
-from pages.failed_downloads import FailedDownloads
-from pages.pre_download_panel import (
-    SECTION_KEYS, _SECTION_KEYS, _SECTION_LABELS, _OTHER_PLATFORMS,
-    _section_lines, write_section_card, open_pre_process_file_dialog,
-)
+from pages.failed_downloads import FailedDownloads, copy_download_text
+from pages.pre_download_panel import write_queue_card, open_pre_process_file_dialog
 from styles.style_all import CenteredTabBar, theme, tk, message_box_warn
 
 
@@ -32,7 +29,7 @@ class QueueRows(QAbstractTableModel):
         return 0 if parent is not None and parent.isValid() else len(self.lines)
 
     def columnCount(self, parent=None):
-        return 4
+        return 5
 
     def data(self, index, role):
         if not index.isValid() or index.row() >= len(self.lines):
@@ -41,13 +38,15 @@ class QueueRows(QAbstractTableModel):
         line = self.lines[i]
         active = line == self.running
         if role == Qt.DisplayRole:
-            return (f"{i + 1:02}", line, "处理中" if active else "重新处理",
-                    "" if active else "转无法处理")[col]
+            return (f"{i + 1:02}", line, "复制", "处理中" if active else "转无法处理",
+                    "" if active else "删除")[col]
         if role == Qt.TextAlignmentRole:
             return int(Qt.AlignVCenter | (Qt.AlignLeft if col == 1 else Qt.AlignHCenter))
         if role == Qt.ForegroundRole:
+            if col == 4 and not active:
+                return QColor("#ffa19a" if theme.is_dark else "#ad332b")
             if col == 2 or (col == 3 and not active):
-                return QColor("#98bfff" if theme.is_dark else "#195cb6")
+                return QColor("#ffac46" if theme.is_dark else "#b65700")
             return QColor(tk("text") if col == 1 else tk("text_mut"))
 
 
@@ -126,8 +125,7 @@ class DownloadHome(QWidget):
         super().__init__()
         self.setObjectName("DownloadHome")
         self.main = None
-        self.queues = {}
-        self.section = None
+        self._queue_items = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(12)
@@ -191,15 +189,6 @@ class DownloadHome(QWidget):
             button.clicked.connect(slot)
             line.addWidget(button)
         box.addLayout(line)
-        self.tabs = CenteredTabBar()
-        self.tabs.setObjectName("QueueTabs")
-        self.tabs.setExpanding(False)
-        self.tabs.setUsesScrollButtons(True)
-        self.tabs.setDrawBase(False)
-        self.tabs.setElideMode(Qt.ElideNone)
-        self.tabs.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.tabs.currentChanged.connect(self.select_section)
-        box.addWidget(self.tabs)
         self.empty = QLabel("暂无待处理链接")
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.setObjectName("HomeHint")
@@ -209,7 +198,7 @@ class DownloadHome(QWidget):
         self.rows = QueueRows(self.table)
         self.table.setModel(self.rows)
         self.table.setShowGrid(False)
-        self.table.setAccessibleName("当前分类预处理记录")
+        self.table.setAccessibleName("待处理队列")
         self.table.setWordWrap(False)
         self.table.setFrameShape(QFrame.NoFrame)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -223,12 +212,13 @@ class DownloadHome(QWidget):
         header.hide()
         header.setSectionResizeMode(QHeaderView.Fixed)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
-        for col, width in ((0, 43), (2, 78), (3, 99)):
+        for col, width in ((0, 43), (2, 55), (3, 92), (4, 55)):
             self.table.setColumnWidth(col, width)
         self.table.clicked.connect(self.row_action)
         self.table.setMouseTracking(True)
         self.table.entered.connect(lambda idx: self.table.viewport().setCursor(
-            Qt.PointingHandCursor if idx.column() >= 2 else Qt.ArrowCursor))
+            Qt.PointingHandCursor if idx.column() == 2 or (idx.column() > 2 and
+                self.rows.lines[idx.row()] != self.rows.running) else Qt.ArrowCursor))
         box.addWidget(self.table, 1)
         self.stack.addWidget(queue)
 
@@ -282,7 +272,7 @@ class DownloadHome(QWidget):
         else:
             status = "仅下载" if download else "已关闭"
         self.state.setText(status)
-        self.empty.setText("复制白名单内的链接后，会按平台显示在这里" if collect
+        self.empty.setText("复制白名单内的链接后，会按排队顺序显示在这里" if collect
                            else "暂无待处理链接，开启白名单即可自动收集")
 
     def refresh(self):
@@ -296,38 +286,18 @@ class DownloadHome(QWidget):
             self.failures.refresh()
         else:
             self.views.setTabText(1, f"无法处理  {len(store.failed)}")
-        self.queues = {k: store.list_platform(k) for k in SECTION_KEYS}
-        groups = [(key, len(_section_lines(self.queues, key))) for key in _SECTION_KEYS]
-        visible = [(key, n) for key, n in groups if n]
-        self.count.setText(str(sum(n for _, n in visible)))
-        old = self.tabs.currentIndex()
-        with QSignalBlocker(self.tabs):
-            keys = [k for k, n in visible]
-            if keys != [self.tabs.tabData(i) for i in range(self.tabs.count())]:
-                while self.tabs.count():
-                    self.tabs.removeTab(0)
-                for key in keys:
-                    self.tabs.setTabData(self.tabs.addTab(_SECTION_LABELS[key]), key)
-            for i, (key, n) in enumerate(visible):
-                self.tabs.setTabText(i, f"{_SECTION_LABELS[key]}  {n}")
-            if keys:
-                self.tabs.setCurrentIndex(keys.index(self.section) if self.section in keys
-                                          else min(max(old, 0), len(keys) - 1))
-        self.views.setTabText(0, f"预处理文件  {self.count.text()}")
-        self.empty.setVisible(not visible)
-        self.tabs.setVisible(bool(visible))
-        self.table.setVisible(bool(visible))
-        self.edit.setEnabled(bool(visible))
-        self.export.setEnabled(bool(visible))
-        self.select_section(self.tabs.currentIndex())
-
-    def select_section(self, index):
-        key = self.tabs.tabData(index) if index >= 0 else None
+        self._queue_items = list(store.items)
+        lines = [line for _, line in self._queue_items]
+        running = getattr(self.main, "_pre_dl_current_url", "")
+        self.count.setText(str(len(lines)))
+        self.views.setTabText(0, f"预处理文件  {len(lines)}")
+        self.empty.setVisible(not lines)
+        self.table.setVisible(bool(lines))
+        self.edit.setEnabled(bool(lines))
+        self.export.setEnabled(any(line != running for line in lines))
         scroll = self.table.verticalScrollBar()
-        position = scroll.value() if key == self.section else 0
-        self.section = key
-        self.rows.update_lines(_section_lines(self.queues, key) if key else [],
-                               getattr(self.main, "_pre_dl_current_url", ""))
+        position = scroll.value()
+        self.rows.update_lines(lines, running)
         scroll.setValue(position)
 
     def changed(self):
@@ -335,27 +305,31 @@ class DownloadHome(QWidget):
         self.main._pre_dl_try_schedule()
 
     def edit_section(self):
-        if self.section:
+        if self._queue_items:
             open_pre_process_file_dialog(
                 lambda: self.main._pre_dl_store, self.main, on_changed=self.changed,
                 detect_platform=self.main._detect_pre_download_platform,
-                title="预处理文件 · " + _SECTION_LABELS[self.section], section=self.section)
+                title="待处理队列", section="all")
 
     def export_section(self):
-        key = self.section
-        if not key:
-            return
+        from collections import Counter
         store = self.main._pre_dl_store
-        queues = {k: store.list_platform(k) for k in SECTION_KEYS}
-        available = set(_section_lines(queues, key))
-        lines = [v for v in self.rows.lines if v in available]
+        running = self.main._pre_dl_current_url
+        shown = Counter(self._queue_items)
+        lines, keep = [], []
+        for pair in store.items:
+            if shown[pair] and pair[1] != running:
+                lines.append(pair[1])
+                shown[pair] -= 1
+            else:
+                keep.append(pair)
         if not lines:
             self.refresh()
             return
         path = None
         try:
-            path = write_section_card(queues, key, lines)
-            store.replace_queues(queues)
+            path = write_queue_card("待处理队列", lines)
+            store.replace_items(keep)
         except (OSError, UnicodeError) as exc:
             hint = f"记录卡已写入 {path}，队列未清空。请核对后再操作。" if path else ""
             message_box_warn(self, "转出失败", f"{hint}{exc}")
@@ -365,23 +339,23 @@ class DownloadHome(QWidget):
             self.changed()
 
     def row_action(self, index):
-        if not index.isValid() or index.column() < 2 or index.row() >= len(self.rows.lines):
+        if not index.isValid() or index.column() < 2 or index.row() >= len(self._queue_items):
             return
-        line = self.rows.lines[index.row()]
+        source, line = self._queue_items[index.row()]
+        if index.column() == 2:
+            copy_download_text(line)
+            return
         if line == self.main._pre_dl_current_url:
             return
-        key = self.section
         store = self.main._pre_dl_store
-        sources = _OTHER_PLATFORMS if key == "other" else (key,)
-        source = next((k for k in sources if line in store.list_platform(k)), None)
-        if not source or line == self.main._pre_dl_current_url:
+        if (source, line) not in store.items:
             self.refresh()
             return
         try:
             if index.column() == 3:
                 store.move_to_failed(source, line)
-            else:
-                store.requeue(source, line)
+            elif index.column() == 4:
+                store.remove_match(source, line)
         except OSError as exc:
             message_box_warn(self, "更新队列失败", str(exc))
             return
@@ -396,7 +370,7 @@ class DownloadHome(QWidget):
         panel, edge, blue, record, fill = (
             ("#292c32", "#3c414b", "#a9c8ff", "#30394b", "#38455c") if dark else
             ("#ffffff", "#dce1eb", "#245db4", "#eef4ff", "#deebff"))
-        self.tabs.selected_color = self.views.selected_color = blue
+        self.views.selected_color = blue
         self.setStyleSheet(f"""
             QFrame#HomeQueue, QFrame#HomeSwitches, QWidget#Failures, QFrame#HomeRecords {{
                 background:{panel}; border:1px solid {edge};border-radius:13px;
@@ -424,11 +398,6 @@ class DownloadHome(QWidget):
                 padding:5px 16px;border:none;border-radius:13px;}}
             QTabBar#RecordViews::tab:hover {{background:rgba(145,158,178,36);}}
             QTabBar#RecordViews::tab:selected {{background:{panel};}}
-            QTabBar#QueueTabs {{font-size:13px;font-weight:600;background:transparent;border-bottom:1px solid {edge};}}
-            QTabBar#QueueTabs::tab {{background:transparent;color:{tk('text_mut')};
-                border:none;border-bottom:2px solid transparent;padding:7px 9px;margin-right:6px;font-size:13px;font-weight:600;}}
-            QTabBar#QueueTabs::tab:selected {{border-bottom-color:{blue};color:{blue};}}
-            QTabBar#QueueTabs::tab:hover {{color:{blue};}}
             QTableView#QueueList {{background:transparent;border:none;font-size:13px;padding:0;}}
             QTableView#QueueList::item {{padding:0 4px;border-bottom:1px solid rgba(145,158,178,32);}}
             QTableView#QueueList::item:selected, QTableView#QueueList::item:hover {{background:{fill};color:{blue};}}

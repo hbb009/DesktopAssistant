@@ -1,6 +1,7 @@
 """Local styling for the assistant and utility pages. No application-wide selectors."""
 from PyQt5.QtCore import Qt, QObject, QEvent, QSize
 from PyQt5.QtWidgets import QWidget, QLabel, QPushButton, QFrame
+from styles.action_buttons import mark_action
 from styles.side_nav_icons import paint_side_nav_icon
 from styles.tool_widgets import tool_icon
 from styles.style_all import theme, tk, restyle_card_frame, restyle_card_title
@@ -106,6 +107,7 @@ class _ToolDesign(QObject):
                 QPushButton:pressed {{background:#0063c4;}}
                 QPushButton:disabled {{background:{fill};border-color:{line};color:{muted};}}
             """)
+            mark_action(button)
         if self.key == "marks":
             page.ed_search.setStyleSheet(f"""
                 QLineEdit {{border:1px solid {line};border-radius:10px;background:{fill};

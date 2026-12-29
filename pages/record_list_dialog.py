@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from styles.action_buttons import mark_action
 import math
 import os
 
@@ -260,6 +261,8 @@ def make_record_button(text: str, role: str = "plain", *, compact: bool = False)
             f"QPushButton:hover{{background:{hover};}}"
             + disabled
         )
+        if role == "primary":
+            mark_action(btn)
         return btn
     btn.setStyleSheet(
         f"QPushButton{{background:{tk('input_bg')};color:{tk('text')};"

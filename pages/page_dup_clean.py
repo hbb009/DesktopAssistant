@@ -963,7 +963,6 @@ class ExtFilterBar(QWidget):
         lay.addWidget(self.scroll, 1)
 
         self._refresh_chips()
-        self._install_blank_click_filter()
         try:
             theme.changed.connect(self.refresh_theme)
         except Exception:
@@ -1080,27 +1079,17 @@ class ExtFilterBar(QWidget):
             cur = cur.parentWidget()
         return False
 
-    def _install_blank_click_filter(self):
-        app = QApplication.instance()
-        if app is None:
-            return
-        app.installEventFilter(self)
-        self._click_filter_on = True
-        try:
-            self.destroyed.connect(self._teardown_click_filter)
-        except Exception:
-            pass
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._click_filter_on:
+            QApplication.instance().installEventFilter(self)
+            self._click_filter_on = True
 
-    def _teardown_click_filter(self, *_):
-        if not getattr(self, "_click_filter_on", False):
-            return
-        app = QApplication.instance()
-        if app is not None:
-            try:
-                app.removeEventFilter(self)
-            except Exception:
-                pass
-        self._click_filter_on = False
+    def hideEvent(self, event):
+        if self._click_filter_on:
+            QApplication.instance().removeEventFilter(self)
+            self._click_filter_on = False
+        super().hideEvent(event)
 
     def eventFilter(self, obj, ev):
         try:
@@ -1120,7 +1109,8 @@ class ExtFilterBar(QWidget):
                     self._clear_selection()
         except Exception:
             pass
-        return super().eventFilter(obj, ev)
+        # 全局空白点击监听只观察事件，不接管控件自己的处理。
+        return False
 
     def _toggle_ext(self, ext: str):
         if ext not in self._exts:

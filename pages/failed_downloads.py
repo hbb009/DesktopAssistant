@@ -13,6 +13,15 @@ from utils.pre_download import PLAT_LABEL
 from utils.pre_download_format import normalize_line, read_failures
 
 
+def copy_download_text(text):
+    # 队列里的复制不能再次触发剪贴板入队。
+    from ui_main import _HISTORY_COPY_MIME
+    data = QMimeData()
+    data.setText(text)
+    data.setData(_HISTORY_COPY_MIME, b"1")
+    QApplication.clipboard().setMimeData(data)
+
+
 class _Line(QLabel):
     def __init__(self, text, role):
         super().__init__()
@@ -44,6 +53,8 @@ class FailedDownloads(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("Failures")
+        self._cards = {}
+        self._retry_state = None
         self._completed = set()
         self._display_order = []
         self._shown = 0
@@ -103,13 +114,13 @@ class FailedDownloads(QWidget):
         bottom.setSpacing(10)
         self._can_clear = False
         self.feedback = QLabel()
-        self.feedback.hide()
-        self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.feedback.setFixedHeight(20)
+        self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         bottom.addWidget(self.feedback, 1)
         self.scroller.verticalScrollBar().valueChanged.connect(self._load_more)
         layout.addLayout(bottom)
         self.message_timer = QTimer(self, singleShot=True, interval=4200)
-        self.message_timer.timeout.connect(self.feedback.hide)
+        self.message_timer.timeout.connect(self.feedback.clear)
         theme.changed.connect(self.refresh_theme)
         self.refresh_theme()
 
@@ -204,11 +215,7 @@ class FailedDownloads(QWidget):
             self.notice("修改文件后请点刷新")
 
     def _copy(self, text):
-        from ui_main import _HISTORY_COPY_MIME
-        data = QMimeData()
-        data.setText(text)
-        data.setData(_HISTORY_COPY_MIME, b"1")
-        QApplication.clipboard().setMimeData(data)
+        copy_download_text(text)
         self.notice("已复制")
 
     def _force_download(self):
@@ -304,12 +311,19 @@ class FailedDownloads(QWidget):
         total = len(self._display_order)
         n = len(rows)
         self.count_changed.emit(len(store.failed))
-        key = (tuple(rows), total, retry, query, frozenset(self._completed))
+        self._can_clear = bool(store.failed) and not retry and not query
+        key = (tuple(rows), total, query)
+        state = (retry, frozenset(self._completed))
         if self.signature == key:
+            if state != self._retry_state:
+                for line, (card, button) in self._cards.items():
+                    self._sync_retry(line, card, button, retry)
+                self._retry_state = state
             return
+        self._cards.clear()
+        self._retry_state = state
         self.signature = key
         self.count.setText(f"{n} / {total}" if query else str(n))
-        self._can_clear = bool(store.failed) and not retry and not query
         same_view = getattr(self, "_previous_view", None) == query
         self._filtered = rows
         self._shown = min(n, max(self.BATCH, self._shown if same_view else 0))
@@ -354,18 +368,24 @@ class FailedDownloads(QWidget):
         badge.setFixedWidth(74)
         row.addWidget(badge)
         row.addWidget(_Line(line, "Detail"), 1)
-        active = line == retry
-        done = line in self._completed
-        caption = "已下载" if done else "下载中…" if active else "重试"
-        run = _button(caption, partial(self._retry, line), "primary")
-        run.setFixedWidth(64)
-        run.setEnabled(not retry)
+        run = _button("重试", partial(self._retry, line), "primary")
+        run.setFocusPolicy(Qt.TabFocus)
+        run.setFixedWidth(72)
+        self._cards[line] = (card, run)
+        self._sync_retry(line, card, run, retry)
         copy = _button("复制", partial(self._copy, line))
         remove = _button("删除", partial(self._delete, line), "danger")
-        card.setEnabled(not (active or done))
         for button in (run, copy, remove):
             button.setFixedHeight(26)
             row.addWidget(button)
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         return card
 
+    def _sync_retry(self, line, card, run, retry):
+        active = line == retry
+        done = line in self._completed
+        caption = "已下载" if done else "下载中…" if active else "重试"
+        if run.text() != caption:
+            run.setText(caption)
+        card.setEnabled(not (active or done))
+        run.setEnabled(not retry and not done)

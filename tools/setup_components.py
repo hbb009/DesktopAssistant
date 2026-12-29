@@ -75,8 +75,7 @@ def run(cmd, check=True, **kw):
     """回显并执行。cmd 为 list。"""
     print("  $", " ".join(str(c) for c in cmd))
     try:
-        subprocess.run(cmd, check=check, **kw)
-        return True
+        return subprocess.run(cmd, check=check, **kw).returncode == 0
     except FileNotFoundError:
         print("  ! 找不到可执行文件：", cmd[0])
         return False
@@ -278,27 +277,43 @@ def do_git() -> bool:
     return False
 
 
-def do_deps() -> bool:
-    """Install model dependencies and prepare the isolated Whisper interpreter."""
-    hr("② 模型相关 pip 依赖（语音转写等）")
-    req = ROOT / "requirements-models.txt"
-    if not req.is_file():
-        print("  ! 找不到", req)
-        return False
-    model_deps = pip("-r", str(req))
-    runtime = ROOT / "runtime" / "whisper"
+def runtime_packages(name: str) -> list[str]:
+    prefix = f"# @runtime {name} "
+    for line in (ROOT / "requirements-models.txt").read_text("utf-8").splitlines():
+        if line.startswith(prefix) and line[len(prefix):].strip():
+            return line[len(prefix):].split()
+    raise ValueError(f"模型清单没有运行环境 {name}")
+
+
+def install_runtime(name: str) -> bool:
+    packages = runtime_packages(name)
+    runtime = ROOT / "runtime" / name
     interpreter = runtime / ("Scripts/python.exe" if IS_WIN else "bin/python")
-    if not interpreter.is_file() and not run([PY, "-m", "venv", str(runtime)]):
+    shared_torch = name in ("hy-mt2", "reader-tts", "qwen-voice")
+    flags = ["--system-site-packages"] if shared_torch else []
+    if not interpreter.is_file() and not run([PY, "-m", "venv", *flags, str(runtime)]):
         return False
-    worker = ROOT / "utils" / "whisper_job.py"
-    if worker.is_file():
-        shutil.copy2(worker, runtime / "whisper_job.py")
-    whisper_deps = run([
-        str(interpreter), "-m", "pip", "install", "--default-timeout=120",
-        "-r", str(ROOT / "requirements-whisper.txt"),
-    ])
-    if whisper_deps:
-        whisper_deps = run([str(interpreter), "-m", "pip", "check"])
+    if name == "whisper":
+        worker = ROOT / "utils" / "whisper_job.py"
+        if worker.is_file():
+            shutil.copy2(worker, runtime / worker.name)
+    options = []
+    if name == "neutts-mini":
+        options.append("--only-binary=:all:")
+        local = MODEL / "NeuTTS-Mini-1"
+        if local.is_dir():
+            options.extend(["--find-links", str(local)])
+    if not run([str(interpreter), "-m", "pip", "install", "--default-timeout=120",
+                *options, *packages]):
+        return False
+    # Shared CUDA environments also see unrelated packages from the host.
+    return shared_torch or run([str(interpreter), "-m", "pip", "check"])
+
+
+def do_deps() -> bool:
+    hr("模型主环境及独立 Whisper 运行库")
+    model_deps = pip("-r", str(ROOT / "requirements-models.txt"))
+    whisper_deps = install_runtime("whisper")
     return model_deps and whisper_deps
 
 
@@ -1030,8 +1045,9 @@ def main() -> int:
         soft = (not ok) and k in SOFT_KEYS
         print(f"  [{'OK' if ok else ('..' if soft else '!!')}] {k}" + ("（可稍后手动安装，不影响其它功能）" if soft else ""))
 
-    check_all(deep_ocr=False)
-    print("★ 装完请【完全退出并重启】桌面助手；OCR 真测请到软件里点「检测」，或：python tools/setup_components.py --check-deep")
+    if set(keys) - {"ffmpeg", "deno", "git"}:
+        check_all(deep_ocr=False)
+        print("★ 装完请【完全退出并重启】桌面助手；OCR 真测请到软件里点「检测」，或：python tools/setup_components.py --check-deep")
     if any(k == "ffmpeg" for k in results):
         print("★ 装过 ffmpeg 的话，要新开一个命令行窗口 PATH 才生效。")
     return 0 if all(ok for k, ok in results.items() if k not in SOFT_KEYS) else 1

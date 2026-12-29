@@ -25,7 +25,10 @@ import time
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 import uuid
 import webbrowser
-from file_types import category, preview_type, CATEGORIES, extension
+if __package__:
+    from .file_types import category, preview_type, CATEGORIES, extension
+else:
+    from file_types import category, preview_type, CATEGORIES, extension
 
 WEB = Path(__file__).resolve().parent / "web"
 BASE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
@@ -128,7 +131,7 @@ class Station:
                     ready INTEGER NOT NULL DEFAULT 1);
                 CREATE INDEX IF NOT EXISTS inbox_age ON items(created) WHERE ready=1;
                 CREATE TABLE IF NOT EXISTS inbox_settings (
-                    id INTEGER PRIMARY KEY CHECK(id=1), keep15 INTEGER NOT NULL);
+                    id INTEGER PRIMARY KEY CHECK(id=1), keep7 INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS shared_doc (
                     id INTEGER PRIMARY KEY CHECK(id=1),
                     body TEXT NOT NULL DEFAULT '',
@@ -139,8 +142,12 @@ class Station:
                 db.execute("ALTER TABLE devices ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
             db.execute("UPDATE devices SET avatar=lower(hex(randomblob(4))) WHERE avatar=''")
             db.execute('INSERT OR IGNORE INTO station_profile VALUES (1,lower(hex(randomblob(4))))')
-            setting = db.execute('SELECT keep15 FROM inbox_settings WHERE id=1').fetchone()
-            self.keep15 = bool(setting and setting[0])
+            # 旧版授权的是 15 天清理。缩短保留期前需重新开启，避免升级时误删已有内容。
+            if 'keep7' not in {col['name'] for col in db.execute('PRAGMA table_info(inbox_settings)')}:
+                db.execute('ALTER TABLE inbox_settings RENAME COLUMN keep15 TO keep7')
+                db.execute('UPDATE inbox_settings SET keep7=0')
+            setting = db.execute('SELECT keep7 FROM inbox_settings WHERE id=1').fetchone()
+            self.keep7 = bool(setting and setting[0])
             self.avatar = db.execute('SELECT avatar FROM station_profile WHERE id=1').fetchone()[0]
             if 'last_seen' not in {col['name'] for col in db.execute('PRAGMA table_info(devices)')}:
                 db.execute('ALTER TABLE devices ADD COLUMN last_seen REAL NOT NULL DEFAULT 0')
@@ -182,18 +189,18 @@ class Station:
         with self.lock:
             with self.db() as db:
                 db.execute('INSERT OR REPLACE INTO inbox_settings VALUES (1,?)', (enabled,))
-            self.keep15 = enabled
+            self.keep7 = enabled
 
     def expire_inbox(self):
-        if not self.keep15:
+        if not self.keep7:
             return
-        cutoff = int(time.time()) - 15 * 86400
+        cutoff = int(time.time()) - 7 * 86400
         with self.db() as db:
             rows = db.execute(
                 "SELECT id FROM items WHERE ready=1 AND kind IN ('text','file') AND created<=?",
                 (cutoff,)).fetchall()
         for row in rows:
-            if self.stop.is_set() or not self.keep15:
+            if self.stop.is_set() or not self.keep7:
                 break
             try:
                 self.delete(row['id'])
@@ -475,14 +482,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/me' and not post:
             info = {'admin': self.server.admin, 'name': sender, 'avatar': avatar, 'url': self.st.url}
             if self.server.admin:
-                info['keep15'] = self.st.keep15
+                info['keep7'] = self.st.keep7
             return self.reply(info)
         if path == '/api/admin/retention' and post:
-            enabled = self.payload().get('keep15')
+            enabled = self.payload().get('keep7')
             if type(enabled) is not bool:
                 raise Problem(400, '保留设置无效。')
             self.st.set_retention(enabled)
-            return self.reply({'keep15': enabled})
+            return self.reply({'keep7': enabled})
         if path == '/api/profile' and post:
             data = self.payload()
             new_name = data.get('name')

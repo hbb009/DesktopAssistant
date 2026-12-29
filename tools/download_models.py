@@ -32,7 +32,7 @@ CATALOG = {
               "allow": ["*.json", "*.jinja", "*.txt", "*.model", "*.safetensors", "tokenizer*"]},
 
 }
-for key, name in (("qwen3-asr", "Qwen3-ASR-1.7B"), ("qwen25-omni", "Qwen2.5-Omni-3B")):
+for key, name in (("qwen3-tts", "Qwen3-TTS-12Hz-1.7B-CustomVoice"), ("qwen3-asr", "Qwen3-ASR-1.7B"), ("qwen25-omni", "Qwen2.5-Omni-3B")):
     CATALOG[key] = {
         "title": name, "local": name, "hf": f"Qwen/{name}", "ms": f"Qwen/{name}",
         "kind": "snapshot", "allow": ["*.json", "*.txt", "*.jinja", "*.model", "*.safetensors"],
@@ -42,6 +42,10 @@ def _ready(name: str) -> bool:
     d = MODEL / name
     if not d.is_dir():
         return False
+    if name == "Qwen3-TTS-12Hz-1.7B-CustomVoice":
+        return all((d / f).is_file() for f in (
+            "config.json", "model.safetensors", "tokenizer_config.json",
+            "speech_tokenizer/config.json", "speech_tokenizer/model.safetensors"))
     if name in ("Qwen3-ASR-1.7B", "Qwen2.5-Omni-3B"):
         try:
             index = json.loads((d / "model.safetensors.index.json").read_text("utf-8"))
