@@ -106,7 +106,7 @@ class _Browser:
                 raise RuntimeError("缺少 websockets 依赖，请更新程序依赖。") from None
             except Exception:
                 self.close()
-        raise RuntimeError("后台浏览器启动失败，请检查 Chrome 或 Edge，或切换本地翻译。")
+        raise RuntimeError("后台浏览器启动失败，请检查 Chrome 或 Edge。")
 
     def close(self):
         if self.ws is not None:
@@ -134,7 +134,7 @@ class _Browser:
         self.deadline = time.monotonic() + 20
         status = self._call("Page.navigate", url="https://translate.google.com/?" + query)
         if status.get("errorText"):
-            raise RuntimeError("无法连接 Google 翻译，请检查网络或切换本地翻译。")
+            raise RuntimeError("无法连接 Google 翻译，请检查网络。")
         last = None
         while time.monotonic() < self.deadline:
             self._check()
@@ -142,7 +142,7 @@ class _Browser:
             data = self._call("Runtime.evaluate", expression=_READ, returnByValue=True)
             value = data.get("result", {}).get("value") or {}
             if value.get("host") in ("consent.google.com", "www.google.com", "accounts.google.com"):
-                raise RuntimeError("Google 网页要求确认或验证，未写入译文，请切换本地翻译。")
+                raise RuntimeError("Google 网页要求确认或验证，未写入译文。")
             output = value.get("output", "")
             if value.get("source", "").strip() == source and output and output not in ("Translating...", "Translating…"):
                 if output == last:
@@ -209,7 +209,7 @@ def translate_batch(texts, direction, cancelled=lambda: False):
             size += length + 1
         run(group)
     except TimeoutError:
-        raise RuntimeError("Google 翻译网页超时，未替换原文。可重试或选用本地翻译。") from None
+        raise RuntimeError("Google 翻译网页超时，未替换原文。可重试。") from None
     except (RuntimeError, InterruptedError):
         raise
     except Exception:

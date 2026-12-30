@@ -10,6 +10,7 @@
 # (step 1 installer bat installs these automatically when missing)
 
 PyQt5>=5.15.0
+packaging>=21
 psutil>=5.9.0
 keyboard>=0.13.5
 pyperclip>=1.8.0

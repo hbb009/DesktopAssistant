@@ -60,6 +60,7 @@ _PAGE_ATTR = {
     "auk": "page_auk",
     "text_edit": "page_text_editor",
     "google_translate": "page_google_translate",
+    "custom_keys": "page_custom_keys",
     "quick_input": "page_quick_input",
     "prompt": "page_prompt",
     "points": "page_points",

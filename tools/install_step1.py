@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
-# CosyVoice / paddlepaddle 等锁版本的依赖只在这两个版本上验证过
+# CosyVoice 等锁版本的依赖只在这两个版本上验证过
 SUPPORTED_PY = ((3, 10), (3, 11))
 
 
@@ -61,7 +61,7 @@ def main() -> int:
     ver = sys.version_info[:2]
     if ver not in SUPPORTED_PY:
         print(f"[失败] 当前 Python 是 {ver[0]}.{ver[1]}，桌面助手只支持 Python 3.10 或 3.11。")
-        print("       CosyVoice、PaddlePaddle 等依赖锁定了版本，在其它版本上会装不上或运行出错。")
+        print("       CosyVoice 等依赖锁定了版本，在其它版本上会装不上或运行出错。")
         print("       请安装 Python 3.10 / 3.11（勾选 Add python.exe to PATH），新开命令行窗口后再运行本 bat。")
         print("       已装多个版本时，可让 PATH 里的 python 指向 3.10 / 3.11。")
         return 1

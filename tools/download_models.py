@@ -2,10 +2,8 @@
 """v9.21 外置模型下载 → model/
 
   python tools/download_models.py
-  python tools/download_models.py --only paddleocr
   python tools/download_models.py --only whisper-small
   python tools/download_models.py --only cosyvoice --mirror modelscope
-  python tools/download_models.py --only hy-mt2
 """
 from __future__ import annotations
 import argparse, json, subprocess, sys
@@ -15,24 +13,14 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "model"
 
 CATALOG = {
-    "paddleocr": {"title": "PaddleOCR-VL-1.6（约 1.9GB）", "local": "PaddleOCR-VL-1.6",
-                  "hf": "PaddlePaddle/PaddleOCR-VL-1.6", "ms": "PaddlePaddle/PaddleOCR-VL-1.6", "kind": "snapshot"},
-    "whisper-tiny": {"title": "faster-whisper-tiny", "local": "faster-whisper-tiny",
-                     "hf": "Systran/faster-whisper-tiny", "ms": "pengzhendong/faster-whisper-tiny", "kind": "snapshot"},
     "whisper-small": {"title": "faster-whisper-small（推荐起步）", "local": "faster-whisper-small",
                       "hf": "Systran/faster-whisper-small", "ms": "pengzhendong/faster-whisper-small", "kind": "snapshot"},
-    "whisper-large": {"title": "faster-whisper-large-v3", "local": "faster-whisper-large-v3",
-                      "hf": "Systran/faster-whisper-large-v3", "ms": "pengzhendong/faster-whisper-large-v3", "kind": "snapshot"},
     "cosyvoice": {"title": "Fun-CosyVoice3-0.5B（约 9GB）", "local": "Fun-CosyVoice3-0.5B",
                   "hf": "FunAudioLLM/Fun-CosyVoice3-0.5B-2512", "ms": "FunAudioLLM/Fun-CosyVoice3-0.5B-2512", "kind": "snapshot"},
     "cosyvoice-code": {"title": "CosyVoice 源码", "local": "CosyVoice", "kind": "git",
                        "url": "https://github.com/FunAudioLLM/CosyVoice.git"},
-    "hy-mt2": {"title": "Hy-MT2-1.8B（腾讯混元翻译，约 4GB）", "local": "Hy-MT2-1.8B",
-              "hf": "tencent/Hy-MT2-1.8B", "ms": "Tencent-Hunyuan/Hy-MT2-1.8B", "kind": "snapshot",
-              "allow": ["*.json", "*.jinja", "*.txt", "*.model", "*.safetensors", "tokenizer*"]},
-
 }
-for key, name in (("qwen3-tts", "Qwen3-TTS-12Hz-1.7B-CustomVoice"), ("qwen3-asr", "Qwen3-ASR-1.7B"), ("qwen25-omni", "Qwen2.5-Omni-3B")):
+for key, name in (("qwen25-omni", "Qwen2.5-Omni-3B"),):
     CATALOG[key] = {
         "title": name, "local": name, "hf": f"Qwen/{name}", "ms": f"Qwen/{name}",
         "kind": "snapshot", "allow": ["*.json", "*.txt", "*.jinja", "*.model", "*.safetensors"],
@@ -42,11 +30,7 @@ def _ready(name: str) -> bool:
     d = MODEL / name
     if not d.is_dir():
         return False
-    if name == "Qwen3-TTS-12Hz-1.7B-CustomVoice":
-        return all((d / f).is_file() for f in (
-            "config.json", "model.safetensors", "tokenizer_config.json",
-            "speech_tokenizer/config.json", "speech_tokenizer/model.safetensors"))
-    if name in ("Qwen3-ASR-1.7B", "Qwen2.5-Omni-3B"):
+    if name == "Qwen2.5-Omni-3B":
         try:
             index = json.loads((d / "model.safetensors.index.json").read_text("utf-8"))
             shards = set(index["weight_map"].values())
@@ -55,10 +39,6 @@ def _ready(name: str) -> bool:
             return False
     if name == "CosyVoice":
         return (d / "cosyvoice").is_dir() or (d / "README.md").is_file()
-    if name == "Hy-MT2-1.8B":
-        # tokenizer.json 约 9MB，不能当成权重。完整 model.safetensors 为 4077072784 字节。
-        w = d / "model.safetensors"
-        return w.is_file() and w.stat().st_size >= 3_000_000_000
     for f in d.rglob("*"):
         if f.is_file() and f.stat().st_size > 1_000_000 and ".git" not in f.parts:
             return True
@@ -127,14 +107,14 @@ def main():
         return 0
     keys = list(args.only)
     if args.all_light:
-        keys += ["paddleocr", "whisper-small"]
+        keys += ["whisper-small"]
     if not keys:
         for i, (k, v) in enumerate(CATALOG.items(), 1):
             print(f"  {i}. {k} — {v['title']}")
-        print("  a. 轻量（OCR+whisper-small）  q. 退出")
+        print("  a. 轻量（whisper-small）  q. 退出")
         c = input("选择：").strip().lower()
         if c in {"", "q"}: return 0
-        if c == "a": keys = ["paddleocr", "whisper-small"]
+        if c == "a": keys = ["whisper-small"]
         elif c.isdigit(): keys = [list(CATALOG)[int(c) - 1]]
         else: keys = [c]
     for k in keys:

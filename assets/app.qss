@@ -417,24 +417,7 @@ QFrame[funcCard="1"] QLineEdit[pathStyle="folder"]:read-only {
   background: #303640;
   color: #c1c6d2;
 }
-/* 6) 滚动条（纵向全站统一：6px 细条 · 上下圆头 · 橙色；横向保留旧样式）--- */
-QScrollBar:vertical {
-  background: transparent;
-  border: none;
-  width: 6px;
-  margin: 2px 0 2px 0;
-}
-QScrollBar::handle:vertical {
-  background: #f0a542;
-  border-radius: 3px;
-  min-height: 28px;
-}
-QScrollBar::handle:vertical:hover {
-  background: #f7bb64;
-}
-QScrollBar::handle:vertical:pressed {
-  background: #dd932f;
-}
+/* 横向滚动条。纵向由 styles.style_all.VERTICAL_SCROLLBAR_QSS 统一提供。 */
 QScrollBar:horizontal {
   background: transparent;
   border: none;
@@ -449,8 +432,8 @@ QScrollBar::handle:horizontal {
 QScrollBar::handle:horizontal:hover {
   background: rgba(255,255,255,0.30);
 }
-QScrollBar::add-line, QScrollBar::sub-line { height:0; width:0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { height:0; width:0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: none; }
 
 /* ===== SideBar 主菜单：悬停/选中热区更明显；字重/内边距固定防文字闪动 ===== */
 #SideBar QPushButton[kind="side"] {
@@ -706,9 +689,8 @@ QListWidget#FastSaveList::item:selected:!active {
 }
 
 /* 滚动条尺寸固定 */
-QScrollBar:vertical { width: 6px; }
 QScrollBar:horizontal { height: 10px; }
-QScrollBar::handle { min-height: 24px; }
+QScrollBar::handle:horizontal { min-height: 24px; }
 /* ===== Screenshot 页面（page_screenshot.py，v9.9.5 标准改造）===== */
 /* 5 张卡片统一外观：背景/边框/圆角，标题已内嵌（install_card_title），margin-top 收为 0 */
 QGroupBox#CardShotEnable,
@@ -840,96 +822,6 @@ QTextEdit#DouyinLogBox[recordStyle="simple"] {
   selection-color: #f8f9fc;
 }
 
-/* ── 【记录区竖向滚动条标准】来源：截图工具「截图与操作记录」
-   特征：与全局统一——宽 6px、透明轨道、橙色圆头滑块(min 28px)、无上下箭头
-   （颜色/宽度全站一致，此处仅确保记录区命中同款样式；见 app_light.qss）
-   适用：
-     · QListWidget[recordStyle="dashed"|"simple"]  截图/速存/简易记录
-     · QTextEdit[recordStyle="simple"]             简易记录（含抖音运行日志）
-     · QTextEdit#PasteContentEdit            粘贴助手「内容」
-     · QTextBrowser#OverviewVerBrowser       系统总览「操作与安装教程」
-     · QScrollArea#RecordsScroll             积分计算「历史记录」
-     · QScrollArea#VoiceRecordsScroll        语音编辑「转写结果」
-     · QTextEdit#DouyinLogBox                抖音下载「运行日志」（兼容旧 objectName）
-     · QScrollArea#TzClockScroll             时区汇率「世界时钟」城市区
-   ── */
-QListWidget[recordStyle="dashed"] QScrollBar:vertical,
-QListWidget[recordStyle="simple"] QScrollBar:vertical,
-QTextEdit[recordStyle="simple"] QScrollBar:vertical,
-QTextEdit#PasteContentEdit QScrollBar:vertical,
-QTextBrowser#OverviewVerBrowser QScrollBar:vertical,
-QScrollArea#RecordsScroll QScrollBar:vertical,
-QScrollArea#VoiceRecordsScroll QScrollBar:vertical,
-QTextEdit#DouyinLogBox QScrollBar:vertical,
-QScrollArea#TzClockScroll QScrollBar:vertical {
-  background: transparent;
-  width: 6px;
-  margin: 2px 0 2px 0;
-}
-QListWidget[recordStyle="dashed"] QScrollBar::handle:vertical,
-QListWidget[recordStyle="simple"] QScrollBar::handle:vertical,
-QTextEdit[recordStyle="simple"] QScrollBar::handle:vertical,
-QTextEdit#PasteContentEdit QScrollBar::handle:vertical,
-QTextBrowser#OverviewVerBrowser QScrollBar::handle:vertical,
-QScrollArea#RecordsScroll QScrollBar::handle:vertical,
-QScrollArea#VoiceRecordsScroll QScrollBar::handle:vertical,
-QTextEdit#DouyinLogBox QScrollBar::handle:vertical,
-QScrollArea#TzClockScroll QScrollBar::handle:vertical {
-  background: #f0a542;
-  border-radius: 3px;
-  min-height: 28px;
-}
-QListWidget[recordStyle="dashed"] QScrollBar::handle:vertical:hover,
-QListWidget[recordStyle="simple"] QScrollBar::handle:vertical:hover,
-QTextEdit[recordStyle="simple"] QScrollBar::handle:vertical:hover,
-QTextEdit#PasteContentEdit QScrollBar::handle:vertical:hover,
-QTextBrowser#OverviewVerBrowser QScrollBar::handle:vertical:hover,
-QScrollArea#RecordsScroll QScrollBar::handle:vertical:hover,
-QScrollArea#VoiceRecordsScroll QScrollBar::handle:vertical:hover,
-QTextEdit#DouyinLogBox QScrollBar::handle:vertical:hover,
-QScrollArea#TzClockScroll QScrollBar::handle:vertical:hover {
-  background: #f7bb64;
-}
-QListWidget[recordStyle="dashed"] QScrollBar::add-line:vertical,
-QListWidget[recordStyle="dashed"] QScrollBar::sub-line:vertical,
-QListWidget[recordStyle="simple"] QScrollBar::add-line:vertical,
-QListWidget[recordStyle="simple"] QScrollBar::sub-line:vertical,
-QTextEdit[recordStyle="simple"] QScrollBar::add-line:vertical,
-QTextEdit[recordStyle="simple"] QScrollBar::sub-line:vertical,
-QTextEdit#PasteContentEdit QScrollBar::add-line:vertical,
-QTextEdit#PasteContentEdit QScrollBar::sub-line:vertical,
-QTextBrowser#OverviewVerBrowser QScrollBar::add-line:vertical,
-QTextBrowser#OverviewVerBrowser QScrollBar::sub-line:vertical,
-QScrollArea#RecordsScroll QScrollBar::add-line:vertical,
-QScrollArea#RecordsScroll QScrollBar::sub-line:vertical,
-QScrollArea#VoiceRecordsScroll QScrollBar::add-line:vertical,
-QScrollArea#VoiceRecordsScroll QScrollBar::sub-line:vertical,
-QTextEdit#DouyinLogBox QScrollBar::add-line:vertical,
-QTextEdit#DouyinLogBox QScrollBar::sub-line:vertical,
-QScrollArea#TzClockScroll QScrollBar::add-line:vertical,
-QScrollArea#TzClockScroll QScrollBar::sub-line:vertical {
-  height: 0px; background: none; border: none;
-}
-QListWidget[recordStyle="dashed"] QScrollBar::add-page:vertical,
-QListWidget[recordStyle="dashed"] QScrollBar::sub-page:vertical,
-QListWidget[recordStyle="simple"] QScrollBar::add-page:vertical,
-QListWidget[recordStyle="simple"] QScrollBar::sub-page:vertical,
-QTextEdit[recordStyle="simple"] QScrollBar::add-page:vertical,
-QTextEdit[recordStyle="simple"] QScrollBar::sub-page:vertical,
-QTextEdit#PasteContentEdit QScrollBar::add-page:vertical,
-QTextEdit#PasteContentEdit QScrollBar::sub-page:vertical,
-QTextBrowser#OverviewVerBrowser QScrollBar::add-page:vertical,
-QTextBrowser#OverviewVerBrowser QScrollBar::sub-page:vertical,
-QScrollArea#RecordsScroll QScrollBar::add-page:vertical,
-QScrollArea#RecordsScroll QScrollBar::sub-page:vertical,
-QScrollArea#VoiceRecordsScroll QScrollBar::add-page:vertical,
-QScrollArea#VoiceRecordsScroll QScrollBar::sub-page:vertical,
-QTextEdit#DouyinLogBox QScrollBar::add-page:vertical,
-QTextEdit#DouyinLogBox QScrollBar::sub-page:vertical,
-QScrollArea#TzClockScroll QScrollBar::add-page:vertical,
-QScrollArea#TzClockScroll QScrollBar::sub-page:vertical {
-  background: none;
-}
 /* 记录字号档位：默认沿用普通字号，需要放大时叠加 recordSize="lg"
    用法：list_widget.setProperty("recordSize", "lg") */
 QListWidget[recordStyle="dashed"][recordSize="lg"] {
@@ -1841,12 +1733,6 @@ QGroupBox#QuickKeyboard { background:transparent; border:none; }
 QListWidget#QuickSimilar::item {background:rgba(255,255,255,22);border:1px solid rgba(255,255,255,16);border-radius:5px;}
 #PasteClipboardHistory::item {margin:2px; border-radius:7px; background:rgba(255,255,255,18);}
 #PasteClipboardHistory::item:selected {background:rgba(81,138,233,100);}
-/* 纵向滚动条与粘贴助手一致：宽 6px、橙色圆头。勿改回浅色 10px。 */
-QScrollBar:vertical {background:transparent;width:6px;margin:2px 0;}
-QScrollBar::handle:vertical {background:#f0a542;border-radius:3px;min-height:28px;}
-QScrollBar::handle:vertical:hover {background:#f7bb64;}
-QScrollBar::handle:vertical:pressed {background:#dd932f;}
-
 #RatioScrollHost QLineEdit, #RatioScrollHost QPushButton[role="nav"], #RatioScrollHost QPushButton#CharChip {
  background:rgba(255,255,255,32);border:1px solid rgba(255,255,255,48);border-radius:9px;color:#f7f8fa;
 }

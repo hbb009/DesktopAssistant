@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 from pages.shared_log_panel import SharedLogPanel
 from styles.file_drop import file_drop_style, paint_drop_hint
 from styles.style_all import (
+    CARD_SECTION_HEADER_H,
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme,
     tk,
@@ -39,12 +40,9 @@ from styles.style_all import (
 )
 from utils.voice_input import (
     RecordWorker,
-    ASR,
-    LiveAsrSession,
     TranscribeWorker,
     TranscribeFileWorker,
     SAMPLE_RATE,
-    MODEL_CHOICES,
     scan_local_models,
     pick_default_model,
     voice_deps_ok,
@@ -58,7 +56,7 @@ from utils.voice_input import (
     ve_op_msg,
 )
 from utils.qthread_util import stop_qthread
-from MarkdownViewer.cosy_speak import VOICE_CHOICES, selected_voice, mini_ready, MINI_VOICES
+from MarkdownViewer.cosy_speak import mini_ready, MINI_VOICES
 
 
 def _record_kind(audio_path: str = "", txt_path: str = "") -> str:
@@ -486,9 +484,9 @@ class _VoiceScan(QRunnable):
             self.signals.ready.emit(self.generation, result, "")
 
 
-def _inspect_voice_models(requested):
+def _inspect_voice_models():
     local = scan_local_models()
-    model = requested or (ASR if ASR in local or not local else local[0])
+    model = pick_default_model()
     capture = voice_deps_ok(model)
     # 缺少麦克风库时，上传文件仍可能可用。
     upload = capture if capture[0] else voice_deps_ok(model, recording=False)
@@ -502,7 +500,7 @@ class PageVoiceInput(QWidget):
     MODE_HOLD = "hold"    # A：按住录音，松手结束
     MODE_CLICK = "click"  # B：点击开始，再点结束
     # 「录音」与「转写结果」两块的标题行统一高度，保证文字对齐
-    _SECTION_HDR_H = 30
+    _SECTION_HDR_H = CARD_SECTION_HEADER_H
     # 两块卡片顶部留白：出厂 CARD_TOP_GAP 基础上减 10px
     _ROW_TOP_PAD = max(2, CARD_TOP_GAP - 10)
 
@@ -518,15 +516,12 @@ class PageVoiceInput(QWidget):
         self._file_deps = None
         self._deps_generation = 0
         self._records_generation = 0
-        self._model_chosen = False
         self._record_queue = deque()
         self._record_timer = QTimer(self, singleShot=True, interval=10)
         self._record_timer.timeout.connect(self._insert_record_batch)
         self._deps_timer = QTimer(self, singleShot=True, interval=0)
         self._deps_timer.timeout.connect(self._check_dependencies)
         self._active_mode = None
-        self._live = None
-        self._preview_enabled = False
         self._closing = False
         self._recorder = None
         self._transcriber = None
@@ -551,7 +546,6 @@ class PageVoiceInput(QWidget):
         self._selected_rec = None     # 点选的「录音」卡，供右栏播放按钮
 
         self._build_ui()
-        self.combo_model.currentIndexChanged.connect(self.refresh_deps)
         theme.changed.connect(self.refresh_theme)
         self._refresh_record_btn()
         self._update_empty_hint()
@@ -601,14 +595,8 @@ class PageVoiceInput(QWidget):
         lbl_m.setObjectName("CalcFieldLabel")
         lbl_m.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         hm.addWidget(lbl_m)
-        self.combo_model = QComboBox()
-        self.combo_model.setMinimumWidth(0)
-        self.combo_model.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        for key, label in MODEL_CHOICES:
-            self.combo_model.addItem(label, key)
-        self.combo_model.setCurrentIndex(self.combo_model.findData(ASR))
-        hm.addWidget(self.combo_model, 1)
-
+        self.model_label = QLabel(pick_default_model())
+        hm.addWidget(self.model_label, 1)
         cl.addLayout(hm)
 
         self.lbl_status = QLabel("就绪")
@@ -651,14 +639,6 @@ class PageVoiceInput(QWidget):
             layout.addWidget(button)
             record_row.addWidget(card, 1)
         col_left_lay.addLayout(record_row)
-
-        self.draft = QPlainTextEdit()
-        self.draft.setReadOnly(True)
-        self.draft.setAccessibleName("最近一段识别草稿")
-        self.draft.setPlaceholderText("等待分段识别…")
-        self.draft.setFixedHeight(54)
-        self.draft.hide()
-        col_left_lay.addWidget(self.draft)
 
         upload_card = make_card("VoiceUploadCard")
         self._func_cards.append(upload_card)
@@ -724,23 +704,16 @@ class PageVoiceInput(QWidget):
         voices.setSpacing(6)
         self._install_section_head(voices, "阅读器朗读音色")
         engine_row = QHBoxLayout()
-        self.reader_engine = QComboBox()
-        self.reader_engine.setAccessibleName("阅读器朗读引擎")
-        self.reader_engine.setMinimumWidth(0)
-        self.reader_engine.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.reader_engine.addItem("自动 · 优先 NeuTTS Mini 1", "auto")
-        self.reader_engine.addItem("Qwen3-TTS", "qwen")
+        self.reader_engine = QLabel("NeuTTS Mini 1")
         engine_row.addWidget(self.reader_engine, 1)
         self._mini_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.mini_install = QPushButton("安装 NeuTTS")
         self.mini_install.clicked.connect(self._install_reader_mini)
         engine_row.addWidget(self.mini_install)
         voices.addLayout(engine_row)
-        self._qwen_voices = {g: selected_voice({}, g) for g in VOICE_CHOICES}
         self._mini_voice = "wei"
-        self._using_mini = False
         self.reader_voice_combos = {}
-        for gender, choices in VOICE_CHOICES.items():
+        for gender, choices in MINI_VOICES.items():
             row = QHBoxLayout()
             label = QLabel(gender + "声")
             label.setObjectName("CalcFieldLabel")
@@ -750,14 +723,12 @@ class PageVoiceInput(QWidget):
             combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             for name, description in choices.items():
                 combo.addItem(f"{name} · {description}", name)
-            combo.setCurrentIndex(combo.findData(selected_voice({}, gender)))
             combo.currentIndexChanged.connect(self._reader_voice_changed)
             self.reader_voice_combos[gender] = combo
             label.setBuddy(combo)
             row.addWidget(label)
             row.addWidget(combo, 1)
             voices.addLayout(row)
-        self.reader_engine.currentIndexChanged.connect(self._reader_engine_changed)
         self._sync_reader_engine()
         right_column = QVBoxLayout()
         right_column.setSpacing(PAGE_ROW_GAP)
@@ -819,60 +790,31 @@ class PageVoiceInput(QWidget):
     def _sync_reader_engine(self):
         ready = mini_ready(self._mini_path)
         self.mini_install.setVisible(not ready)
-        self.reader_engine.setItemText(0, "NeuTTS Mini 1" if ready else "自动 · 当前 Qwen3-TTS")
-        self._using_mini = ready and self.reader_engine.currentData() == "auto"
-        choices = MINI_VOICES if self._using_mini else VOICE_CHOICES
+        self.reader_engine.setText("NeuTTS Mini 1" if ready else "NeuTTS 未就绪")
         for gender, combo in self.reader_voice_combos.items():
             blocked = combo.blockSignals(True)
-            combo.clear()
-            for name, desc in choices[gender].items():
-                combo.addItem(f"{name} · {desc}", name)
-            value = self._qwen_voices[gender]
-            if self._using_mini:
-                value = self._mini_voice if gender == "男" else "mei"
+            value = self._mini_voice if gender == "男" else "mei"
             combo.setCurrentIndex(max(0, combo.findData(value)))
+            combo.setEnabled(ready and combo.count() > 1)
             combo.blockSignals(blocked)
 
-    def _reader_engine_changed(self, index):
-        self._sync_reader_engine()
-        self._reader_voice_changed(index)
-
     def _reader_voice_changed(self, _index):
-        if self._using_mini:
-            self._mini_voice = self.reader_voice_combos["男"].currentData()
-        else:
-            self._qwen_voices = {g: c.currentData() for g, c in self.reader_voice_combos.items()}
+        self._mini_voice = self.reader_voice_combos["男"].currentData()
         if self._prefs_dirty:
             self._prefs_dirty()
 
     def export_settings(self) -> dict:
         """写入 user.txt 的语音录入段。"""
         return {
-            "model": str(self.combo_model.currentData() or ""),
-            "reader_voices": dict(self._qwen_voices),
-            "reader_engine": self.reader_engine.currentData(),
+            "model": pick_default_model(),
             "mini_voice": self._mini_voice,
         }
 
     def apply_settings(self, data: dict):
         """恢复模型及朗读音色。"""
         data = data or {}
-        self._qwen_voices = {g: selected_voice(data, g) for g in VOICE_CHOICES}
         self._mini_voice = data.get("mini_voice", "wei")
-        blocked = self.reader_engine.blockSignals(True)
-        self.reader_engine.setCurrentIndex(int(data.get("reader_engine") == "qwen"))
-        self.reader_engine.blockSignals(blocked)
         self._sync_reader_engine()
-        if "model" in data:
-            key = str(data.get("model") or "")
-            idx = self.combo_model.findData(key)
-            if idx >= 0:
-                self._model_chosen = True
-                self.combo_model.blockSignals(True)
-                self.combo_model.setCurrentIndex(idx)
-                self.combo_model.blockSignals(False)
-                if self.isVisible():
-                    self.refresh_deps()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -917,8 +859,6 @@ class PageVoiceInput(QWidget):
     def refresh_deps(self, index=None):
         if self._closing:
             return
-        if index is not None:
-            self._model_chosen = True
         self._deps_generation += 1
         self._file_deps = None
         self._capture_deps_ready = False
@@ -927,9 +867,8 @@ class PageVoiceInput(QWidget):
         self._deps_timer.start()
 
     def _check_dependencies(self):
-        model = self.combo_model.currentData() if self._model_chosen else None
         QThreadPool.globalInstance().start(_VoiceScan(
-            self._deps_generation, _inspect_voice_models, self._dependencies_ready, model))
+            self._deps_generation, _inspect_voice_models, self._dependencies_ready))
 
     def _dependencies_ready(self, generation, result, error):
         if self._closing or generation != self._deps_generation:
@@ -939,16 +878,7 @@ class PageVoiceInput(QWidget):
             self._show_deps(self._file_deps)
             return
         model, local, capture, self._file_deps = result
-        combo = self.combo_model
-        blocked = combo.blockSignals(True)
-        try:
-            for i, (key, label) in enumerate(MODEL_CHOICES):
-                tag = "本地" if key in local else "需下载"
-                combo.setItemText(i, f"{label}  [{tag}]")
-            combo.setCurrentIndex(combo.findData(model))
-        finally:
-            combo.blockSignals(blocked)
-        self._model_chosen = True
+        self.model_label.setText(model if model in local else model + "（未安装）")
         self._show_deps(capture)
 
     def _show_deps(self, result):
@@ -1060,7 +990,6 @@ class PageVoiceInput(QWidget):
     def _refresh_record_btn(self):
         idle = self._state == "idle"
         recording = self._state == "recording"
-        self.combo_model.setEnabled(idle)
         self.btn_file.setEnabled(idle and self._file_deps is not None)
         for mode, button in self.record_buttons.items():
             active = recording and mode == self._active_mode
@@ -1088,19 +1017,15 @@ class PageVoiceInput(QWidget):
         if not self._capture_deps_ready:
             return
         self._active_mode = mode
-        self._preview_enabled = self.combo_model.currentData() == ASR
         self.waveform.samples.clear()
         self.waveform.update()
-        self.draft.clear()
-        self.draft.setVisible(self._preview_enabled)
         self._state = "recording"
         self._elapsed = 0
         self._elapsed_timer.start()
         self._refresh_record_btn()
 
-        self._recorder = RecordWorker(SAMPLE_RATE, parent=self, preview=self._preview_enabled)
+        self._recorder = RecordWorker(SAMPLE_RATE, parent=self)
         self._recorder.waveform.connect(self._on_waveform)
-        self._recorder.preview_audio.connect(self._on_preview_audio)
         self._recorder.finished_audio.connect(self._on_audio_ready)
         self._recorder.fail.connect(self._on_fail)
         self._recorder.finished.connect(self._recorder.deleteLater)
@@ -1111,36 +1036,6 @@ class PageVoiceInput(QWidget):
         if self._state == "recording" and self.sender() is self._recorder:
             self.waveform.samples.extend(samples)
             self.waveform.update()
-
-    def _on_preview_audio(self, audio):
-        if self._state != "recording" or not self._preview_enabled or self.sender() is not self._recorder:
-            return
-        try:
-            if self._live is None:
-                self._live = LiveAsrSession(language=None, parent=self)
-                self._live.draft.connect(self._show_draft)
-                self._live.done.connect(self._on_done)
-                self._live.fail.connect(self._on_preview_fail)
-            self._live.feed(audio)
-        except (OSError, ValueError) as exc:
-            self._on_preview_fail(str(exc))
-
-    def _show_draft(self, text):
-        if self._state == "recording" and self.sender() is self._live:
-            self.draft.setPlainText("草稿 · " + text)
-
-    def _close_preview(self):
-        if self._live is not None:
-            self._live.close()
-            self._live = None
-        self._preview_enabled = False
-
-    def _on_preview_fail(self, detail):
-        self._close_preview()
-        self.draft.hide()
-        self._log(f"分段预览已关闭 · {detail}", level="warn")
-        if self._pending_audio_path and self._state == "transcribing":
-            self._transcribe_saved_file(self._pending_audio_path)
 
     def _stop_recording(self, mode):
         if self._state != "recording" or self._active_mode != mode:
@@ -1189,13 +1084,7 @@ class PageVoiceInput(QWidget):
         self.lbl_status.setText("● 已保存，识别中")
         self.lbl_status.setStyleSheet(f"color:{tk('warn')}; font-size:13px;")
 
-        model_size = self.combo_model.currentData() or pick_default_model()
-        if self._live is not None:
-            try:
-                self._live.finish(wav_path)
-            except OSError as exc:
-                self._on_preview_fail(str(exc))
-            return
+        model_size = pick_default_model()
         self._transcriber = TranscribeWorker(
             audio,
             samplerate,
@@ -1244,7 +1133,7 @@ class PageVoiceInput(QWidget):
         self._transcribe_saved_file(path)
 
     def _transcribe_saved_file(self, path):
-        model_size = self.combo_model.currentData() or pick_default_model()
+        model_size = pick_default_model()
         self._transcriber = TranscribeFileWorker(
             path,
             model_size=model_size,
@@ -1538,11 +1427,9 @@ class PageVoiceInput(QWidget):
             self._log(f"无法播放：{e}", level="err")
 
     def _reset_idle(self):
-        self._close_preview()
         if self._active_mode is not None:
             self.waveform.samples.clear()
             self.waveform.update()
-            self.draft.hide()
         self._active_mode = None
         self._elapsed_timer.stop()
         self._state = "idle"
@@ -1568,7 +1455,6 @@ class PageVoiceInput(QWidget):
         self._deps_timer.stop()
         self._record_timer.stop()
         self._record_queue.clear()
-        self._close_preview()
         try:
             self._elapsed_timer.stop()
         except Exception:

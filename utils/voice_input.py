@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PyQt5.QtCore import QObject, QProcess, QProcessEnvironment, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QThread, pyqtSignal
 
 
 def _pkg_available(name: str) -> bool:
@@ -38,7 +38,7 @@ def _refresh_pkg_finders() -> None:
 HAS_SOUNDDEVICE = _pkg_available("sounddevice") and _pkg_available("numpy")
 from utils.idle_unload import IdleUnload
 from utils.whisper_runtime import isolated_whisper_command, whisper_available
-from utils.qwen_voice_job import QWEN_MODELS, ASR, weights_ready
+from utils.qwen_voice_job import QWEN_MODELS, OMNI, weights_ready
 
 SAMPLE_RATE = 16000  # whisper 原生 16k 单声道
 
@@ -509,17 +509,11 @@ def scan_local_models() -> list:
 
 
 def pick_default_model() -> str:
-    """语音录入首选 ASR，只有 Omni 已就绪时使用 Omni。"""
-    ready = scan_local_models()
-    return ASR if ASR in ready or not ready else ready[0]
+    return OMNI
 
 
 def pick_default_whisper_model() -> str:
     """为声音克隆选择原声逐字稿模型。"""
-    for prefer in ("small", "tiny", "large-v3"):
-        directory = local_model_dir(prefer)
-        if os.path.isdir(directory) and os.listdir(directory):
-            return prefer
     return "small"
 
 
@@ -552,8 +546,6 @@ def voice_deps_ok(model_size="small", *, recording=True) -> tuple:
             missing.append(f"model/{model_size} 模型权重")
         if not _qwen_runtime_command():
             packages = ["torch", "transformers", "av", "accelerate"]
-            if model_size == ASR:
-                packages.append("qwen_asr")
             missing.extend(pkg for pkg in packages if not _pkg_available(pkg))
     elif not whisper_available():
         missing.append("faster-whisper")
@@ -565,15 +557,13 @@ class RecordWorker(QThread):
 
     finished_audio = pyqtSignal(object, int)  # audio, samplerate
     waveform = pyqtSignal(object)
-    preview_audio = pyqtSignal(object)
     fail = pyqtSignal(str)
 
-    def __init__(self, samplerate: int = SAMPLE_RATE, parent=None, *, preview=False):
+    def __init__(self, samplerate: int = SAMPLE_RATE, parent=None):
         super().__init__(parent)
         self.samplerate = samplerate
         self._frames = []
         self._stop_flag = False
-        self.preview = preview
 
     def stop(self):
         self._stop_flag = True
@@ -592,8 +582,7 @@ class RecordWorker(QThread):
                     self._frames.append(indata.copy())
 
             blocksize = max(1, self.samplerate // 20)
-            cursor = preview_start = 0
-            blocks_per_preview = max(1, round(5 * self.samplerate / blocksize))
+            cursor = 0
             with sd.InputStream(
                 samplerate=self.samplerate,
                 blocksize=blocksize,
@@ -608,10 +597,6 @@ class RecordWorker(QThread):
                         continue
                     cursor += len(blocks)
                     self.waveform.emit([(float(b.min()), float(b.max())) for b in blocks])
-                    while self.preview and cursor - preview_start >= blocks_per_preview:
-                        end = preview_start + blocks_per_preview
-                        self.preview_audio.emit(np.concatenate(self._frames[preview_start:end]).ravel())
-                        preview_start = end
 
             if self._frames:
                 audio = np.concatenate(self._frames, axis=0).reshape(-1)
@@ -631,102 +616,6 @@ def _voice_job_command(qwen):
     if is_frozen():
         return [sys.executable, "--qwen-voice-job" if qwen else "--whisper-job"]
     return [sys.executable, "-m", "utils.qwen_voice_job" if qwen else "utils.whisper_job"]
-
-
-class LiveAsrSession(QObject):
-    """One isolated ASR process per recording, shared by previews and the final pass."""
-
-    done = pyqtSignal(str)
-    fail = pyqtSignal(str)
-    draft = pyqtSignal(str)
-
-    def __init__(self, language, parent):
-        super().__init__(parent)
-        self.temp = tempfile.TemporaryDirectory(prefix="deskassist_asr_", ignore_cleanup_errors=True)
-        self.folder = Path(self.temp.name)
-        self.count = 0
-        self.closed = False
-        self.proc = QProcess(self)
-        self.proc.setWorkingDirectory(base_dir())
-        env = QProcessEnvironment.systemEnvironment()
-        env.insert("HF_HUB_OFFLINE", "1")
-        env.remove("QT_PLUGIN_PATH")
-        self.proc.setProcessEnvironment(env)
-        self.proc.readyReadStandardOutput.connect(self._read_drafts)
-        self.proc.setStandardErrorFile(QProcess.nullDevice())
-        self.proc.finished.connect(self._finished)
-        self.proc.errorOccurred.connect(self._error)
-        self.timeout = QTimer(self)
-        self.timeout.setSingleShot(True)
-        self.timeout.timeout.connect(lambda: self._failed("最终转写超时"))
-        meta = dict(model_size=ASR, model_dir=local_model_dir(ASR), language=language,
-                    live_dir=str(self.folder), out=str(self.folder / "out.txt"),
-                    err=str(self.folder / "err.txt"))
-        self.meta = self.folder / "meta.json"
-        self.meta.write_text(json.dumps(meta), encoding="utf-8")
-
-    def feed(self, audio):
-        import numpy as np
-
-        # Keep at most one pending preview when loading or decoding is slow.
-        # The final pass always reads the complete recording.
-        if self.count and (self.folder / f"{self.count - 1}.npy").exists():
-            return
-        pending = self.folder / "chunk.npy"
-        np.save(pending, audio)
-        pending.replace(self.folder / f"{self.count}.npy")
-        self.count += 1
-        if self.count == 1:
-            program, *args = _voice_job_command(True)
-            self.proc.start(program, [*args, str(self.meta)])
-        self.proc.write(b"chunk\n")
-
-    def _read_drafts(self):
-        while self.proc.canReadLine():
-            line = bytes(self.proc.readLine())
-            if line.startswith(b"DRAFT "):
-                self.draft.emit(json.loads(line[6:]))
-
-    def finish(self, wav_path):
-        pending = self.folder / "final.tmp"
-        pending.write_text(json.dumps(wav_path), encoding="utf-8")
-        pending.replace(self.folder / "final.json")
-        self.proc.closeWriteChannel()
-        self.timeout.start(600_000)
-
-    def _error(self, error):
-        if error == QProcess.FailedToStart:
-            self._failed(self.proc.errorString())
-
-    def _finished(self, code, status):
-        if self.closed:
-            return
-        try:
-            if code or status != QProcess.NormalExit:
-                err = self.folder / "err.txt"
-                raise RuntimeError(err.read_text("utf-8")[-1000:] if err.exists() else f"模型进程退出 ({code})")
-            text = (self.folder / "out.txt").read_text("utf-8")
-        except (OSError, RuntimeError) as exc:
-            self._failed(str(exc))
-            return
-        self.close()
-        self.done.emit(text)
-
-    def _failed(self, detail):
-        if not self.closed:
-            self.close()
-            self.fail.emit(detail)
-
-    def close(self):
-        if self.closed:
-            return
-        self.closed = True
-        self.timeout.stop()
-        if self.proc.state() != QProcess.NotRunning:
-            self.proc.kill()
-            self.proc.waitForFinished(3000)
-        self.temp.cleanup()
-        self.deleteLater()
 
 
 @_WHISPER_IDLE.use()

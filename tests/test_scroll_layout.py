@@ -1,4 +1,5 @@
 import os
+import re
 import unittest
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from PyQt5.QtWidgets import (QApplication, QListWidget, QTableWidget, QTreeWidge
                              QTreeWidgetItem, QScrollArea, QWidget, QPlainTextEdit,
                              QTextEdit, QTextBrowser, QHeaderView)
 from utils.scroll_layout import reserve_vertical_scrollbar
+from styles.style_all import VERTICAL_SCROLLBAR_QSS
 
 
 class ShowFilter(QObject):
@@ -40,7 +42,7 @@ class ScrollLayoutTests(unittest.TestCase):
                 with self.subTest(theme=theme, widget=kind.__name__):
                     w = kind()
                     try:
-                        w.setStyleSheet(css)
+                        w.setStyleSheet(css + "\n" + VERTICAL_SCROLLBAR_QSS)
                         w.resize(380, 180)
                         if kind is QScrollArea:
                             w.setWidget(QWidget())
@@ -54,6 +56,7 @@ class ScrollLayoutTests(unittest.TestCase):
                         self.settle()
                         bar = w.verticalScrollBar()
                         self.assertEqual(bar.maximum(), 0)
+                        self.assertEqual(bar.width(), 6)
                         before = w.viewport().geometry()
                         width = w.columnWidth(1) if kind is QTableWidget else None
                         for full in (True, False, True, False):
@@ -81,6 +84,43 @@ class ScrollLayoutTests(unittest.TestCase):
                     finally:
                         w.close()
                         w.deleteLater()
+
+    def test_no_local_vertical_styles(self):
+        root = Path(__file__).resolve().parents[1]
+        sources = list(root.glob("*.py"))
+        for folder in ("pages", "styles", "utils", "assets"):
+            sources.extend((root / folder).rglob("*.qss"))
+            if folder != "assets":
+                sources.extend((root / folder).rglob("*.py"))
+        overrides = re.compile(
+            r"QScrollBar(?=[:#\[\s{])(?:[^\n{},]*:vertical\b|\s*\{|::[\w-]+\s*\{)"
+            r"|verticalScrollBar\(\)\.set(?:FixedWidth|MaximumWidth|MinimumWidth|StyleSheet)\("
+        )
+        for path in sources:
+            text = path.read_text("utf8")
+            if path == root / "styles" / "style_all.py":
+                self.assertEqual(text.count(VERTICAL_SCROLLBAR_QSS), 1)
+                text = text.replace(VERTICAL_SCROLLBAR_QSS, "")
+            self.assertNotRegex(text, overrides, str(path.relative_to(root)))
+
+    def test_shared_handle_in_both_themes(self):
+        root = Path(__file__).resolve().parents[1]
+        host = QWidget()
+        self.addCleanup(host.close)
+        listing = QListWidget(host)
+        listing.setGeometry(0, 0, 240, 160)
+        listing.addItems(["row"] * 100)
+        host.show()
+        for theme in ("app.qss", "app_light.qss"):
+            css = (root / "assets" / theme).read_text("utf8")
+            host.setStyleSheet(css + "\n" + VERTICAL_SCROLLBAR_QSS)
+            self.settle()
+            bar = listing.verticalScrollBar()
+            self.assertEqual(bar.width(), 6)
+            image = bar.grab().toImage()
+            scale = image.devicePixelRatio()
+            color = image.pixelColor(int(3 * scale), int(10 * scale)).name()
+            self.assertIn(color, ("#f0a542", "#f7bb64"))
 
     def test_explicit_policy_and_horizontal_scroll(self):
         for policy in (Qt.ScrollBarAlwaysOff, Qt.ScrollBarAlwaysOn):

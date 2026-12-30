@@ -875,6 +875,7 @@ class PageFemaleChar(QWidget):
         )
 
     def _style_one_edit(self, edit: QPlainTextEdit, tint: str):
+        edit.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         c = _edit_colors(tint)
         empty = not (edit.toPlainText() or "").strip()
         bg = c["empty"] if empty else c["filled"]
@@ -887,7 +888,6 @@ class PageFemaleChar(QWidget):
             f"background:{bg};{color_css}"
             f"border:none;border-radius:4px;"
             f"padding:{_EDIT_PAD_V}px {_EDIT_PAD_H}px;font-size:13px;}}"
-            f"QPlainTextEdit#{name} QScrollBar:vertical,"
             f"QPlainTextEdit#{name} QScrollBar:horizontal{{"
             f"width:0px;height:0px;margin:0;}}"
         )

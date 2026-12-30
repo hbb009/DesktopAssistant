@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
 
 from styles.file_drop import FileDropPlaceholder
 from styles.style_all import (
+    CARD_SECTION_HEADER_H,
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme, tk, make_card, restyle_card_title, restyle_card_frame,
     apply_std_button, apply_simple_record, apply_medium_button,
@@ -315,7 +316,7 @@ class _AudioRow(QWidget):
 class PageVideoProc(QWidget):
     """左半列锁在页面一半：上面三分之一拖入，下面三分之二是结果。右半列顶对齐放目录映射。"""
 
-    _SECTION_HDR_H = 30
+    _SECTION_HDR_H = CARD_SECTION_HEADER_H
     _ROW_TOP_PAD = max(2, CARD_TOP_GAP - 10)
 
     def __init__(self, parent=None):
@@ -497,6 +498,8 @@ class PageVideoProc(QWidget):
         log_head = QLabel("操作记录")
         log_head.setProperty("role", "card-title")
         restyle_card_title(log_head)
+        log_head.setFixedHeight(self._SECTION_HDR_H)
+        log_head.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self._theme_titles.append(log_head)
         cr.addWidget(log_head)
 

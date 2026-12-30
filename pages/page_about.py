@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import importlib.util
+from importlib import metadata
+from pathlib import Path
+from utils.model_status import RUNTIMES, runtime_state, run_probe
+from utils.app_paths import app_root
 import os
 import shutil
 import sys
@@ -458,11 +462,6 @@ def _guide_python() -> str:
         return sys.executable or "python"
 
 
-def _guide_pip(args: str) -> str:
-    py = _guide_python()
-    return f'"{py}" -m pip {args}'
-
-
 def _model_root() -> str:
     try:
         from utils.app_paths import model_dir
@@ -480,19 +479,10 @@ def _pkg_spec(name: str) -> bool:
         return False
 
 
-_COMPONENT_KEYS = ("ocr", "record", "voice", "clone", "matting", "ytdlp", "deno", "git")
+_COMPONENT_KEYS = ("record", "voice", *RUNTIMES, "clone", "matting", "ytdlp", "deno", "git")
 
 
 def _inspect_component(key):
-    if key == "ocr":
-        from utils.ocr_util import has_paddleocr_runtime, local_ocr_status
-
-        if not has_paddleocr_runtime():
-            return False, "未安装"
-        probe = local_ocr_status().get("probe_ok")
-        if probe is None:
-            return True, "已安装"
-        return (True, "可用") if probe else (False, "不可用")
     if key == "record":
         from utils.region_recorder import find_ffmpeg
 
@@ -527,16 +517,75 @@ def _component_state(key):
         return False, f"状态检测失败：{exc}"
 
 
-def _collect_component_states():
+def _inspect_row(key, deep=False):
+    cancelled = QThread.currentThread().isInterruptionRequested
+    if key.startswith("mdl_"):
+        name = key[4:]
+        ok, status, detail = _model_state(name)
+        folder = next(f for k, _, f in _MODEL_ROWS if k == name)
+        size = _dir_size_bytes(os.path.join(_model_root(), folder))
+        if size:
+            status += " · " + _fmt_size(size)
+        return ok, status, "", detail
+    if key in RUNTIMES:
+        return runtime_state(key, deep, cancelled)
+    ok, status = _component_state(key)
+    if not ok:
+        return ok, status, "", status
+    if key == "voice":
+        return runtime_state(key, deep, cancelled)
+    packages = {"clone": ("torch",),
+                "matting": ("onnxruntime-gpu", "onnxruntime"), "ytdlp": ("yt-dlp",)}
+    if key in packages:
+        for package in packages[key]:
+            try:
+                version = metadata.version(package)
+                return ok, "已安装" if status == "可用" else status, version, package + " " + version
+            except metadata.PackageNotFoundError:
+                continue
+        return ok, status, "", status
+    if key == "record":
+        from utils.region_recorder import find_ffmpeg
+        exe = find_ffmpeg()
+    elif key == "deno":
+        exe = _find_deno() or _find_node()
+    else:
+        exe = _find_git()
+    line = run_probe([exe, "-version" if key == "record" else "--version"], cancelled).splitlines()[0]
+    version = line.split("version ")[-1].split()[0] if "version " in line else line.split()[-1]
+    if key == "deno":
+        version = " ".join(line.split()[:2]) if line.startswith("deno ") else "Node.js " + version
+    return True, "可用", version[:10] if key == "record" else version, str(exe) + "\n" + line
+
+
+def _row_keys():
+    return [f"mdl_{k}" for k, _, _ in _MODEL_ROWS] + list(_COMPONENT_KEYS)
+
+
+def _collect_component_states(keys=None, deep=False):
     states = {}
-    for key, _title, _folder in _MODEL_ROWS:
+    if keys is None:
+        keys = _row_keys()
+    for key in keys:
+        if QThread.currentThread().isInterruptionRequested():
+            break
         try:
-            ok, status, _detail = _model_state(key)
-            states[f"mdl_{key}"] = bool(ok), status
+            states[key] = _inspect_row(key, deep)
         except Exception as exc:
-            states[f"mdl_{key}"] = False, f"状态检测失败：{exc}"
-    states.update((key, _component_state(key)) for key in _COMPONENT_KEYS)
+            states[key] = False, "检测失败", "", str(exc)
     return states
+
+
+def _install_steps(mini=False, basic=False):
+    root = Path(app_root())
+    steps = ["退出桌面助手后，在程序目录按顺序双击安装脚本。已完成的基础安装可跳过。",
+             str(root / "1安装-组件.bat")]
+    if not basic:
+        steps += [str(root / "2安装-模型.bat"), "全模型安装可能下载数十 GB。已有完整权重会跳过。"]
+    if mini:
+        steps += ["只安装或修复 NeuTTS，可在命令提示符执行：",
+                  ("cmd", f'"{_guide_python()}" "{root / "tools" / "install_step2.py"}" --neutts-only')]
+    return steps + ["重新打开「系统总览 → 模型组件」，点击「全部检测」。"]
 
 
 def _guide_download(only: str) -> str:
@@ -547,16 +596,13 @@ def _guide_download(only: str) -> str:
 
 # 系统总览「模型」：与 model/ 下实际目录一一对应。(key, 标题, 目录名)
 _MODEL_ROWS = (
-    ("ocr", "截图识字", "PaddleOCR-VL-1.6"),
-    ("w_tiny", "语音转写 · 轻量", "faster-whisper-tiny"),
-    ("w_small", "语音转写 · 推荐", "faster-whisper-small"),
-    ("w_large", "语音转写 · 高精度", "faster-whisper-large-v3"),
-    ("hy_mt", "中英翻译 · Hy-MT2", "Hy-MT2-1.8B"),
+    ("w_small", "克隆逐字稿", "faster-whisper-small"),
+    ("mini", "快速朗读", "NeuTTS-Mini-1"),
     ("cv_w", "克隆权重", "Fun-CosyVoice3-0.5B"),
     ("cv_src", "克隆源码", "CosyVoice"),
     ("auk", "音频处理权重", "AuK"),
     ("auk_src", "音频处理源码", "AuK-src"),
-    ("qwen", "音频处理文本", "Qwen2.5-Omni-3B"),
+    ("qwen", "语音录入 / AuK", "Qwen2.5-Omni-3B"),
     ("biref", "图片抠图", "BiRefNet-general"),
     ("upscayl", "图片放大", "upscayl"),
 )
@@ -614,25 +660,9 @@ def _whisper_dir(size: str) -> str:
         return local_model_dir(size)
     except Exception:
         name = {
-            "tiny": "faster-whisper-tiny",
             "small": "faster-whisper-small",
-            "large-v3": "faster-whisper-large-v3",
         }.get(size, size)
         return os.path.join(_model_root(), name)
-
-
-def _dir_has_files(path: str) -> bool:
-    if not path or not os.path.isdir(path):
-        return False
-    try:
-        names = os.listdir(path)
-    except OSError:
-        return False
-    for name in names:
-        if name in (".git",) or name.startswith("."):
-            continue
-        return True
-    return False
 
 
 def _upscayl_pair_count(folder: str) -> int:
@@ -674,43 +704,25 @@ def _fmt_size(n: int) -> str:
     return f"{mb / 1024:.2f}GB"
 
 
-def _opus_mt_ready(path: str) -> bool:
-    """Hy-MT2：目录内有 config + 权重文件即视为就位。"""
-    if not path or not os.path.isdir(path):
-        return False
-    if not os.path.isfile(os.path.join(path, "config.json")):
-        return False
-    for name in ("pytorch_model.bin", "model.safetensors", "tf_model.h5"):
-        p = os.path.join(path, name)
-        if os.path.isfile(p) and os.path.getsize(p) >= 3_000_000_000:
-            return True
-    try:
-        for fn in os.listdir(path):
-            p = os.path.join(path, fn)
-            if (
-                os.path.isfile(p)
-                and fn.endswith((".bin", ".safetensors"))
-                and os.path.getsize(p) >= 3_000_000_000
-            ):
-                return True
-    except OSError:
-        pass
-    return False
-
-
 def _model_state(key: str):
     """返回 (是否就位, 短状态, 检测说明)。"""
     root = _model_root()
-    if key == "ocr":
-        from utils.ocr_util import find_vl_model_dir, has_vl_weights
-        path = find_vl_model_dir()
-        if has_vl_weights():
-            return True, "已就位", f"权重目录：\n{path}"
-        return False, "未放入", f"还没有 PaddleOCR-VL-1.6。\n放到：\n{path}"
-    if key in ("w_tiny", "w_small", "w_large"):
-        size = {"w_tiny": "tiny", "w_small": "small", "w_large": "large-v3"}[key]
-        path = _whisper_dir(size)
-        if _dir_has_files(path):
+    if key == "mini":
+        path = Path(root) / next(f for k, _, f in _MODEL_ROWS if k == key)
+        marker = path / "ready-v2"
+        source = marker.read_text("ascii").strip() if marker.is_file() else ""
+        if source == "2.0.1":
+            return True, "缓存已登记", f"阅读器使用外部缓存，需在阅读器中确认朗读。\n{marker}"
+        files = ["config.json", "neutts-backbone-q8_0.gguf", "neutts-decoder-q8_0.gguf"]
+        missing = [f for f in files if not (path / f).is_file() or not (path / f).stat().st_size]
+        if missing:
+            return False, "文件不全", f"{path}\n缺少或为空：" + "、".join(missing)
+        if source != "local":
+            return False, "待验证", f"{path}\n请按安装教程完成离线验证。"
+        return True, "已就位", str(path)
+    if key == "w_small":
+        path = _whisper_dir("small")
+        if os.path.isfile(os.path.join(path, "model.bin")) and os.path.isfile(os.path.join(path, "config.json")):
             return True, "已就位", f"模型目录：\n{path}"
         return False, "未放入", f"还没有这个语音模型。\n放到：\n{path}"
     if key == "cv_w":
@@ -755,8 +767,8 @@ def _model_state(key: str):
     if key == "qwen":
         from utils.auk_client import model_paths
         path = model_paths().get("qwen") or os.path.join(root, "Qwen2.5-Omni-3B")
-        marker = os.path.isfile(os.path.join(path, "config.json")) or _dir_has_files(path)
-        if os.path.isdir(path) and marker:
+        from utils.qwen_voice_job import weights_ready
+        if weights_ready(path):
             return True, "已就位", f"文本模型：\n{path}"
         return False, "未放入", f"AuK 用的文本模型还没放。\n放到：\n{path}"
     if key == "biref":
@@ -766,17 +778,6 @@ def _model_state(key: str):
         if path:
             return True, "已就位", f"抠图模型：\n{path}"
         return False, "未放入", f"还没有 BiRefNet 的 onnx。\n放到：\n{expect}"
-    if key == "hy_mt":
-        path = os.path.join(root, "Hy-MT2-1.8B")
-        if _opus_mt_ready(path):
-            sz = _fmt_size(_dir_size_bytes(path))
-            detail = "翻译模型：\n" + path + "\n体积：" + sz
-            return True, "已就位 · " + sz, detail
-        miss = (
-            "还没有 Hy-MT2-1.8B（腾讯混元翻译，约 4GB）。\n"
-            "放到：\n" + path
-        )
-        return False, "未放入", miss
     if key == "upscayl":
         local = os.path.join(root, "upscayl")
         pf = os.environ.get("ProgramFiles", r"C:\Program Files")
@@ -815,12 +816,11 @@ def _model_guide(key: str):
     folder = dict((k, f) for k, _t, f in _MODEL_ROWS).get(key, "")
     dest = os.path.join(_model_root(), folder)
     head = f"放到这个目录（已有就不用再下）：\n{dest}"
+    if key == "mini":
+        return f"{title} · 安装教程", [head, *_install_steps(mini=True)]
     auto = {
-        "ocr": "paddleocr",
-        "w_tiny": "whisper-tiny",
+        "qwen": "qwen25-omni",
         "w_small": "whisper-small",
-        "w_large": "whisper-large",
-        "hy_mt": "hy-mt2",
         "cv_w": "cosyvoice",
     }
     if key in auto:
@@ -831,10 +831,6 @@ def _model_guide(key: str):
             "国内网络可在命令末尾加上：--mirror modelscope",
             "下完重新打开本程序，回到「模型」点「检测」。",
         ]
-        if key == "hy_mt":
-            lines.append(
-                "翻译进程用 runtime\\hy-mt2（单独的 transformers 5.6），不要升级主环境，否则语音克隆会受影响。"
-            )
         return f"{title} · 安装教程", lines
     if key == "cv_src":
         from utils.cosyvoice_clone import clone_cmd
@@ -1166,7 +1162,7 @@ class PageAbout(QWidget):
         self._whitelist_rows: Dict[str, _WhitelistRow] = {}
         self._category_seps: List[QFrame] = []  # 白名单/组件分类分隔线
         self._comp_busy = set()   # 正在检测：按钮冻结
-        self._comp_ready = set()  # 状态为「可用」：检测/安装教程都冻结
+        self._scan_keys = set()
         self._component_worker = None
         self._loading = False
         self._prefs_loaded = False
@@ -1306,7 +1302,8 @@ class PageAbout(QWidget):
 
     def on_enter(self):
         self.reload_from_prefs()
-        self._refresh_all_component_status()
+        if not self._embedded:
+            self._refresh_all_component_status()
         # 只刷新清单；重挂改由热键页就绪后异步轻量执行，避免启动卡死
         self._refresh_hotkey_card()
 
@@ -1329,13 +1326,22 @@ class PageAbout(QWidget):
                 row.restyle()
             except Exception:
                 pass
-        self._refresh_all_component_status()
         self._refresh_hotkey_card()
+        if not self._embedded or self.btn_check_all.isVisible():
+            self._refresh_all_component_status()
 
-    def _refresh_all_component_status(self):
-        if self._component_worker is not None:
+    def _refresh_all_component_status(self, checked=False, *, single=None):
+        if self._component_worker is not None or self._comp_busy:
             return
-        worker = ResultWorker(_collect_component_states, self)
+        keys = [single] if single else None
+        self._scan_keys = set(keys or _row_keys())
+        self.btn_check_all.setEnabled(False)
+        self.btn_check_all.setText("检测中…")
+        for key in _row_keys():
+            self._apply_comp_btns(key)
+        for key in self._scan_keys:
+            self._show_component_state(key, None, "检测中…")
+        worker = ResultWorker(lambda: _collect_component_states(keys, deep=bool(single)), self)
         self._component_worker = worker
         worker.ready.connect(self._apply_component_states)
         worker.finished.connect(self._finish_component_refresh)
@@ -1343,9 +1349,20 @@ class PageAbout(QWidget):
         worker.start()
 
     def _apply_component_states(self, states):
-        for key, (ok, status) in states.items():
-            if key not in self._comp_busy:
-                self._show_component_state(key, ok, status)
+        for key, (ok, status, version, detail) in states.items():
+            self._show_component_state(key, ok, status)
+            label = getattr(self, f"lbl_{key}_status")
+            label.setToolTip(detail)
+            intro = getattr(self, f"lbl_{key}_intro")
+            if not key.startswith("mdl_"):
+                text = intro.property("baseIntro")
+                intro.setText(version if key == "deno" and version else f"{text} {version}".strip())
+                intro.setToolTip(detail)
+        if len(states) == 1 and self.btn_check_all.isVisible():
+            key, (ok, status, _, detail) = next(iter(states.items()))
+            title = getattr(self, f"lbl_{key}_intro").property("baseIntro")
+            show = message_box_info if ok else message_box_warn
+            show(self, title, f"{status}\n\n{detail}")
 
     def _show_component_state(self, key, ok, status):
         label = getattr(self, f"lbl_{key}_status", None)
@@ -1354,6 +1371,11 @@ class PageAbout(QWidget):
 
     def _finish_component_refresh(self):
         self._component_worker = None
+        self._scan_keys.clear()
+        for key in _row_keys():
+            self._apply_comp_btns(key)
+        self.btn_check_all.setText("全部检测")
+        self.btn_check_all.setEnabled(not self._comp_busy)
 
     def shutdown(self):
         stop_qthread(self._component_worker, name="component_status")
@@ -1411,25 +1433,15 @@ class PageAbout(QWidget):
             glyph.set_ok(ok)
         prefix = getattr(lbl, "_comp_prefix", None)
         if prefix:
-            if ok is True and (text or "").strip() == "可用":
-                self._comp_ready.add(prefix)
-            else:
-                self._comp_ready.discard(prefix)
             self._apply_comp_btns(prefix)
 
     def _apply_comp_btns(self, prefix: str):
-        frozen = prefix in self._comp_ready or prefix in self._comp_busy
-        enabled = not frozen
-        tip = "组件已可用" if prefix in self._comp_ready else ""
         for name in (f"btn_{prefix}_check", f"btn_{prefix}_install"):
-            b = getattr(self, name, None)
-            if b is not None:
-                b.setEnabled(enabled)
-                try:
-                    b.setCursor(Qt.ArrowCursor if frozen else Qt.PointingHandCursor)
-                    b.setToolTip(tip)
-                except Exception:
-                    pass
+            enabled = name.endswith("_install") or not (self._comp_busy or self._scan_keys)
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(enabled)
+                button.setCursor(Qt.PointingHandCursor if enabled else Qt.ArrowCursor)
 
     def _show_install_guide(self, title: str, blocks: list):
         parent = self.window() if self.window() is not None else self
@@ -1471,6 +1483,11 @@ class PageAbout(QWidget):
         self._comp_text_labels.append((title_lbl, "section"))
 
         lbl_intro = QLabel(intro)
+        lbl_intro.setProperty("baseIntro", intro)
+        lbl_intro.setProperty("showFullPath", True)
+        lbl_intro.setToolTip(intro)
+        lbl_intro.setMinimumWidth(0)
+        lbl_intro.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lbl_intro.setWordWrap(False)
         lbl_intro.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         lbl_intro.setStyleSheet(self._comp_text_qss("intro"))
@@ -1480,12 +1497,13 @@ class PageAbout(QWidget):
         row1.setContentsMargins(0, 0, 0, 0)
         row1.setSpacing(8)
         row1.addWidget(title_lbl, 0, Qt.AlignVCenter)
-        row1.addStretch(1)
-        row1.addWidget(lbl_intro, 0, Qt.AlignVCenter)
+        row1.addWidget(lbl_intro, 1, Qt.AlignVCenter)
         box.addLayout(row1)
 
         glyph = _StatusGlyph()
         lbl_status = QLabel("…")
+        lbl_status.setProperty("showFullPath", True)
+        lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lbl_status.setWordWrap(False)
         lbl_status.setStyleSheet(self._comp_text_qss("status"))
         lbl_status._status_glyph = glyph
@@ -1500,8 +1518,7 @@ class PageAbout(QWidget):
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(6)
         row2.addWidget(glyph, 0, Qt.AlignVCenter)
-        row2.addWidget(lbl_status, 0, Qt.AlignVCenter)
-        row2.addStretch(1)
+        row2.addWidget(lbl_status, 1, Qt.AlignVCenter)
         row2.addWidget(btn_check, 0, Qt.AlignVCenter)
         row2.addWidget(btn_install, 0, Qt.AlignVCenter)
         box.addLayout(row2)
@@ -1536,7 +1553,18 @@ class PageAbout(QWidget):
         box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         box.setSpacing(4)
         box.setAlignment(Qt.AlignTop)
-        self._add_title(card, box, title)
+        title_label = self._add_title(card, box, title)
+        if obj_name == "CardAboutComponents":
+            from styles.action_buttons import mark_action
+            head = title_label.parentWidget().layout()
+            head.setDirection(QHBoxLayout.LeftToRight)
+            head.addStretch()
+            self.btn_check_all = apply_medium_button(QPushButton("全部检测"))
+            mark_action(self.btn_check_all)
+            self.btn_check_all.setToolTip("检查两列的文件、版本和依赖，不加载模型")
+            self.btn_check_all.setProperty("showFullPath", True)
+            self.btn_check_all.clicked.connect(self._refresh_all_component_status)
+            head.addWidget(self.btn_check_all)
         for i, builder in enumerate(builders):
             if i:
                 self._add_category_sep(box, sep_name)
@@ -1554,30 +1582,8 @@ class PageAbout(QWidget):
             ))
         return self._build_area_card("CardAboutModels", "模型", builders, "AboutModelSep")
 
-    def _refresh_model_rows(self):
-        for key, _title, _folder in _MODEL_ROWS:
-            lbl = getattr(self, f"lbl_mdl_{key}_status", None)
-            if lbl is None:
-                continue
-            try:
-                ok, status, _detail = _model_state(key)
-                self._set_comp_status(lbl, bool(ok), status)
-            except Exception as e:
-                self._set_comp_status(lbl, False, f"状态检测失败：{e}")
-
     def _on_model_check(self, key: str):
-        title = dict((k, t) for k, t, _f in _MODEL_ROWS).get(key, "模型")
-        try:
-            ok, _status, detail = _model_state(key)
-        except Exception as e:
-            self._refresh_model_rows()
-            message_box_warn(self, title, str(e))
-            return
-        self._refresh_model_rows()
-        if ok:
-            message_box_info(self, title, detail or "已就位。")
-        else:
-            message_box_warn(self, title, (detail or "未放入。") + "\n\n请点「安装教程」。")
+        self._refresh_all_component_status(single=f"mdl_{key}")
 
     def _on_model_install(self, key: str):
         title, blocks = _model_guide(key)
@@ -1588,9 +1594,9 @@ class PageAbout(QWidget):
         return self._build_area_card(
             "CardAboutComponents", "组件",
             (
-                self._build_ocr_card,
                 self._build_record_card,
                 self._build_voice_card,
+                *(lambda k=k: self._build_runtime_card(k) for k in RUNTIMES),
                 self._build_clone_card,
                 self._build_matting_runtime_card,
                 self._build_ytdlp_card,
@@ -1600,177 +1606,60 @@ class PageAbout(QWidget):
             "AboutCompSep",
         )
 
+    def _build_runtime_card(self, key):
+        title, folder, package, _ = RUNTIMES[key]
+        card = self._build_comp_block(
+            "CardRuntime_" + key, title, package, key,
+            lambda: self._refresh_all_component_status(single=key),
+            lambda: self._show_install_guide(title + " · 安装教程", [
+                "独立环境：" + str(Path(app_root()) / "runtime" / folder),
+                *_install_steps(mini=key == "mini")]),
+        )
+        button = getattr(self, f"btn_{key}_check")
+        button.setProperty("showFullPath", True)
+        button.setToolTip("在独立环境加载运行库，不加载模型权重")
+        return card
+
     def _set_comp_btns(self, prefix: str, enabled: bool):
-        """enabled=False 表示检测中；True 结束忙碌。可用态仍保持冻结。"""
+        """enabled=False 表示检测中；True 结束忙碌。完成后允许复查。"""
         if enabled:
             self._comp_busy.discard(prefix)
         else:
             self._comp_busy.add(prefix)
-        self._apply_comp_btns(prefix)
-
-    # ── 卡片：截图 OCR ───────────────────────────────────────
-    def _build_ocr_card(self) -> QFrame:
-        return self._build_comp_card(
-            "CardAboutOcr", "截图 OCR", "运行库 paddleocr",
-            "ocr", self._on_ocr_check, self._on_ocr_install,
-        )
-
-    def _set_ocr_btns(self, enabled: bool):
-        self._set_comp_btns("ocr", enabled)
-
-    def _refresh_ocr_status(self):
-        self._show_component_state("ocr", *_component_state("ocr"))
-
-    def _on_ocr_check(self):
-        self._set_ocr_btns(False)
-        self._set_comp_status(self.lbl_ocr_status, None, "正在检测…")
-
-        class _ProbeWorker(QThread):
-            done = pyqtSignal(object)
-
-            def run(self):
-                try:
-                    from utils.ocr_util import probe_local_ocr
-                    self.done.emit(probe_local_ocr(force=True))
-                except Exception as ex:
-                    self.done.emit({
-                        "ok": False, "label": "检测异常",
-                        "detail": str(ex), "probe_msg": str(ex),
-                    })
-
-        try:
-            from utils.ocr_util import has_paddleocr_runtime, has_vl_weights
-            if not has_paddleocr_runtime():
-                self._refresh_ocr_status()
-                self._set_ocr_btns(True)
-                message_box_warn(self, "截图 OCR", "运行库还没装。\n\n请点「安装教程」。")
-                return
-            if not has_vl_weights():
-                self._refresh_ocr_status()
-                self._set_ocr_btns(True)
-                message_box_warn(
-                    self, "截图 OCR",
-                    "运行库已安装。\n\n权重在上面「模型」里的 PaddleOCR-VL-1.6，还没就位。",
-                )
-                return
-        except Exception:
-            pass
-
-        w = _ProbeWorker(self)
-
-        def _done(st):
-            self._refresh_ocr_status()
-            self._set_ocr_btns(True)
-            msg = (st.get("probe_msg") or st.get("detail") or "").strip()
-            if st.get("ok") and st.get("probe_ok") is not False:
-                message_box_info(self, "截图 OCR", "可用。")
-            else:
-                message_box_warn(
-                    self, "截图 OCR",
-                    (msg or "不可用。") + "\n\n请点「安装教程」。",
-                )
-            w.deleteLater()
-
-        w.done.connect(_done)
-        self._ocr_probe_worker = w
-        w.start()
-
-    def _on_ocr_install(self):
-        from utils.ocr_util import find_vl_model_dir
-        model = find_vl_model_dir()
-        self._show_install_guide("截图 OCR · 安装教程", [
-            "这里只装识字运行库。权重 PaddleOCR-VL-1.6 在上面「模型」里，两边都有才能识字。",
-            "请先完全退出本程序，再执行下列命令（运行中会锁住文件）。",
-            f"权重目录（交给「模型」区检查）：\n{model}",
-            "有 NVIDIA 显卡时先装 GPU 版 PaddlePaddle：",
-            ("cmd", _guide_pip(
-                "install paddlepaddle-gpu==3.2.1 "
-                "-i https://www.paddlepaddle.org.cn/packages/stable/cu126/"
-            )),
-            "没有独显时改用 CPU 版：",
-            ("cmd", _guide_pip("install paddlepaddle==3.2.1")),
-            "再装 paddleocr：",
-            ("cmd", _guide_pip('install -U "paddleocr[doc-parser]>=3.6.0"')),
-            "装好后重新打开本程序，到本页点「检测」。",
-        ])
+        for key in _row_keys():
+            self._apply_comp_btns(key)
+        self.btn_check_all.setEnabled(not self._comp_busy and not self._scan_keys)
 
     # ── 卡片：录屏组件（ffmpeg）──────────────────────────
     def _build_record_card(self) -> QFrame:
         return self._build_comp_card(
-            "CardAboutRecord", "录屏组件", "需要 ffmpeg",
+            "CardAboutRecord", "录屏组件", "FFmpeg",
             "record", self._on_record_check, self._on_record_install,
         )
 
-    def _refresh_record_status(self):
-        self._show_component_state("record", *_component_state("record"))
-
     def _on_record_check(self):
-        self._refresh_record_status()
-        try:
-            from utils.region_recorder import find_ffmpeg
-            path = find_ffmpeg()
-            if path:
-                message_box_info(self, "录屏组件", "可用。")
-            else:
-                message_box_warn(self, "录屏组件", "不可用。\n\n请点「安装教程」。")
-        except Exception as e:
-            message_box_warn(self, "录屏组件", str(e))
+        self._refresh_all_component_status(single="record")
 
     def _on_record_install(self):
-        self._show_install_guide("录屏组件 · 安装教程", [
-            "区域录屏需要 ffmpeg，并确保它已加入系统 PATH。任选一种方式安装：",
-            ("cmd", "winget install Gyan.FFmpeg"),
-            "或使用 scoop：",
-            ("cmd", "scoop install ffmpeg"),
-            "装好后重启本程序，再点「检测」。",
-        ])
+        self._show_install_guide("录屏组件 · 安装教程", _install_steps(basic=True))
 
     # ── 卡片：语音组件 ────
     def _build_voice_card(self) -> QFrame:
         return self._build_comp_card(
-            "CardAboutVoice", "语音组件", "运行库 faster-whisper",
+            "CardAboutVoice", "克隆转写", "faster-whisper",
             "voice", self._on_voice_check, self._on_voice_install,
         )
 
-    def _set_voice_btns(self, enabled: bool):
-        self._set_comp_btns("voice", enabled)
-
-    def _refresh_voice_status(self):
-        self._show_component_state("voice", *_component_state("voice"))
-
     def _on_voice_check(self):
-        self._set_voice_btns(False)
-        self._set_comp_status(self.lbl_voice_status, None, "正在检测…")
-        try:
-            QApplication.processEvents()
-        except Exception:
-            pass
-        try:
-            from utils.voice_input import voice_deps_ok
-            ok, _missing = voice_deps_ok()
-            self._refresh_voice_status()
-            if ok:
-                message_box_info(self, "语音组件", "可用。")
-            else:
-                message_box_warn(self, "语音组件", "不可用。\n\n请点「安装教程」。")
-        except Exception as e:
-            self._refresh_voice_status()
-            message_box_warn(self, "语音组件", str(e))
-        finally:
-            self._set_voice_btns(True)
+        self._refresh_all_component_status(single="voice")
 
     def _on_voice_install(self):
-        self._show_install_guide("语音组件 · 安装教程", [
-            "这里只装录音和转写运行库。三个 faster-whisper 模型在上面「模型」里，放好才能离线转写。",
-            "请先完全退出本程序，再执行：",
-            ("cmd", _guide_pip("install sounddevice numpy faster-whisper")),
-            "装好后重新打开本程序，回到这里点「检测」。",
-        ])
+        self._show_install_guide("语音组件 · 安装教程", _install_steps(basic=False))
 
     # ── 卡片：语音克隆（CosyVoice）──────────────────────────
     def _build_clone_card(self) -> QFrame:
         return self._build_comp_card(
-            "CardAboutClone", "语音克隆", "运行库 PyTorch",
+            "CardAboutClone", "语音克隆", "PyTorch",
             "clone", self._on_clone_check, self._on_clone_install,
         )
 
@@ -1854,27 +1743,7 @@ class PageAbout(QWidget):
                 self._set_comp_btns("clone", True)
 
     def _on_clone_install(self):
-        try:
-            from utils.app_paths import model_dir
-            dest = os.path.join(model_dir(), "CosyVoice")
-            weights = os.path.join(model_dir(), "Fun-CosyVoice3-0.5B")
-        except Exception:
-            dest = r"model\CosyVoice"
-            weights = r"model\Fun-CosyVoice3-0.5B"
-        self._show_install_guide("语音克隆 · 安装教程", [
-            "这里只装 PyTorch 和 CosyVoice 依赖包。权重和源码在上面「模型」里，不要混在一起。",
-            f"权重目录：\n{weights}",
-            f"源码目录：\n{dest}",
-            "先装 PyTorch（按本机 CUDA 改 cu124）：",
-            ("cmd", _guide_pip(
-                "install torch torchaudio "
-                "--index-url https://download.pytorch.org/whl/cu124"
-            )),
-            "源码已经在 model/CosyVoice 时，再装它的依赖：",
-            ("cmd", _guide_pip(f'install -r "{os.path.join(dest, "requirements.txt")}"')),
-            "没有源码时，先到「模型」里的 CosyVoice 按教程克隆，再回来装依赖。",
-            "装好后回到这里点「检测」。",
-        ])
+        self._show_install_guide("语音克隆 · 安装教程", _install_steps(basic=False))
 
     # ── 卡片：抠图运行库 ─────────────────────────────────────
     def _build_matting_runtime_card(self) -> QFrame:
@@ -1883,26 +1752,11 @@ class PageAbout(QWidget):
             "matting", self._on_matting_runtime_check, self._on_matting_runtime_install,
         )
 
-    def _refresh_matting_runtime_status(self):
-        self._show_component_state("matting", *_component_state("matting"))
-
     def _on_matting_runtime_check(self):
-        self._refresh_matting_runtime_status()
-        ort = _pkg_spec("onnxruntime")
-        pil = _pkg_spec("PIL")
-        if ort and pil:
-            message_box_info(self, "抠图运行库", "可用。模型文件在「模型」里的 BiRefNet-general。")
-        elif not ort:
-            message_box_warn(self, "抠图运行库", "未安装 onnxruntime。\n\n请点「安装教程」。")
-        else:
-            message_box_warn(self, "抠图运行库", "还缺 Pillow。\n\n请点「安装教程」。")
+        self._refresh_all_component_status(single="matting")
 
     def _on_matting_runtime_install(self):
-        self._show_install_guide("抠图运行库 · 安装教程", [
-            "图片抠图的模型是 BiRefNet-general，在上面「模型」里。这里装的是跑它的运行库。",
-            ("cmd", _guide_pip("install onnxruntime-gpu==1.26.0 Pillow")),
-            "装好后重新打开本程序，回到这里点「检测」。",
-        ])
+        self._show_install_guide("抠图运行库 · 安装教程", _install_steps(basic=False))
 
     # ── 卡片：视频下载（yt-dlp）──────────────────────────────
     def _build_ytdlp_card(self) -> QFrame:
@@ -1911,30 +1765,11 @@ class PageAbout(QWidget):
             "ytdlp", self._on_ytdlp_check, self._on_ytdlp_install,
         )
 
-    def _refresh_ytdlp_status(self):
-        self._show_component_state("ytdlp", *_component_state("ytdlp"))
-
     def _on_ytdlp_check(self):
-        self._refresh_ytdlp_status()
-        has = _pkg_spec("yt_dlp")
-        ejs = _pkg_spec("yt_dlp_ejs")
-        if has and ejs:
-            message_box_info(self, "视频下载", "可用。B站、YouTube 都能走 yt-dlp。")
-        elif has:
-            message_box_warn(
-                self, "视频下载",
-                "yt-dlp 已安装。YouTube 还缺 yt-dlp-ejs，解签名会失败。\n\n请点「安装教程」。",
-            )
-        else:
-            message_box_warn(self, "视频下载", "未安装 yt-dlp。\n\n请点「安装教程」。")
+        self._refresh_all_component_status(single="ytdlp")
 
     def _on_ytdlp_install(self):
-        self._show_install_guide("视频下载 · 安装教程", [
-            "B站和 YouTube 下载都用 yt-dlp。YouTube 还要 yt-dlp-ejs，以及下面的 Deno（或 Node.js）。",
-            "合并高画质音视频还要用录屏那一行的 ffmpeg。",
-            ("cmd", _guide_pip("install -U yt-dlp yt-dlp-ejs")),
-            "装好后重新打开本程序，回到这里点「检测」。",
-        ])
+        self._show_install_guide("视频下载 · 安装教程", _install_steps(basic=True))
 
     # ── 卡片：Deno（YouTube）─────────────────────────────────
     def _build_deno_card(self) -> QFrame:
@@ -1943,27 +1778,11 @@ class PageAbout(QWidget):
             "deno", self._on_deno_check, self._on_deno_install,
         )
 
-    def _refresh_deno_status(self):
-        self._show_component_state("deno", *_component_state("deno"))
-
     def _on_deno_check(self):
-        self._refresh_deno_status()
-        deno = _find_deno()
-        node = _find_node()
-        if deno:
-            message_box_info(self, "YouTube 签名", f"可用。\n\nDeno：{deno}")
-        elif node:
-            message_box_info(self, "YouTube 签名", f"可用。\n\nNode.js：{node}")
-        else:
-            message_box_warn(self, "YouTube 签名", "没有 Deno，也没有 Node.js。\n\n请点「安装教程」。")
+        self._refresh_all_component_status(single="deno")
 
     def _on_deno_install(self):
-        self._show_install_guide("YouTube 签名 · 安装教程", [
-            "YouTube 现在要 JS 运行时才能解签名。装 Deno 或 Node.js 都可以，优先 Deno。",
-            ("cmd", "winget install DenoLand.Deno"),
-            "或安装 Node.js：https://nodejs.org",
-            "装好后重新打开本程序，回到这里点「检测」。",
-        ])
+        self._show_install_guide("YouTube 签名 · 安装教程", _install_steps(basic=True))
 
     # ── 卡片：Git ────────────────────────────────────────────
     def _build_git_card(self) -> QFrame:
@@ -1972,26 +1791,11 @@ class PageAbout(QWidget):
             "git", self._on_git_check, self._on_git_install,
         )
 
-    def _refresh_git_status(self):
-        self._show_component_state("git", *_component_state("git"))
-
     def _on_git_check(self):
-        self._refresh_git_status()
-        path = _find_git()
-        if path:
-            message_box_info(self, "源码克隆", f"可用。\n\n{path}")
-        else:
-            message_box_warn(
-                self, "源码克隆",
-                "未安装 Git。克隆 CosyVoice / AuK 源码时才需要。\n\n请点「安装教程」。",
-            )
+        self._refresh_all_component_status(single="git")
 
     def _on_git_install(self):
-        self._show_install_guide("源码克隆 · 安装教程", [
-            "只有要自己克隆「模型」里的 CosyVoice、AuK-src 时才需要 Git。权重已经放好就不用装。",
-            ("cmd", "winget install Git.Git"),
-            "装好后重新打开本程序，回到这里点「检测」。",
-        ])
+        self._show_install_guide("源码克隆 · 安装教程", _install_steps(basic=True))
 
     # ── 卡片：预下载域名白名单 ───────────────────────────────
     def _build_auto_dl_card(self) -> QFrame:

@@ -2716,18 +2716,6 @@ class PagePaste(QWidget):
             "QTextEdit#PasteContentEdit QScrollBar::handle:horizontal{background:#8994a6;border-radius:3px;min-width:26px;}"
             "QTextEdit#PasteContentEdit QScrollBar::add-line:horizontal,"
             "QTextEdit#PasteContentEdit QScrollBar::sub-line:horizontal{width:0;}"
-            "QTextEdit#PasteContentEdit QScrollBar:vertical{"
-            "background:transparent;width:6px;margin:2px 0;}"
-            "QTextEdit#PasteContentEdit QScrollBar::handle:vertical{"
-            "background:#f0a542;border-radius:3px;min-height:28px;}"
-            "QTextEdit#PasteContentEdit QScrollBar::handle:vertical:hover{"
-            "background:#f7bb64;}"
-            "QTextEdit#PasteContentEdit QScrollBar::add-line:vertical,"
-            "QTextEdit#PasteContentEdit QScrollBar::sub-line:vertical{"
-            "height:0;background:none;border:none;}"
-            "QTextEdit#PasteContentEdit QScrollBar::add-page:vertical,"
-            "QTextEdit#PasteContentEdit QScrollBar::sub-page:vertical{"
-            "background:none;}"
         )
 
     def restyle_theme(self, *_args):

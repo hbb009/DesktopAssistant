@@ -1,29 +1,19 @@
 # Desktop Assistant v9.21 - model-related dependencies
-# (screenshot OCR / speech-to-text / voice cloning / image matting)
+# (speech-to-text / voice cloning / image matting)
 # Python 3.10 / 3.11 only.
 # Run 2安装-模型.bat after 1安装-组件.bat.
 # pip reads only the main packages. The installer sends each @runtime
 # line to its own interpreter to avoid version conflicts.
 # @runtime whisper numpy>=1.24,<2 faster-whisper>=1.2.1,<2 zhconv>=1.4.2
 # @runtime neutts-mini neutts==2.0.1
-# @runtime qwen-voice qwen-asr==0.0.6 av zhconv
-# @runtime reader-tts qwen-tts==0.1.1
-# @runtime hy-mt2 transformers>=5.6,<6 accelerate sentencepiece
+# @runtime qwen-voice transformers>=4.57,<5 accelerate av librosa zhconv
 #
 -c constraints-models.txt
 
-# ---- Speech recording (transcription runs in runtime/whisper) ----
+# ---- Speech recording (Omni for dictation, Whisper Small for voice cloning) ----
 sounddevice>=0.4.6
 soundfile>=0.12.1
 huggingface_hub>=0.23.0
-#
-# ---- Screenshot OCR (PaddleOCR-VL-1.6) ----
-# Install paddlepaddle for your CUDA version first, e.g. cu126:
-#   pip install paddlepaddle-gpu==3.2.1 -i https://www.paddlepaddle.org.cn/packages/stable/cu126/
-# CPU only:
-#   pip install paddlepaddle==3.2.1 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-# The [doc-parser] extra is required; plain paddleocr fails to start the VL pipeline.
-paddleocr[doc-parser]>=3.6.0
 #
 # ---- Voice cloning (CosyVoice3) + image matting (BiRefNet ONNX) ----
 # Install PyTorch for your CUDA version separately, e.g.:
@@ -46,10 +36,3 @@ onnxruntime-gpu==1.26.0
 #   BiRefNet-general -> model/BiRefNet-general/*.onnx (image matting)
 #   Upscayl          -> model/upscayl/upscayl-bin.exe + models (image upscaling)
 # Note: AuK expects transformers 4.57, while CosyVoice pins transformers==4.51.3.
-
-# ---- Translation (Tencent Hy-MT2-1.8B) ----
-# 主环境保持 transformers 4.57（AuK / CosyVoice）。翻译子进程用 runtime/hy-mt2，
-# 那里单独装 transformers>=5.6，不要在这里升级。
-sentencepiece>=0.1.99
-
-# 阅读器 Qwen3-TTS 安装在 runtime/reader-tts（见 README），避免改动主环境的 transformers。

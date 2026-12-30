@@ -17,7 +17,7 @@ from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QTextBlock, QTextCursor
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLabel, QTextEdit
 
-from styles.style_all import tk, restyle_card_title
+from styles.style_all import CARD_SECTION_HEADER_H, tk, restyle_card_title
 
 # 面板最多留多少行
 _MAX_BLOCKS = 400
@@ -38,6 +38,8 @@ class SharedLogPanel(QWidget):
         self.title = QLabel("记录")
         self.title.setProperty("role", "card-title")
         restyle_card_title(self.title)
+        self.title.setFixedHeight(CARD_SECTION_HEADER_H)
+        self.title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         lay.addWidget(self.title)
 
         self.box = QTextEdit()
@@ -146,5 +148,4 @@ class SharedLogPanel(QWidget):
             "QTextEdit#SharedLogBox{"
             "background:transparent;border:none;padding:0;"
             f"color:{tk('text_mut')};font-size:12px;}}"
-            "QTextEdit#SharedLogBox QScrollBar:vertical{width:6px;}"
         )

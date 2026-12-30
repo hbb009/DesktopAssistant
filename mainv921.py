@@ -25,22 +25,6 @@ if "--whisper-job" in sys.argv:
     from utils.whisper_job import main as _whisper_job_main
     raise SystemExit(_whisper_job_main(_wj_args))
 
-# ── 截图 OCR 子进程：同样必须在 import PyQt5 之前退出 ──────────────
-# 主进程里的 Qt 会与 Paddle / OpenCV 抢 DLL，
-# 常见表现是空 ImportError，「检测」和识字都失败。
-# 开发：python -m utils.ocr_job <meta.json>
-# 打包：mainv921.exe --ocr-job <meta.json>
-if "--ocr-job" in sys.argv:
-    _oj_args = [a for a in sys.argv[1:] if a != "--ocr-job"]
-    from utils.ocr_job import main as _ocr_job_main
-    raise SystemExit(_ocr_job_main(_oj_args))
-
-# 常驻 OCR 服务（管线只加载一次，后续截图识别复用）：
-# 打包：mainv921.exe --ocr-server
-if "--ocr-server" in sys.argv:
-    from utils.ocr_job import server_main as _ocr_server_main
-    raise SystemExit(_ocr_server_main())
-
 # ── 语音克隆子进程：同样必须在 import PyQt5 之前退出 ──────────────
 # 主进程里的 Qt 会与 PyTorch / onnxruntime 抢 DLL。
 # 开发：python -m utils.cosyvoice_job <meta.json>
@@ -536,7 +520,7 @@ def _final_teardown(app, win, code):
         sys.exit(code)  # PyInstaller onefile 需要正常收尾以清理临时目录
     try:
         import atexit
-        atexit._run_exitfuncs()  # 含 logging.shutdown 与 OCR 守护进程清理
+        atexit._run_exitfuncs()  # 含 logging.shutdown
     except Exception:
         pass
     for stream in (sys.stdout, sys.stderr):

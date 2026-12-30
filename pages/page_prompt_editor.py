@@ -1162,73 +1162,6 @@ def _field_accent(key: str) -> str:
     return _CUSTOM_ACCENTS[h % len(_CUSTOM_ACCENTS)]
 
 
-_HY_MT_FOLDER = "Hy-MT2-1.8B"
-_OPUS_MT_BUNDLE_ID = "hy-mt2"
-_OPUS_MT_BUNDLE_LABEL = "Hy-MT2"
-
-
-def _opus_mt_ready(path: str) -> bool:
-    if not path or not os.path.isdir(path):
-        return False
-    if not os.path.isfile(os.path.join(path, "config.json")):
-        return False
-    for name in ("pytorch_model.bin", "model.safetensors"):
-        fp = os.path.join(path, name)
-        if os.path.isfile(fp) and os.path.getsize(fp) >= 3_000_000_000:
-            return True
-    try:
-        for fn in os.listdir(path):
-            fp = os.path.join(path, fn)
-            if (
-                os.path.isfile(fp)
-                and fn.endswith((".bin", ".safetensors"))
-                and os.path.getsize(fp) >= 3_000_000_000
-            ):
-                return True
-    except OSError:
-        pass
-    return False
-
-
-_OPUS_MT_CACHE_T = 0.0
-_OPUS_MT_CACHE_ITEMS: List[Tuple[str, str]] | None = None
-
-
-def _opus_mt_bundle_ready(root: str = "") -> bool:
-    """Hy-MT2-1.8B 权重在即可用。一个模型同时做中→英和英→中。"""
-    if not root:
-        try:
-            from utils.app_paths import model_dir
-            root = model_dir()
-        except Exception:
-            root = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "model"
-            )
-    return _opus_mt_ready(os.path.join(root, _HY_MT_FOLDER))
-
-
-def _list_opus_mt_models(*, force: bool = False) -> List[Tuple[str, str]]:
-    """翻译方式列表。5 秒缓存。"""
-    import time
-    global _OPUS_MT_CACHE_T, _OPUS_MT_CACHE_ITEMS
-    now = time.monotonic()
-    if (
-        not force
-        and _OPUS_MT_CACHE_ITEMS is not None
-        and now - _OPUS_MT_CACHE_T < 5.0
-    ):
-        return list(_OPUS_MT_CACHE_ITEMS)
-    out: List[Tuple[str, str]] = []
-    if _opus_mt_bundle_ready():
-        out.append((_OPUS_MT_BUNDLE_ID, _OPUS_MT_BUNDLE_LABEL))
-    out.append(("google-web", "Google 网页"))
-    _OPUS_MT_CACHE_T = now
-    _OPUS_MT_CACHE_ITEMS = list(out)
-    return out
-
-
-
-
 def _mix_hex(a: str, b: str, t: float) -> str:
     """t=0 全 a，t=1 全 b。"""
     ca, cb = QColor(a), QColor(b)
@@ -2877,7 +2810,9 @@ class _PromptSheet(QWidget):
         left_lay.addWidget(self.btn_field_del, 0)
         left_lay.addWidget(self.btn_pick_random, 0)
         left_lay.addWidget(self.btn_pick_seq, 0)
-        left_lay.addWidget(self._make_translate_model_combo(), 0)
+        self.translate_label = QLabel("Google 在线翻译")
+        self.translate_label.setToolTip("点击转中文或转英文后，提示词会发送给 Google。")
+        left_lay.addWidget(self.translate_label, 0)
         left_lay.addStretch(1)
         right_foot = QWidget()
         right_foot.setAttribute(Qt.WA_StyledBackground, True)
@@ -4796,44 +4731,12 @@ class _PromptSheet(QWidget):
         return cache
 
 
-    def _gloss_zh_en_if_needed(self, lang: str, text: str) -> str:
-        """英栏译后过一遍服饰错译表（与 translate_job 同规则）。"""
-        if lang != "en" or not text:
-            return text
-        try:
-            from utils.translate_job import _post_zh_en_glossary
-            return _post_zh_en_glossary(text)
-        except Exception:
-            return text
-
-    def _opus_direction_for_lang(self, lang: str) -> str:
+    def _direction_for_lang(self, lang: str) -> str:
         """英栏 → zh-en；中栏 → en-zh。"""
         return "zh-en" if lang == "en" else "en-zh"
 
     def _tr_out_still_source_lang(self, lang: str, src: str, out: str) -> bool:
-        """英栏译文仍大量汉字 / 中栏译文仍是拉丁主导 → 视为未译成功。"""
-        from utils.translate_job import _han_ratio, _mostly_latin
-
-        if self._host_translate_model() == "google-web":
-            # 专有名词可能与原文相同，不反复提交。
-            return not out.strip()
-        out = (out or "").strip()
-        src = (src or "").strip()
-        if not out:
-            return True
-        if lang == "en":
-            # 目标是英文：残留较多汉字，或几乎原样中文
-            if _han_ratio(out) >= 0.18:
-                return True
-            if out == src and _han_ratio(src) >= 0.08:
-                return True
-            return False
-        # lang == zh：目标中文
-        if _han_ratio(out) < 0.08 and _mostly_latin(out):
-            return True
-        if out == src and _mostly_latin(src):
-            return True
-        return False
+        return not out.strip()
 
     def _purge_invalid_tr_cache(self, lang: str = None) -> int:
         """丢掉「当成译文缓存的原文/未译成功」条目，迫使重译。"""
@@ -4900,15 +4803,11 @@ class _PromptSheet(QWidget):
         return False
 
     def _skip_translation(self, text, direction):
-        if self._host_translate_model() == "google-web":
-            if direction == "en-zh":
-                return not re.search("[a-zA-Z]", text)
-            return not re.search("[一-鿿]", text)
-        from utils.translate_job import _should_skip
-        return _should_skip(text, direction)
+        return not re.search("[a-zA-Z]" if direction == "en-zh" else "[一-鿿]", text)
+
 
     def _seed_skip_cache(self, src_parts: List[Tuple[str, str]], lang: str) -> None:
-        direction = self._opus_direction_for_lang(lang)
+        direction = self._direction_for_lang(lang)
         cache = self._tr_cache_get()
         for key, text in src_parts:
             ck = (lang, key, text)
@@ -4921,27 +4820,9 @@ class _PromptSheet(QWidget):
         self, src_parts: List[Tuple[str, str]], lang: str,
     ) -> None:
         """只翻译本次明确选择的目标语言。"""
-        from utils.translate_opus import (
-            opus_direction_ready,
-            make_translate_worker,
-        )
 
         lang = "en" if lang == "en" else "zh"
-        direction = self._opus_direction_for_lang(lang)
-        google = self._host_translate_model() == "google-web"
-        if not google and not opus_direction_ready(direction):
-            self._tr_status = "missing"
-            self._tr_busy_lang = lang
-            message_box_warn(
-                self,
-                "中英翻译",
-                "还没有 Hy-MT2-1.8B。\n\n"
-                "请到「系统总览 → 模型」按教程下载，"
-                "或运行：\npython tools/download_models.py --only hy-mt2 --mirror modelscope",
-            )
-            self._update_tr_status_label()
-            return
-
+        direction = self._direction_for_lang(lang)
         cache = self._tr_cache_get()
         need_keys: List[str] = []
         need_texts: List[str] = []
@@ -4962,8 +4843,9 @@ class _PromptSheet(QWidget):
         req_id = self._tr_req_id
         self._tr_status = "translating"
         self._tr_busy_lang = lang
+        from utils.translate_opus import make_translate_worker
         Worker = make_translate_worker()
-        worker = Worker(need_texts, direction, force_cpu=False, parent=self, google=google)
+        worker = Worker(need_texts, direction, parent=self, service="google-web")
         self._tr_worker = worker
 
         def _ok(
@@ -4977,36 +4859,12 @@ class _PromptSheet(QWidget):
             if rid != getattr(self, "_tr_req_id", 0):
                 return
             cache = self._tr_cache_get()
-            from utils.translate_job import _degenerate_translation
 
             pending = False
             for k, s, o in zip(keys, srcs, outs):
                 text = str(o or "")
                 ck = (want_lang, k, s)
-                if google:
-                    cache[ck] = text
-                    continue
-                if (not text) or _degenerate_translation(s, text):
-                    log.warning(
-                        "Hy-MT2 degenerate lang=%s field=%s src=%r out=%r — do not cache",
-                        want_lang,
-                        k,
-                        (s or "")[:80],
-                        text[:80],
-                    )
-                    cache.pop(ck, None)
-                    pending = True
-                    continue
-                if want_lang == "en":
-                    text = self._gloss_zh_en_if_needed("en", text)
-                if self._tr_out_still_source_lang(want_lang, s, text):
-                    log.warning(
-                        "Hy-MT2 leftover-source lang=%s field=%s out=%r — do not cache",
-                        want_lang,
-                        k,
-                        text[:80],
-                    )
-                    cache.pop(ck, None)
+                if not text.strip():
                     pending = True
                     continue
                 cache[ck] = text
@@ -5223,17 +5081,7 @@ class _PromptSheet(QWidget):
 
 
     def _host_translate_model(self) -> str:
-        host = getattr(self, "_preset_host", None)
-        if host is not None:
-            return str(getattr(host, "_translate_model", "") or "")
-        return str(getattr(self, "_translate_model", "") or "")
-
-    def _set_host_translate_model(self, model_id: str):
-        model_id = str(model_id or "").strip()
-        host = getattr(self, "_preset_host", None)
-        if host is not None:
-            host._translate_model = model_id
-        self._translate_model = model_id
+        return "google-web"
 
     def _update_tr_status_label(self):
         if not hasattr(self, "btn_copy_prompt"):
@@ -5246,8 +5094,6 @@ class _PromptSheet(QWidget):
         status = "翻译中…" if busy else ""
         if self._tr_status.startswith("error:"):
             status = "翻译失败，已保留原文"
-        elif self._tr_status == "missing":
-            status = "本地模型未安装"
         self.lbl_tr_status.setText(status)
 
     def _style_full_copy_btn(self, btn: QPushButton):
@@ -5294,89 +5140,6 @@ class _PromptSheet(QWidget):
 
     def _center_full_prompt_in_view(self):
         self._center_widget_in_scroll(self._full_prompt_bar)
-
-    def _make_translate_model_combo(self) -> QComboBox:
-        combo = QComboBox()
-        combo.setObjectName("PromptTranslateModel")
-        combo.setFocusPolicy(Qt.NoFocus)
-        combo.setFixedHeight(_COPY_H)
-        combo.setMinimumWidth(120)
-        combo.setMaximumWidth(150)
-        combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        combo.setToolTip(
-            "Hy-MT2 在本机翻译。选择 Google 网页并点击转中文或转英文后，提示词将发送到 Google 并自动回填。"
-        )
-        self.cmb_translate_model = combo
-        combo.currentIndexChanged.connect(self._on_translate_model_changed)
-        self._style_translate_combo()
-        self._reload_translate_model_combo()
-        return combo
-
-    def _style_translate_combo(self):
-        combo = getattr(self, "cmb_translate_model", None)
-        if combo is None:
-            return
-        combo.setStyleSheet(
-            f"QComboBox#PromptTranslateModel{{"
-            f"background:{tk('input_bg')};color:{tk('text')};"
-            f"border:1px solid {tk('border')};border-radius:6px;"
-            f"padding:0 8px;font-size:12px;}}"
-            f"QComboBox#PromptTranslateModel::drop-down{{width:18px;border:none;}}"
-            f"QComboBox#PromptTranslateModel QAbstractItemView{{"
-            f"background:{tk('panel_2')};color:{tk('text')};"
-            f"selection-background-color:{tk('accent')};}}"
-        )
-
-    def _reload_translate_model_combo(self):
-        combo = getattr(self, "cmb_translate_model", None)
-        if combo is None:
-            return
-        models = _list_opus_mt_models()
-        want = self._host_translate_model()
-        # 旧偏好可能是 opus-mt-zh-en / opus-mt-en-zh，统一迁到逻辑 id
-        if want in ("opus-mt", "opus-mt-zh-en", "opus-mt-en-zh", "opus-mt-zh_en", "opus-mt-en_zh"):
-            want = _OPUS_MT_BUNDLE_ID
-            self._set_host_translate_model(want)
-        combo.blockSignals(True)
-        try:
-            combo.clear()
-            if not models:
-                combo.addItem("（无翻译模型）", "")
-                combo.setEnabled(False)
-            else:
-                combo.setEnabled(True)
-                for mid, label in models:
-                    combo.addItem(label, mid)
-                idx = 0
-                for i in range(combo.count()):
-                    if combo.itemData(i) == want:
-                        idx = i
-                        break
-                combo.setCurrentIndex(idx)
-                chosen = combo.currentData()
-                if chosen and chosen != want:
-                    self._set_host_translate_model(str(chosen))
-                elif not want and chosen:
-                    self._set_host_translate_model(str(chosen))
-        finally:
-            combo.blockSignals(False)
-
-    def _on_translate_model_changed(self, _index: int):
-        combo = getattr(self, "cmb_translate_model", None)
-        if combo is None:
-            return
-        mid = combo.currentData()
-        host = getattr(self, "_preset_host", None)
-        if host:
-            for i in range(host.tabs.count()):
-                sheet = host.tabs.widget(i)
-                if sheet is not self and isinstance(sheet, _PromptSheet):
-                    sheet._reset_prompt_translation()
-        self._set_host_translate_model(str(mid or ""))
-        self._reset_prompt_translation()
-        self._tr_cache = {}
-        self._refresh_full_prompt()
-        self._schedule_persist()
 
     def _make_hist_btn(self, kind: str) -> QPushButton:
         btn = QPushButton()
@@ -5666,6 +5429,7 @@ class _PromptSheet(QWidget):
             self._sync_freeze_bar_layout(key, int(bar.height() or 0) or self._frozen_row_h(bar))
 
     def _style_one_edit(self, edit: QPlainTextEdit, tint: str):
+        edit.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         key = str(edit.property("promptKey") or "")
         empty = not (edit.toPlainText() or "").strip()
         if _is_full_prompt_key(key):
@@ -5691,7 +5455,6 @@ class _PromptSheet(QWidget):
             f"border:1px solid {_hairline()};border-radius:10px;"
             f"padding:{max(0, _EDIT_PAD_V-1)}px {max(0, _EDIT_PAD_H-1)}px;font-size:13px;}}"
             f"QPlainTextEdit#{name}:focus{{border-color:#0a84ff;}}"
-            f"QPlainTextEdit#{name} QScrollBar:vertical,"
             f"QPlainTextEdit#{name} QScrollBar:horizontal{{"
             f"width:0px;height:0px;margin:0;}}"
         )
@@ -5753,7 +5516,6 @@ class _PromptSheet(QWidget):
         self._style_full_title_bar()
         self._refresh_full_prompt()
         self._update_tr_status_label()
-        self._style_translate_combo()
         for attr in ("btn_undo", "btn_redo"):
             btn = getattr(self, attr, None)
             if btn is not None:
@@ -5811,7 +5573,6 @@ class _PromptSheet(QWidget):
                 self._apply_lock_visual(key)
             else:
                 self._place_lock_veil(key)
-        self._reload_translate_model_combo()
         self._refresh_full_prompt()
         self._update_tr_status_label()
         QTimer.singleShot(0, self._fit_all_edits)
@@ -7049,8 +6810,6 @@ class PagePromptEditor(QWidget):
         self._h3_expanded: Dict[str, bool] = {}
         self._tab_rename_index = -1
         self._tab_filter_on = False
-        # 只保存翻译模型，点击转换按钮时才发起请求。
-        self._translate_model = ""
         self._last_applied_pages = []  # guard against empty export after failed restore
 
         root = QVBoxLayout(self)
@@ -7540,7 +7299,6 @@ class PagePromptEditor(QWidget):
             "active": active, "pages": pages, "custom_presets": shared,
             "h3_expanded": h3,
             # 预设 chip 顺序只存在 docs/提示词分类.txt，不再写 preset_mru
-            "translate_model": str(getattr(self, "_translate_model", "") or ""),
             # translate_enabled 不落盘：每次启动/进页默认关，加快加载
         }
 
@@ -7574,12 +7332,6 @@ class PagePromptEditor(QWidget):
                 if hk and hv:
                     self._h3_expanded[hk] = True
         # full_lang 已废弃（双栏常显）；忽略旧配置
-        mid = str(data.get("translate_model") or "").strip()
-        if mid in ("opus-mt", "opus-mt-zh-en", "opus-mt-en-zh", "opus-mt-zh_en", "opus-mt-en_zh"):
-            mid = _OPUS_MT_BUNDLE_ID
-        if not mid and _opus_mt_bundle_ready():
-            mid = _OPUS_MT_BUNDLE_ID
-        self._translate_model = mid
         # 旧版 user.txt 里的 preset_mru 忽略：顺序以 提示词分类.txt 为准
         self._loading = True
         self.tabs.blockSignals(True)

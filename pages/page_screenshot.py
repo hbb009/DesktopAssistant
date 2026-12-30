@@ -1302,8 +1302,9 @@ class _OcrWorker(QThread):
         try:
             if self._cancel or self.isInterruptionRequested():
                 return
-            from utils.ocr_util import ocr_image_path
-            text, eng = ocr_image_path(path)
+            from utils.windows_ocr import recognize
+            text = recognize(path, self.isInterruptionRequested)
+            eng = "windows" if text else "none"
             if self._cancel or self.isInterruptionRequested():
                 return
             self.finished_ok.emit(text, eng)
@@ -1497,7 +1498,7 @@ class _OcrResultDialog(QDialog):
 
     def set_result(self, text: str, engine: str):
         eng_map = {
-            "paddleocr-vl": "本地 PaddleOCR-VL-1.6",
+            "windows": "Windows 本地 OCR",
             "none": "无引擎",
         }
         self.lbl.setText(f"引擎：{eng_map.get(engine, engine)}")
@@ -1840,40 +1841,12 @@ class AnnotationEditor(QWidget):
         if self._ocr_worker is not None and self._ocr_worker.isRunning():
             return
 
-        from utils.ocr_util import (
-            is_local_ocr_ready, missing_local_ocr_message,
-            pixmap_to_png_path, ocr_engine_hint,
-        )
-        from PyQt5.QtWidgets import QMessageBox
-
-        # 未装本地 OCR：只提示去「关于」安装，不跑线程
-        if not is_local_ocr_ready():
-            box = QMessageBox(self)
-            box.setWindowTitle("需要安装 OCR")
-            box.setIcon(QMessageBox.Information)
-            box.setText("尚未安装本地 OCR 引擎")
-            box.setInformativeText(missing_local_ocr_message())
-            set_message_box_selectable(box)
-            btn_about = box.addButton("打开系统总览…", QMessageBox.AcceptRole)
-            btn_ok = box.addButton("知道了", QMessageBox.RejectRole)
-            attach_ok_auto_close(box, btn_ok)
-            box.exec_()
-            if box.clickedButton() is btn_about:
-                try:
-                    from PyQt5.QtWidgets import QApplication
-                    for w in QApplication.topLevelWidgets():
-                        if hasattr(w, "_goto_overview_page"):
-                            w._goto_overview_page()
-                            break
-                except Exception:
-                    log.debug("打开系统总览安装 OCR 失败", exc_info=True)
-            return
-
         # 主线程：合成图 → 临时 PNG（子线程禁止碰 QPixmap）
+        from utils.ocr_util import pixmap_to_png_path
         pix = self.canvas.render_result()
         try:
             path = pixmap_to_png_path(pix)
-            hint = ocr_engine_hint()
+            hint = "Windows 本地 OCR"
         except Exception as e:
             dlg = self._ensure_ocr_dialog()
             dlg.set_error(f"准备图像失败：{e}")

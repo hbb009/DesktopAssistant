@@ -58,34 +58,6 @@ class IdleTests(unittest.TestCase):
             worker.join(2)
         self.assertTrue(used.is_set())
 
-    def test_translation_restarts(self):
-        from utils import translate_opus as tr
-        from pathlib import Path
-        import json
-
-        def respond(path):
-            meta = json.loads(Path(path.strip()).read_text(encoding="utf8"))
-            Path(meta["out"]).write_text('{"ok":true,"texts":["hello"]}', encoding="utf8")
-
-        idle = IdleUnload("translation", tr._stop_daemon, 0.03)
-        with patch.object(tr, "_DAEMON", None), patch.object(tr, "_TRANSLATION", idle), \
-                patch.object(tr, "opus_direction_ready", return_value=True), \
-                patch("utils.app_paths.is_frozen", return_value=True), \
-                patch("subprocess.Popen") as spawn:
-            for _ in range(2):
-                proc = Mock()
-                proc.poll.return_value = None
-                proc.stdin.write.side_effect = respond
-                reaped = threading.Event()
-                proc.wait.side_effect = lambda **kw: reaped.set()
-                spawn.return_value = proc
-                self.assertEqual(tr.translate_batch(["你好"]), ["hello"])
-                self.assertTrue(reaped.wait(2))
-                proc.stdin.close.assert_called_once()
-                proc.wait.assert_called_once()
-                self.assertIsNone(tr._DAEMON)
-            self.assertEqual(spawn.call_count, 2)
-
     def test_reader_pause_protects_worker(self):
         from MarkdownViewer.cosy_speak import QwenReader
         started, resume, closed = (threading.Event() for _ in range(3))
@@ -111,20 +83,6 @@ class IdleTests(unittest.TestCase):
             resume.set()
             reader.close()
             reader._thread.join(2)
-
-    def test_ocr_releases_daemon(self):
-        from utils import ocr_util as ocr
-        proc = Mock()
-        proc.poll.return_value = None
-        closed = threading.Event()
-        proc.wait.side_effect = lambda **kw: closed.set()
-        idle = IdleUnload("OCR", ocr._kill_ocr_daemon, 0.03)
-        with patch.object(ocr, "_OCR_DAEMON", proc), patch.object(
-            ocr, "_OCR_IDLE", idle
-        ), patch.object(ocr, "_run_ocr_daemon", return_value={"ok": True}):
-            self.assertTrue(ocr._run_ocr_job({})["ok"])
-            self.assertTrue(closed.wait(2))
-            self.assertIsNone(ocr._OCR_DAEMON)
 
     def test_auk_shutdown_after_result(self):
         from utils.auk_client import AukClient

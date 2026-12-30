@@ -115,7 +115,7 @@ def transcribe_from_meta(meta_path: str) -> int:
         if audio is None or len(audio) < int(sr * 0.3):
             raise ValueError("音频太短，没有识别到有效语音。")
 
-        model_size = meta.get("model_size") or "tiny"
+        model_size = meta.get("model_size") or "small"
         language = meta.get("language")  # may be null
         force_cpu = bool(meta.get("force_cpu", True))
 

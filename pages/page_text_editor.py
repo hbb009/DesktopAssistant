@@ -13,11 +13,12 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QTextEdit,
-    QSizePolicy, QApplication, QLineEdit, QScrollArea, QFrame,
+    QSizePolicy, QApplication, QMessageBox, QLineEdit, QScrollArea, QFrame,
     QListWidget, QCheckBox, QShortcut, QDialog, QDialogButtonBox, QTabWidget,
 )
 
 from styles.style_all import (
+    CARD_SECTION_HEADER_H,
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
     theme,
     tk,
@@ -100,7 +101,7 @@ _LIST_START = re.compile(
     r"^(?:[-*•·]|\d{1,3}[.、．)]|[（(]\d{1,3}[）)]|[一二三四五六七八九十]{1,3}[、．.])"
 )
 
-# 单段源文上限。translate_job 一次最多生成 512 token，再长会被截断。
+# 单段源文上限。保留原文的分段边界。
 _TR_CHUNK = 180
 
 
@@ -960,6 +961,8 @@ class PageTextEditor(QWidget):
         lbl = QLabel(text)
         lbl.setProperty("role", "card-title")
         restyle_card_title(lbl)
+        lbl.setFixedHeight(CARD_SECTION_HEADER_H)
+        lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self._theme_titles.append(lbl)
         return lbl
 
@@ -1071,12 +1074,12 @@ class PageTextEditor(QWidget):
         self.chk_tr_selection.setMinimumWidth(0)
         self.chk_tr_selection.setCursor(Qt.PointingHandCursor)
         self.btn_tr_en = apply_medium_button(QPushButton("En"))
-        self.btn_tr_en.setToolTip("译为英文")
+        self.btn_tr_en.setToolTip("通过 Google 在线译为英文")
         self.btn_tr_en.setMinimumHeight(28)
         self.btn_tr_en.setMinimumWidth(0)
         self.btn_tr_en.clicked.connect(lambda: self._translate_editor("zh-en"))
         self.btn_tr_zh = apply_medium_button(QPushButton("Ch"))
-        self.btn_tr_zh.setToolTip("译为中文")
+        self.btn_tr_zh.setToolTip("通过 Google 在线译为中文")
         self.btn_tr_zh.setMinimumHeight(28)
         self.btn_tr_zh.setMinimumWidth(0)
         self.btn_tr_zh.clicked.connect(lambda: self._translate_editor("en-zh"))
@@ -1780,13 +1783,14 @@ class PageTextEditor(QWidget):
             self._log("选中内容为空，未翻译" if selection_only else "编辑区为空，未翻译")
             return
         try:
-            from utils.translate_opus import make_translate_worker, opus_direction_ready
+            from utils.translate_opus import make_translate_worker
         except Exception as e:
             log.exception("加载翻译接口失败")
             self._log(f"翻译失败：{e}")
             return
-        if not opus_direction_ready(direction):
-            self._log("还没有 Hy-MT2-1.8B，无法翻译")
+        scope = "选中文字" if selection_only else "编辑区全文"
+        if QMessageBox.question(self, "Google 在线翻译", f"将{scope}发送给 Google 翻译？",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
 
         self._tr_busy = True
@@ -1796,7 +1800,7 @@ class PageTextEditor(QWidget):
         self._log(doing)
         try:
             Worker = make_translate_worker()
-            worker = Worker(bodies, direction, force_cpu=False, parent=self, glossary=False)
+            worker = Worker(bodies, direction, parent=self, service="google-web")
         except Exception as e:
             log.exception("创建翻译任务失败")
             self._finish_translate()

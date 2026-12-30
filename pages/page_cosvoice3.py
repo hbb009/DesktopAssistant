@@ -21,11 +21,11 @@ from PyQt5.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QFrame,
-    QSizePolicy,
     QAbstractItemView,
 )
 
 from styles.style_all import (
+    CARD_SECTION_HEADER_H,
     tk,
     apply_simple_record,
     restyle_card_title,
@@ -104,7 +104,8 @@ class PageCosVoice3(PageVoiceClone):
         restyle_card_title(head)
         # 关键：QLabel 默认纵向可伸展，标题会把分隔线下面的空隙全吃掉（实测 94px）。
         # 锁成 Fixed，内容才会贴住分隔线，其余空隙留在底部。
-        head.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        head.setFixedHeight(CARD_SECTION_HEADER_H)
+        head.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self._log_title = head
         lay.addWidget(head)
 

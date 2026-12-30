@@ -5,7 +5,7 @@
 # Or CLI: --exclude-module=pyarrow --exclude-module=modelscope ...
 
 EXCLUDES = [
-    # Not imported by app code; commonly pulled by PaddleOCR/HF trees
+    # Not imported by app code; commonly pulled by HF trees
     "pyarrow",
     "modelscope",
     "matplotlib",
@@ -20,9 +20,6 @@ EXCLUDES = [
     # Optional later (bigger product decisions):
     # "onnxruntime.capi.onnxruntime_providers_cuda",  # huge CUDA EP
     # Do NOT exclude by default (needed at runtime for features):
-    # "transformers",  # PaddleOCR-VL
-    # "cv2",           # paddleocr stack
-    # "paddle", "paddleocr",
     # "ctranslate2", "faster_whisper",
     # "onnxruntime", "torch",
 ]

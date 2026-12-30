@@ -6,7 +6,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt5.QtGui import QFont
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QFrame
+from PyQt5.QtWidgets import QApplication
 from pages import page_voice_input as voice
 from pages.page_image_proc import PageImageProc
 from ui_main import DownloadMainTabBar
@@ -67,12 +67,43 @@ class PageInteractionTests(unittest.TestCase):
         self.assertEqual(bar._active_count(2), ("批", 3))
         self.assertEqual(layout(), before)
 
-    def test_picker_first_in_operations(self):
+    def test_picker_in_action_bar(self):
+        from pages.page_overview import PageOverview
+        from PyQt5.QtWidgets import QWidget
+        from PyQt5.QtCore import Qt
+        from utils.color_pick import format_clip_hex
         page = PageImageProc()
         self.addCleanup(page.deleteLater)
-        card = QFrame()
-        page.attach_color_picker(card)
-        self.assertIs(page._operation_column.itemAt(0).widget(), card)
+        self.addCleanup(page.close)
+        owner = PageOverview.__new__(PageOverview)
+        QWidget.__init__(owner)
+        self.addCleanup(owner.deleteLater)
+        owner._build_color_picker()
+        page.attach_color_picker(owner.color_pick_card)
+        page.setAttribute(Qt.WA_DontShowOnScreen)
+        from pathlib import Path
+        page.setStyleSheet((Path(__file__).resolve().parents[1] / "assets/app.qss").read_text("utf8"))
+        page.resize(684, 560)
+        page.show()
+        for _ in range(4):
+            self.app.processEvents()
+        bar = page.btn_transfer.parentWidget()
+        self.assertIs(owner.color_pick_card.parentWidget(), bar)
+        self.assertFalse(hasattr(page, "btn_ocr_settings"))
+        self.assertLessEqual(abs(page.btn_transfer.geometry().center().x() - bar.rect().center().x()), 1)
+        self.assertGreater(owner.color_pick_card.x(), page.btn_transfer.geometry().right())
+        from pages.page_custom_keys import reserved_reason
+        self.assertFalse(reserved_reason(["ctrl"], 0x32))
+        self.assertFalse(hasattr(owner, "sw_color_hotkey"))
+        with patch("pages.page_overview.QApplication.clipboard") as cb, patch("utils.cursor_toast.show_cursor_toast"):
+            owner._on_color_picked(250, 180, 40)
+            cb.return_value.setText.assert_called_once_with(format_clip_hex(250, 180, 40))
+            cb.reset_mock()
+            self.app.processEvents()
+            label = owner._color_value
+            QTest.mouseClick(label, Qt.LeftButton, pos=label.rect().center())
+            cb.return_value.setText.assert_called_once_with("FAB428")
+        self.assertEqual(owner._color_swatch.toolTip(), "RGB(250, 180, 40)")
 
     def test_background_scans(self):
         release = threading.Event()

@@ -321,6 +321,7 @@ class SelectionCapture(QObject):
         self._saved = QMimeData()
         self._saved_text = ""
         self._seq0 = 0
+        self._clipboard_done = None
         self._on_begin_suppress = None
         self._on_end_suppress = None
 
@@ -332,13 +333,18 @@ class SelectionCapture(QObject):
         self._on_begin_suppress = begin
         self._on_end_suppress = end
 
-    def start(self) -> bool:
+    def start(self, *, clipboard_done=None) -> bool:
+        """自定义复制与静默复制共用忙状态，前者仅回调结果并保留新文本。"""
         if self._busy:
             return False
         if not sys.platform.startswith("win"):
-            self.failed.emit("仅支持 Windows")
+            if clipboard_done is not None:
+                clipboard_done("仅支持 Windows")
+            else:
+                self.failed.emit("仅支持 Windows")
             return False
         self._busy = True
+        self._clipboard_done = clipboard_done
         self._saved = QMimeData()
         self._saved_text = ""
         self._seq0 = clip_seq()
@@ -416,17 +422,38 @@ class SelectionCapture(QObject):
 
     def _finish_ok(self, text: str):
         text = normalize_sel_text(text or "")
+        if not text.strip():
+            self._finish_fail("没有选中文本")
+            return
+        if self._clipboard_done is not None:
+            try:
+                clipboard = QApplication.clipboard()
+                clipboard.setText(text)
+                if normalize_sel_text(clipboard.text()) != text:
+                    raise RuntimeError("clipboard write failed")
+            except Exception:
+                self._finish_fail("剪贴板写入失败")
+                return
+            done, self._clipboard_done = self._clipboard_done, None
+            self._busy = False
+            self._saved = QMimeData()
+            self._saved_text = ""
+            QTimer.singleShot(100, self._end_suppress_safe)
+            done("")
+            return
         self._busy = False
         self._restore_and_end_suppress()
-        if not text.strip():
-            self.failed.emit("没有选中文本")
-            return
         self.captured.emit(text)
 
     def _finish_fail(self, reason: str):
+        done, self._clipboard_done = self._clipboard_done, None
         self._busy = False
         self._restore_and_end_suppress()
-        self.failed.emit(str(reason or "未能读取选区"))
+        reason = str(reason or "未能读取选区")
+        if done is not None:
+            done(reason)
+        else:
+            self.failed.emit(reason)
 
 
 class F7SelectionHotkey(QObject):

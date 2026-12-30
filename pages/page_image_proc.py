@@ -6,7 +6,8 @@ page_image_proc.py  —  图片处理
 
 布局（比例锁定，随窗口缩放，分区不可拖拽改）：
   · 上 60% / 下 40%
-  · 上：左 70%（拖放 / 粘贴 / 选图 / OCR / 预览） / 右 30%（缩小 · 放大 · 切割 · 抠图 · 更多修改；未点开只显示标题，点开才展开；底栏格式+保存）
+  · 上：左 70%（拖放 / 粘贴 / 选图 / 预览） / 右 30%（缩小 · 放大 · 切割 · 抠图 · 更多修改；未点开只显示标题，点开才展开；底栏格式+保存）
+  · 中：在线 OCR / 本地 OCR / 中转站
   · 下：全宽「输出预览」——纵向滚动图片卡（文件名 / 分辨率·大小同行），单击在图片预览区查看
 
 输出目录：公共保存根下 ImageProc；偏好：records/user.txt → image_proc 段。
@@ -765,11 +766,11 @@ def _format_badge_text(path: str) -> str:
 class OutputImageCard(QFrame):
     """输出预览卡：完整缩略图 + 文件名 / 分辨率·体积同行；单击在图片预览区查看。"""
 
-    THUMB_W = 120
+    THUMB_W = 131
     THUMB_H = 90
     LINE_H = 16
-    # 最小窗口宽 920，扣除侧栏和内边距后五张卡共占 634px，缩略图高度保持原值。
-    CARD_W = 122
+    # 最小窗口宽 920，扣除侧栏和内边距后五张卡含间距共占 677px，缩略图高度保持原值。
+    CARD_W = 133
     CARD_H = THUMB_H + 4 + LINE_H * 2 + 6
     BADGE_W = 33
     BADGE_H = 16
@@ -1748,7 +1749,6 @@ class _QuietScroll(QScrollArea):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setStyleSheet(
             "QScrollArea{background:transparent;border:none;}"
-            "QScrollBar:vertical{width:0px;}"
             "QScrollBar:horizontal{height:0px;}"
         )
 
@@ -1870,10 +1870,11 @@ class _RatioCol(QWidget):
     def sizeHint(self):
         return QSize(240, 280)
 
-    def set_rows(self, top: QWidget, bottom: QWidget):
+    def set_rows(self, top: QWidget, actions: QWidget, bottom: QWidget):
+        self._actions = actions
         self._top = top
         self._bottom = bottom
-        for w in (top, bottom):
+        for w in (top, actions, bottom):
             w.setParent(self)
             w.setMinimumWidth(0)
             w.setMaximumWidth(16777215)
@@ -1896,12 +1897,14 @@ class _RatioCol(QWidget):
             return
         self._placing = True
         try:
-            total = max(0, h - self._spacing)
+            bar_height = self._actions.sizeHint().height()
+            total = max(0, h - 2 * self._spacing - bar_height)
             th = int(round(total * self._top_frac)) if total else 0
             th = max(0, min(total, th))
             bh = total - th
             self._top.setGeometry(0, 0, w, th)
-            self._bottom.setGeometry(0, th + self._spacing, w, bh)
+            self._actions.setGeometry(0, th + self._spacing, w, bar_height)
+            self._bottom.setGeometry(0, th + 2 * self._spacing + bar_height, w, bh)
         finally:
             self._placing = False
 
@@ -1912,8 +1915,9 @@ class _ImgProcOcrWorker(QThread):
     finished_ok = pyqtSignal(str, str)  # text, engine
     finished_err = pyqtSignal(str)
 
-    def __init__(self, png_path: str, *, cleanup: bool = True, parent=None):
+    def __init__(self, png_path: str, *, online_key="", cleanup: bool = True, parent=None):
         super().__init__(parent)
+        self._online_key = online_key
         self._path = png_path
         self._cleanup = bool(cleanup)
         self._cancel = False
@@ -1930,8 +1934,17 @@ class _ImgProcOcrWorker(QThread):
         try:
             if self._cancel or self.isInterruptionRequested():
                 return
-            from utils.ocr_util import ocr_image_path
-            text, eng = ocr_image_path(path)
+            if self._online_key:
+                from utils.online_ocr import recognize
+                text = recognize(path, self._online_key, self.isInterruptionRequested)
+                eng = "ocr-space"
+            else:
+                from utils.windows_ocr import recognize
+                text = recognize(path, self.isInterruptionRequested)
+                eng = "windows"
+                if not text and not self._cancel:
+                    self.finished_err.emit("未识别到文字，请尝试更清晰的图片。")
+                    return
             if self._cancel or self.isInterruptionRequested():
                 return
             self.finished_ok.emit(text, eng)
@@ -2035,7 +2048,8 @@ class _ImgProcOcrDialog(QDialog):
 
     def set_result(self, text: str, engine: str):
         eng_map = {
-            "paddleocr-vl": "本地 PaddleOCR-VL-1.6",
+            "ocr-space": "OCR.Space 在线识别",
+            "windows": "Windows 本地 OCR",
             "none": "无引擎",
         }
         self.lbl.setText("引擎：%s" % eng_map.get(engine, engine))
@@ -2192,6 +2206,7 @@ class PageImageProc(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        actions = self._build_image_actions()
         left = self._build_left()
         right = self._build_right()
         top = _RatioRow(_LAYOUT_LEFT_FRAC, PAGE_COLUMN_GAP)
@@ -2201,7 +2216,7 @@ class PageImageProc(QWidget):
         bottom = self._build_output_preview()
         split = _RatioCol(_LAYOUT_TOP_FRAC, PAGE_ROW_GAP)
         split.setObjectName("ImgProcSplit")
-        split.set_rows(top, bottom)
+        split.set_rows(top, actions, bottom)
         root.addWidget(split, 1)
 
         try:
@@ -2231,9 +2246,47 @@ class PageImageProc(QWidget):
 
     # ── 布局：左 ────────────────────────────────────────────
     def attach_color_picker(self, card):
-        card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
-        self._operation_column.insertWidget(0, card, 0, Qt.AlignTop)
+        self._action_grid.addWidget(card, 0, 2, Qt.AlignRight | Qt.AlignVCenter)
         card.show()
+
+    def _build_image_actions(self):
+        card = make_card("CardImgProcActions")
+        self._theme_frames.append(card)
+        grid = self._action_grid = QGridLayout(card)
+        grid.setContentsMargins(CARD_LEFT_GAP, 6, CARD_RIGHT_GAP, 6)
+        grid.setSpacing(6)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(2, 1)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        grid.addLayout(row, 0, 0)
+        self.btn_ocr = apply_medium_button(QPushButton("在线 OCR"))
+        self.btn_local_ocr = apply_medium_button(QPushButton("本地 OCR"))
+        for button in (self.btn_ocr, self.btn_local_ocr):
+            mark_action(button)
+            button.setProperty("showFullPath", True)
+            row.addWidget(button)
+        row.addStretch(1)
+        self.btn_ocr.setToolTip("上传当前图片到 OCR.Space 识别")
+        self.btn_local_ocr.setToolTip("仅在本机识别，不上传图片")
+        self.btn_ocr.clicked.connect(self._on_ocr_clicked)
+        self.btn_local_ocr.clicked.connect(self._on_local_ocr)
+        self.btn_transfer = apply_medium_button(QPushButton("中转站"))
+        self.btn_transfer.setStyleSheet(
+            "QPushButton { background-color: #f6c84e; color: #342600; border: 1px solid #ad8017; }"
+            "QPushButton:hover { background-color: #ffdb72; }"
+            "QPushButton:pressed { background-color: #e6b539; }"
+            "QPushButton:disabled { background-color: #e4d8b5; color: #70664b; }"
+        )
+        self.btn_transfer.setToolTip("将当前图片放入中转站的文件箱")
+        self.btn_transfer.clicked.connect(self._send_to_station)
+        self.transfer_finished.connect(self._transfer_done)
+        self._transferring = False
+        grid.addWidget(self.btn_transfer, 0, 1, Qt.AlignCenter)
+        return card
+
+    def _on_local_ocr(self):
+        self._on_ocr_clicked(online=False)
 
     def _build_left(self) -> QWidget:
         wrap = QWidget()
@@ -2261,11 +2314,6 @@ class PageImageProc(QWidget):
         foot_row = QHBoxLayout()
         foot_row.setContentsMargins(0, 0, 0, 0)
         foot_row.setSpacing(8)
-        self.btn_ocr = apply_medium_button(QPushButton("OCR"))
-        self.btn_ocr.setToolTip("识别图片中的文字")
-        mark_action(self.btn_ocr)
-        self.btn_ocr.clicked.connect(self._on_ocr_clicked)
-        foot_row.addWidget(self.btn_ocr, 0, Qt.AlignLeft | Qt.AlignVCenter)
         self.lbl_meta = _ElideLabel("")
         self.lbl_meta.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.lbl_meta.setStyleSheet(
@@ -2291,18 +2339,6 @@ class PageImageProc(QWidget):
         self.chk_auto_paste.setToolTip("自动粘贴剪贴板图片")
         self.chk_auto_paste.toggled.connect(self._on_auto_paste_toggled)
         foot_row.addWidget(self.btn_paste)
-        self.btn_transfer = apply_medium_button(QPushButton("中转站"))
-        self.btn_transfer.setStyleSheet(
-            "QPushButton { background-color: #f6c84e; color: #342600; border: 1px solid #ad8017; }"
-            "QPushButton:hover { background-color: #ffdb72; }"
-            "QPushButton:pressed { background-color: #e6b539; }"
-            "QPushButton:disabled { background-color: #e4d8b5; color: #70664b; }"
-        )
-        self.btn_transfer.setToolTip("将当前图片放入中转站的文件箱")
-        self.btn_transfer.clicked.connect(self._send_to_station)
-        self.transfer_finished.connect(self._transfer_done)
-        self._transferring = False
-        foot_row.addWidget(self.btn_transfer)
         self.btn_clear = _ClearPreviewBtn()
         self.btn_clear.clicked.connect(self._clear_preview)
         foot_row.addWidget(self.btn_clear, 0, Qt.AlignRight | Qt.AlignVCenter)
@@ -2353,7 +2389,6 @@ class PageImageProc(QWidget):
                 pass
             box.setAlignment(Qt.AlignTop)
 
-        self._operation_column = lay
         # ① 图片缩小
         card_scale = make_card("CardImgProcScale")
         self._theme_frames.append(card_scale)
@@ -2604,7 +2639,6 @@ class PageImageProc(QWidget):
         self.out_scroll.setStyleSheet(
             "QScrollArea#ImgProcOutScroll{background:transparent;border:none;}"
             "QScrollArea#ImgProcOutScroll > QWidget > QWidget{background:transparent;}"
-            "QScrollBar:vertical{width:0px;}"
             "QScrollBar:horizontal{height:0px;}"
         )
         try:
@@ -2619,7 +2653,7 @@ class PageImageProc(QWidget):
         self._out_host.setStyleSheet(
             "#ImgProcOutHost{background:transparent;border:none;}"
         )
-        self._out_lay = FlowLayout(self._out_host, margin=0, h_spacing=6, v_spacing=10)
+        self._out_lay = FlowLayout(self._out_host, margin=0, h_spacing=3, v_spacing=10)
 
         self.out_scroll.setWidget(self._out_host)
         self._empty_output = QLabel("处理完成后，输出图片会显示在这里")
@@ -3132,7 +3166,8 @@ class PageImageProc(QWidget):
         _en(self.btn_transfer, ok and not busy and not self._transferring)
         _en(getattr(self, "btn_clear", None), ok)
         _en(getattr(self, "btn_paste", None), not busy)
-        _en(getattr(self, "btn_ocr", None), ok and not busy and not ocr_running)
+        for button in (self.btn_ocr, self.btn_local_ocr):
+            _en(button, ok and not busy and not ocr_running)
         _en(getattr(self, "radio_save_png", None), not busy)
         _en(getattr(self, "radio_save_jpg", None), not busy and active != "matting")
         for b in (
@@ -3260,7 +3295,64 @@ class PageImageProc(QWidget):
             raise RuntimeError("无法读取当前图片")
         return pixmap_to_png_path(pm)
 
-    def _on_ocr_clicked(self):
+    def _request_ocr_key(self):
+        from PyQt5.QtWidgets import QLineEdit
+        from utils.online_ocr import SIGNUP, save_key
+        dlg = QDialog(self)
+        dlg.setWindowTitle("OCR.Space 在线识别")
+        box = QVBoxLayout(dlg)
+        box.addWidget(QLabel("在线识别会上传当前图片。敏感图片请用「本地 OCR」。"))
+        field = QLineEdit()
+        field.setEchoMode(QLineEdit.Password)
+        field.setPlaceholderText("点「免费申请」，粘贴邮件中的密钥")
+        box.addWidget(field)
+        notice = QLabel("密钥保存在本机，保存失败时仅本次有效。")
+        box.addWidget(notice)
+        row = QHBoxLayout()
+        box.addLayout(row)
+        signup = QPushButton("免费申请")
+        signup.setAutoDefault(False)
+        signup.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(SIGNUP)))
+        row.addWidget(signup)
+        row.addStretch()
+        result = []
+
+        def submit():
+            key = field.text().strip()
+            if not key or not key.isascii() or not key.isprintable() or " " in key or len(key) > 256:
+                notice.setText("请检查密钥，不能包含空格或换行。")
+                return
+            try:
+                save_key(key)
+            except Exception:
+                self._ocr_session_key = key
+                self._status("密钥仅本次运行有效", hint="OCR")
+            else:
+                self._ocr_session_key = ""
+            result.append(key)
+            dlg.accept()
+
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(dlg.reject)
+        row.addWidget(cancel)
+        ok = QPushButton("保存并上传识别")
+        ok.clicked.connect(lambda: submit())
+        ok.setDefault(True)
+        row.addWidget(ok)
+        field.setFocus()
+        dlg.exec_()
+        field.clear()
+        dlg.deleteLater()
+        return result[0] if result else ""
+
+    def _ocr_key(self):
+        from utils.online_ocr import load_key
+        try:
+            return getattr(self, "_ocr_session_key", "") or load_key()
+        except (ImportError, RuntimeError):
+            return ""
+
+    def _on_ocr_clicked(self, *, online=True):
         w = getattr(self, "_ocr_worker", None)
         if w is not None and w.isRunning():
             dlg = getattr(self, "_ocr_dlg", None)
@@ -3275,34 +3367,19 @@ class PageImageProc(QWidget):
         if not self._require_src():
             return
 
-        from utils.ocr_util import (
-            is_local_ocr_ready, missing_local_ocr_message, ocr_engine_hint,
-        )
-
-        if not is_local_ocr_ready():
-            box = QMessageBox(self)
-            box.setWindowTitle("需要安装 OCR")
-            box.setIcon(QMessageBox.Information)
-            box.setText("尚未安装本地 OCR 引擎")
-            box.setInformativeText(missing_local_ocr_message())
-            set_message_box_selectable(box)
-            btn_about = box.addButton("打开系统总览…", QMessageBox.AcceptRole)
-            btn_ok = box.addButton("知道了", QMessageBox.RejectRole)
-            attach_ok_auto_close(box, btn_ok)
-            box.exec_()
-            if box.clickedButton() is btn_about:
-                try:
-                    for top in QApplication.topLevelWidgets():
-                        if hasattr(top, "_goto_overview_page"):
-                            top._goto_overview_page()
-                            break
-                except Exception:
-                    log.debug("打开系统总览安装 OCR 失败", exc_info=True)
-            return
+        key = ""
+        if online:
+            if not getattr(self, "_ocr_key_invalid", False):
+                key = self._ocr_key()
+            if not key:
+                key = self._request_ocr_key()
+                self._ocr_key_invalid = not bool(key)
+            if not key:
+                return
 
         try:
             path = self._prepare_ocr_png()
-            hint = ocr_engine_hint()
+            hint = "OCR.Space 在线识别" if key else "Windows 本地 OCR"
         except Exception as e:
             dlg = self._ensure_ocr_dialog()
             dlg.set_error("准备图像失败：%s" % e)
@@ -3315,7 +3392,7 @@ class PageImageProc(QWidget):
         dlg.show()
         dlg.raise_()
 
-        worker = _ImgProcOcrWorker(path, cleanup=True, parent=None)
+        worker = _ImgProcOcrWorker(path, online_key=key, cleanup=True, parent=None)
         self._ocr_worker = worker
         worker.finished_ok.connect(self._on_ocr_ok)
         worker.finished_err.connect(self._on_ocr_err)
@@ -3340,6 +3417,8 @@ class PageImageProc(QWidget):
             self._status("文字识别完成", hint="OCR")
 
     def _on_ocr_err(self, msg: str):
+        if "重新输入密钥" in msg:
+            self._ocr_key_invalid = True
         dlg = getattr(self, "_ocr_dlg", None)
         if dlg is not None:
             try:

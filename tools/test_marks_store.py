@@ -445,7 +445,7 @@ class TestSideOrder(unittest.TestCase):
         from utils.user_prefs import DEFAULT_SIDE_ORDER, default_prefs
         expected = [
             "quick_input", "download", "fast", "shot", "region_rec",
-            "@hdr:assistant", "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit",
+            "@hdr:assistant", "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit", "google_translate", "custom_keys",
             "@hdr:tool", "yun", "tz_fx", "prompt", "sub_usage",
         ]
         self.assertEqual(list(DEFAULT_SIDE_ORDER), expected)

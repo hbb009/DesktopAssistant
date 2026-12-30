@@ -87,6 +87,7 @@ _NAV_COLORS = {
     "auk":       ("#F97316", "#C2410C"),   # 橙 · 音频处理（AUK / CosVoice3）
     "quick_input": ("#38BDF8", "#0284C7"),
     "google_translate": ("#489EF6", "#2263DC"),
+    "custom_keys": ("#7C3AED", "#5B21B6"),   # 紫 · 自定义键
     "text_edit": ("#A3E635", "#84CC16"),   # 黄绿 · 文本编辑
     "digital_human":("#E879F9", "#C026D3"),  # 品红 · 数字人
     "prompt":    ("#38BDF8", "#0284C7"),   # 天蓝 · 提示词
@@ -243,6 +244,14 @@ def _draw_quick_input(p, s):
         for i in range(5):
             p.drawRect(QRectF((.23+i*.12)*s,y*s,.067*s,.064*s))
     p.drawRoundedRect(QRectF(.32*s,.60*s,.36*s,.055*s),1,1)
+
+
+def _draw_custom_keys(p, s):
+    """一枚按键。"""
+    _w(p)
+    p.drawRoundedRect(QRectF(s * 0.24, s * 0.30, s * 0.52, s * 0.40), s * 0.08, s * 0.08)
+    p.setBrush(QBrush(QColor(255, 255, 255, 110)))
+    p.drawRoundedRect(QRectF(s * 0.34, s * 0.38, s * 0.16, s * 0.07), s * 0.02, s * 0.02)
 
 
 def _draw_translate(p, s):
@@ -576,6 +585,7 @@ _DRAWERS = {
     "auk": _draw_auk,
     "text_edit": _draw_text_edit,
     "google_translate": _draw_translate,
+    "custom_keys": _draw_custom_keys,
     "quick_input": _draw_quick_input,
     "digital_human": _draw_digital_human,
     "prompt": _draw_prompt,

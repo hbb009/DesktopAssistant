@@ -398,14 +398,7 @@ def _link_css() -> str:
 
 
 def _inbox_scroll_css() -> str:
-    return (
-        "QScrollArea{background:transparent;border:none;}"
-        "QScrollBar:vertical{width:6px;background:transparent;margin:2px 0;}"
-        "QScrollBar::handle:vertical{background:#f0a542;border-radius:3px;min-height:28px;}"
-        "QScrollBar::handle:vertical:hover{background:#f7bb64;}"
-        "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;width:0;}"
-        "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent;}"
-    )
+    return "QScrollArea{background:transparent;border:none;}"
 
 
 def _action_css(danger: bool = False) -> str:
@@ -1243,6 +1236,10 @@ class PageYun(QWidget):
         self.pair.show()
         if connection == "正在连接":
             self._set_who("正在连接…")
+        elif connection == "等待连接":
+            self._set_who("连接失败，请重试")
+        else:
+            self._set_who(connection)
         self.btn_start.setEnabled(not self._booting)
         if message and connection not in ("正在连接", "已停止", "已离开"):
             self._say(message)

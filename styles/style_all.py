@@ -649,6 +649,24 @@ QComboBox QListView::item:hover {{
 """
 
 
+# 全程序垂直滚动条的唯一样式，深浅主题及弹窗共用。
+VERTICAL_SCROLLBAR_QSS = """
+QScrollBar:vertical {
+    background: transparent; border: none; width: 6px; margin: 2px 0;
+}
+QScrollBar::handle:vertical {
+    background: #f0a542; border-radius: 3px; min-height: 28px;
+}
+QScrollBar::handle:vertical:hover { background: #f7bb64; }
+QScrollBar::handle:vertical:pressed { background: #dd932f; }
+QScrollBar::handle:vertical:disabled { background: transparent; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0; width: 0; border: none; background: transparent;
+}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+"""
+
+
 def build_combo_qss(is_dark: bool = None) -> str:
     """生成全站 QComboBox 样式（供应用级 stylesheet 追加）。"""
     if is_dark is None:
@@ -1313,6 +1331,7 @@ CARD_TITLE_FONT_SIZE = 14    # 标题字号（px）
 CARD_TITLE_FONT_WEIGHT = 600 # 标题字重
 
 # 内边距几何（与总览卡一致）
+CARD_SECTION_HEADER_H = 30  # 独立分区标题行高，普通卡片标题仍按内容排版
 CARD_TOP_GAP = 12
 CARD_LEFT_GAP = 12
 CARD_RIGHT_GAP = 12

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""v9.21 组件一键安装 —— ffmpeg / torch / paddle / CosyVoice / 权重
+"""v9.21 组件一键安装 —— ffmpeg / torch / CosyVoice / 权重
 
 requirements.txt 与 requirements-models.txt 只管纯 pip 包。
-录屏要的 ffmpeg 是系统二进制，torch / paddlepaddle 要按本机 CUDA 选轮子，
+录屏要的 ffmpeg 是系统二进制，torch 要按本机 CUDA 选轮子，
 CosyVoice 还要 git clone 源码 + 9GB 权重 —— 这些都塞不进 requirements。
 本脚本把这几步串起来。
 
@@ -12,9 +12,8 @@ CosyVoice 还要 git clone 源码 + 9GB 权重 —— 这些都塞不进 require
   python tools/setup_components.py --only ffmpeg --only torch
   python tools/setup_components.py --all --mirror modelscope   # 国内走魔搭
 
-可选 key：ffmpeg / deno / git / deps / torch / paddle / paddleocr / cosyvoice-code / cosyvoice-deps
-          / weights-ocr / weights-whisper / weights-cosyvoice
-          / paddle-cpu（GPU 版 paddle 反复导入失败时，手动强制切 CPU）
+可选 key：ffmpeg / deno / git / deps / torch / cosyvoice-code / cosyvoice-deps
+          / weights-whisper / weights-cosyvoice
 """
 from __future__ import annotations
 
@@ -52,14 +51,6 @@ TORCH_INDEX = [
     (12.1, "cu121"),
     (11.8, "cu118"),
 ]
-# paddlepaddle-gpu 官方只放了这几档
-PADDLE_INDEX = [
-    (12.6, "cu126"),
-    (11.8, "cu118"),
-]
-PADDLE_VER = "3.2.1"
-# VL 管线需要 doc-parser extras（拉齐 paddlex[ocr]）；裸装 paddleocr 会误报就绪
-OCR_PIP_SPEC = "paddleocr[doc-parser]>=3.6.0"
 
 
 # ── 小工具 ────────────────────────────────────────────────────────────
@@ -85,7 +76,7 @@ def run(cmd, check=True, **kw):
 
 
 def pip(*args) -> bool:
-    # 默认超时较短，遇到慢源（比如 paddlepaddle.org.cn）容易连续 ReadTimeout。
+    # 默认超时较短，遇到慢源容易连续 ReadTimeout。
     return run([
         PY, "-m", "pip", "install", "--default-timeout=120",
         "-c", str(ROOT / "constraints-models.txt"), *args,
@@ -289,7 +280,7 @@ def install_runtime(name: str) -> bool:
     packages = runtime_packages(name)
     runtime = ROOT / "runtime" / name
     interpreter = runtime / ("Scripts/python.exe" if IS_WIN else "bin/python")
-    shared_torch = name in ("hy-mt2", "reader-tts", "qwen-voice")
+    shared_torch = name == "qwen-voice"
     flags = ["--system-site-packages"] if shared_torch else []
     if not interpreter.is_file() and not run([PY, "-m", "venv", *flags, str(runtime)]):
         return False
@@ -340,180 +331,6 @@ def do_torch(cuda: float | None) -> bool:
     print("  未检测到 NVIDIA 显卡（或驱动过旧）→ 装 CPU 版")
     print("  注意：CPU 跑 CosyVoice 合成会很慢，但功能可用。")
     return pip("torch", "torchaudio")
-
-
-def _install_paddlepaddle_cpu() -> bool:
-    """装 CPU 版 paddlepaddle。
-
-    CPU 版 wheel 其实 PyPI 官方源上就有（只有 GPU 版因为体积/CUDA 变体
-    太多没放 PyPI），优先走 PyPI——更快也更稳，官方定制源
-    paddlepaddle.org.cn 实测出现过连续 ReadTimeout。PyPI 万一没有这个
-    具体版本，再回退官方源（带更长超时重试一次）。
-    """
-    print("  先试 PyPI 官方源（CPU 版本来就在上面）")
-    if pip(f"paddlepaddle=={PADDLE_VER}"):
-        return True
-    print("  ! PyPI 没有这个版本或安装失败，回退 paddlepaddle.org.cn（重试一次）")
-    for attempt in (1, 2):
-        if pip(f"paddlepaddle=={PADDLE_VER}", "-i",
-               "https://www.paddlepaddle.org.cn/packages/stable/cpu/"):
-            return True
-        if attempt == 1:
-            print("  ! 又超时了，最后重试一次...")
-    return False
-
-
-def do_paddle(cuda: float | None) -> bool:
-    """截图 OCR 的底座。同样要按卡选；装完会真的 import 一次探测 DLL 问题。"""
-    hr("④ PaddlePaddle（截图 OCR）")
-    if has_pkg("paddle"):
-        ok_import, err = probe_import("paddle")
-        if ok_import:
-            print("  已安装，导入正常")
-            if not ask("  仍要重新安装吗？", default=False):
-                return True
-        else:
-            print(f"  已安装但导入失败：{err}")
-            print("  （GPU 版 cuDNN 的 DLL 问题很常见，下面会重装尝试修复）")
-
-    tag = pick_tag(cuda, PADDLE_INDEX)
-    if tag:
-        print(f"  检测到 CUDA {cuda} → GPU 版 {tag}")
-        pip(f"paddlepaddle-gpu=={PADDLE_VER}", "-i",
-            f"https://www.paddlepaddle.org.cn/packages/stable/{tag}/")
-        ok_import, err = probe_import("paddle")
-        if ok_import:
-            # auto paddleocr after paddle
-            return do_paddleocr()
-        print(f"  ! GPU 版装完仍无法导入：{err}")
-        if "cudnn" in err.lower() or "winerror 127" in err.lower():
-            print("  这是 Windows 下 paddlepaddle-gpu 常见的 cuDNN DLL 加载问题，")
-            print("  多半是系统缺 zlibwapi.dll（cuDNN 依赖它）。两条路：")
-            print("    A. 手动装 zlibwapi.dll：NVIDIA cuDNN 文档里下载，放进")
-            print("       C:\\Windows\\System32，重启后重试 GPU 版")
-            print("    B. 更省心：换 CPU 版 paddle（截图 OCR 不追求实时，CPU 够用）")
-        if not ask("  现在自动切换到 CPU 版 paddle 吗？", default=True):
-            return False
-        run([PY, "-m", "pip", "uninstall", "-y", "paddlepaddle-gpu"], check=False)
-    else:
-        print("  未检测到可用 CUDA → CPU 版")
-
-    ok = _install_paddlepaddle_cpu()
-    if ok:
-        ok_import, err = probe_import("paddle")
-        if not ok_import:
-            print(f"  ! CPU 版仍无法导入：{err}")
-            return False
-        # auto paddleocr after paddle
-        return do_paddleocr()
-    return ok
-
-
-def do_paddle_cpu_force() -> bool:
-    """跳过所有判断，直接卸 GPU 版、强制装 CPU 版。用于 GPU 版反复修不好时。"""
-    hr("④' 强制改用 CPU 版 paddle")
-    run([PY, "-m", "pip", "uninstall", "-y", "paddlepaddle-gpu", "paddlepaddle"], check=False)
-    ok = _install_paddlepaddle_cpu()
-    if ok:
-        ok_import, err = probe_import("paddle")
-        if not ok_import:
-            print(f"  ! 仍无法导入：{err}")
-            return False
-        # auto paddleocr after paddle
-        if not do_paddleocr():
-            return False
-    return ok
-
-
-def do_paddleocr() -> bool:
-    """安装/升级 PaddleOCR-VL 运行库（含 paddlex[ocr] extras）。"""
-    hr("④b PaddleOCR-VL 运行库（paddleocr[doc-parser]）")
-    print(f"  安装 {OCR_PIP_SPEC}")
-    print("  （裸装 paddleocr 不含 doc-parser 时，VL-1.6 初始化会报缺 paddlex[ocr]）")
-    return pip("-U", OCR_PIP_SPEC)
-
-
-def probe_ocr_vl_pipeline() -> tuple[bool, str]:
-    """真测 PaddleOCRVL：在子进程里按 app 真实顺序跑（先 torch 再 paddle）。
-
-    旧实现在当前进程直接 `from paddleocr import PaddleOCRVL`，会先载 paddle
-    再被 paddlex/modelscope 拉进 torch，Windows 上常报 WinError 1114 / c10.dll，
-    造成「装完其实可用、体检却失败」。app 的 utils/ocr_job.py 已用
-    `_preload_torch_first()` 避开；体检必须同一路径。
-    """
-    import json
-    import tempfile
-
-    model_dir = MODEL / "PaddleOCR-VL-1.6"
-    if not (model_dir / "config.json").is_file():
-        try:
-            sys.path.insert(0, str(ROOT))
-            from utils.ocr_util import find_vl_model_dir
-            model_dir = Path(find_vl_model_dir())
-        except Exception:
-            pass
-    if not (model_dir / "config.json").is_file():
-        return False, f"缺权重 {model_dir}"
-
-    td = tempfile.mkdtemp(prefix="da_ocr_probe_")
-    meta_path = str(Path(td) / "meta.json")
-    out_path = str(Path(td) / "out.json")
-    err_path = str(Path(td) / "err.txt")
-    meta = {
-        "action": "probe",
-        "model_dir": str(model_dir),
-        "out": out_path,
-    }
-    try:
-        Path(meta_path).write_text(
-            json.dumps(meta, ensure_ascii=False), encoding="utf-8"
-        )
-        env = os.environ.copy()
-        env.setdefault("OMP_NUM_THREADS", "1")
-        env.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-        env.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
-        r = subprocess.run(
-            [PY, "-m", "utils.ocr_job", meta_path],
-            cwd=str(ROOT),
-            capture_output=True,
-            text=True,
-            timeout=300,
-            env=env,
-        )
-        payload = {}
-        if Path(out_path).is_file():
-            try:
-                payload = json.loads(Path(out_path).read_text(encoding="utf-8"))
-            except Exception:
-                payload = {}
-        if payload.get("ok"):
-            return True, "就绪"
-
-        msg = (payload.get("error") or "").strip()
-        if not msg and Path(err_path).is_file():
-            msg = Path(err_path).read_text(encoding="utf-8", errors="replace").strip()
-        if not msg:
-            msg = ((r.stderr or r.stdout or "").strip() or f"probe exit={r.returncode}")
-        low = msg.lower()
-        if "paddlex" in low or "doc-parser" in low or "additional dependencies" in low:
-            msg += f' → 请执行: python -m pip install -U "{OCR_PIP_SPEC}"'
-        if "c10.dll" in low or "winerror 1114" in low or "winerror 127" in low:
-            msg += " → torch/paddle DLL 冲突时试: python tools/setup_components.py --only paddle-cpu --yes"
-        if len(msg) > 240:
-            msg = msg[:240] + "…"
-        return False, msg
-    except subprocess.TimeoutExpired:
-        return False, "真测超时（>300s）。可设 PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True 后重试"
-    except Exception as e:
-        msg = str(e).strip() or type(e).__name__
-        if len(msg) > 240:
-            msg = msg[:240] + "…"
-        return False, msg
-    finally:
-        try:
-            shutil.rmtree(td, ignore_errors=True)
-        except Exception:
-            pass
 
 
 def do_cosyvoice_code() -> bool:
@@ -675,12 +492,10 @@ def do_cosyvoice_deps() -> bool:
 def do_weights(key: str, mirror: str) -> bool:
     """转交给项目自带的 download_models.py。"""
     names = {
-        "weights-ocr": "paddleocr",
         "weights-whisper": "whisper-small",
         "weights-cosyvoice": "cosyvoice",
     }
     titles = {
-        "weights-ocr": "⑦ PaddleOCR-VL 权重（约 1.9GB）",
         "weights-whisper": "⑧ faster-whisper-small 权重",
         "weights-cosyvoice": "⑨ Fun-CosyVoice3-0.5B 权重（约 9GB，很慢）",
     }
@@ -699,7 +514,7 @@ def weights_ready(key: str) -> bool:
 
     与下载脚本同一套判据，避免菜单说要下、实际却 [跳过] 的错位。
     """
-    local = {"weights-ocr": "PaddleOCR-VL-1.6",
+    local = {
              "weights-whisper": "faster-whisper-small",
              "weights-cosyvoice": "Fun-CosyVoice3-0.5B"}.get(key)
     if not local:
@@ -716,11 +531,9 @@ def weights_ready(key: str) -> bool:
                    and ".git" not in f.parts for f in d.rglob("*"))
 
 
-def check_all(verbose: bool = True, *, deep_ocr: bool = False) -> dict:
+def check_all(verbose: bool = True) -> dict:
     """返回各组件状态字典；verbose 时同时打印体检表。
 
-    deep_ocr=False（默认）：只看包/权重/paddle 能否 import，不初始化 PaddleOCRVL。
-    deep_ocr=True：子进程真测 VL 管线（慢，留给「检测」）。
     """
     if verbose:
         hr("组件体检")
@@ -753,41 +566,6 @@ def check_all(verbose: bool = True, *, deep_ocr: bool = False) -> dict:
     rows.append(("语音组件 (whisper)", ok,
                  "就绪" if ok else "缺 " + ", ".join(missing)))
 
-    # OCR
-    try:
-        from utils.ocr_util import find_vl_model_dir
-        d = find_vl_model_dir()
-        has_w = os.path.isfile(os.path.join(d, "config.json"))
-    except Exception:
-        has_w = weights_ready("weights-ocr")
-        d = str(MODEL / "PaddleOCR-VL-1.6")
-    has_p = has_pkg("paddle") and has_pkg("paddleocr")
-    paddle_err = ""
-    if has_p:
-        ok_import, paddle_err = probe_import("paddle")
-        if not ok_import:
-            has_p = False
-    st["ocr_pkg"] = has_p
-    st["weights-ocr"] = has_w
-    ocr_ok = False
-    if has_w and has_p:
-        if deep_ocr:
-            print("  …正在真测 PaddleOCR-VL 初始化（首次可能较慢）")
-            ok_vl, ocr_note = probe_ocr_vl_pipeline()
-            ocr_ok = ok_vl
-            st["ocr_vl"] = ok_vl
-        else:
-            # 轻量：包+权重+paddle import 已过即视为安装侧就绪；真测留给 --check-deep / 软件内「检测」
-            ocr_ok = True
-            st["ocr_vl"] = True  # 安装 todo 用；不等于已做 VL 真测
-            ocr_note = "文件就绪（未做 VL 真测；需要时用 --check-deep 或软件内检测）"
-    elif not has_w:
-        ocr_note = "缺权重 " + str(d)
-    elif paddle_err:
-        ocr_note = f"paddle 已装但导入失败：{paddle_err}"
-    else:
-        ocr_note = f"缺 paddlepaddle / {OCR_PIP_SPEC}"
-    rows.append(("截图 OCR", ocr_ok if (has_w and has_p) else False, ocr_note))
 
     # 语音克隆：三层缺口分开报
     try:
@@ -836,7 +614,7 @@ def check_all(verbose: bool = True, *, deep_ocr: bool = False) -> dict:
                 "就绪" if not auk_miss else "缺 " + "、".join(auk_miss)))
     qwen = MODEL / "Qwen2.5-Omni-3B"
     qwen_ok = qwen.is_dir() and any(qwen.iterdir())
-    opt.append(("Qwen2.5-Omni-3B (AuK用)", qwen_ok,
+    opt.append(("Qwen2.5-Omni-3B (录入和 AuK)", qwen_ok,
                 "就绪" if qwen_ok else "缺 model/Qwen2.5-Omni-3B"))
     bi = MODEL / "BiRefNet-general"
     bi_onnx = [f for f in bi.glob("*.onnx") if f.stat().st_size > 10_000_000] if bi.is_dir() else []
@@ -871,17 +649,16 @@ def check_all(verbose: bool = True, *, deep_ocr: bool = False) -> dict:
 
 # ── 主流程 ────────────────────────────────────────────────────────────
 
-ALL_KEYS = ["ffmpeg", "deno", "git", "deps", "torch", "paddle", "paddleocr", "cosyvoice-code", "cosyvoice-deps",
-            "weights-ocr", "weights-whisper", "weights-cosyvoice"]
+ALL_KEYS = ["ffmpeg", "deno", "git", "deps", "torch", "cosyvoice-code", "cosyvoice-deps",
+            "weights-whisper", "weights-cosyvoice"]
 
 # 装失败只警告、不让整体返回失败的系统工具（只影响 YouTube / 源码克隆）
 SOFT_KEYS = {"deno", "git"}
 
-# 仅用于交互菜单里 --only 校验；不进「全部」，只用于反复修不好时的手动兜底
-EXTRA_KEYS = ["paddle-cpu"]
+EXTRA_KEYS = []
 
 # 仅用于估算「还需下载多少」，已在本地的不计入
-DL_SIZE_GB = {"weights-ocr": 1.9, "weights-whisper": 0.5, "weights-cosyvoice": 9.0}
+DL_SIZE_GB = {"weights-whisper": 0.5, "weights-cosyvoice": 9.0}
 
 # key → 该项是否已满足（读体检结果）
 DONE_OF = {
@@ -890,19 +667,15 @@ DONE_OF = {
     "git": "git",
     "deps": "voice_pkg",
     "torch": "torch",
-    "paddle": "ocr_pkg",
-    "paddleocr": "ocr_vl",
     "cosyvoice-code": "cosyvoice-code",
     "cosyvoice-deps": "cosyvoice-deps",
-    "weights-ocr": "weights-ocr",
     "weights-whisper": "weights-whisper",
     "weights-cosyvoice": "weights-cosyvoice",
 }
 
 MENU_SPEC = [
     ("1", ["ffmpeg"], "修录屏"),
-    ("2", ["deps", "weights-whisper"], "修语音转写"),
-    ("3", ["deps", "paddle", "paddleocr", "weights-ocr"], "修截图 OCR"),
+    ("2", ["deps", "weights-whisper"], "修克隆逐字稿"),
     ("4", ["git", "torch", "cosyvoice-code", "cosyvoice-deps", "weights-cosyvoice"], "修语音克隆"),
     ("5", ALL_KEYS, "全部"),
     ("6", ["deno"], "修 YouTube（Deno）"),
@@ -922,8 +695,8 @@ def _menu_note(keys, st) -> str:
     gb = sum(DL_SIZE_GB.get(k, 0) for k in todo)
     desc = "、".join({
         "ffmpeg": "ffmpeg", "deno": "Deno", "git": "Git", "deps": "pip 依赖", "torch": "torch",
-        "paddle": "paddle", "cosyvoice-code": "源码", "cosyvoice-deps": "依赖包",
-        "paddleocr": "PaddleOCR-VL 运行库", "weights-ocr": "OCR 权重", "weights-whisper": "whisper 权重",
+        "cosyvoice-code": "源码", "cosyvoice-deps": "依赖包",
+        "weights-whisper": "whisper 权重",
         "weights-cosyvoice": "克隆权重",
     }[k] for k in todo)
     return f"{desc}" + (f"，需下载约 {gb:.1f}GB" if gb else "，无需下载")
@@ -949,9 +722,9 @@ def main() -> int:
     ap.add_argument("--only", action="append", default=[],
                     help="指定组件，可重复；可选 " + " / ".join(ALL_KEYS + EXTRA_KEYS))
     ap.add_argument("--all", action="store_true", help="全部安装")
-    ap.add_argument("--check", action="store_true", help="只体检（轻量，不做 OCR VL 真测）")
+    ap.add_argument("--check", action="store_true", help="检查组件")
     ap.add_argument("--check-deep", action="store_true", dest="check_deep",
-                    help="深度体检（含 PaddleOCR-VL 真测，较慢）")
+                    help="检查组件（兼容旧参数）")
     ap.add_argument("--mirror", choices=["hf", "modelscope"], default="hf",
                     help="权重下载源，国内建议 modelscope")
     ap.add_argument("--yes", action="store_true", help="所有确认一律 y")
@@ -966,10 +739,10 @@ def main() -> int:
     if cuda:
         print(f"显卡：检测到 NVIDIA，驱动支持 CUDA {cuda}")
     else:
-        print("显卡：未检测到 NVIDIA（将使用 CPU 版 torch / paddle）")
+        print("显卡：未检测到 NVIDIA（将使用 CPU 版 torch）")
 
     if args.check or args.check_deep:
-        check_all(deep_ocr=bool(args.check_deep))
+        check_all()
         return 0
 
     keys = list(args.only)
@@ -1027,12 +800,6 @@ def main() -> int:
             results[k] = do_deps()
         elif k == "torch":
             results[k] = do_torch(cuda)
-        elif k == "paddle":
-            results[k] = do_paddle(cuda)
-        elif k == "paddle-cpu":
-            results[k] = do_paddle_cpu_force()
-        elif k == "paddleocr":
-            results[k] = do_paddleocr()
         elif k == "cosyvoice-code":
             results[k] = do_cosyvoice_code()
         elif k == "cosyvoice-deps":
@@ -1046,8 +813,8 @@ def main() -> int:
         print(f"  [{'OK' if ok else ('..' if soft else '!!')}] {k}" + ("（可稍后手动安装，不影响其它功能）" if soft else ""))
 
     if set(keys) - {"ffmpeg", "deno", "git"}:
-        check_all(deep_ocr=False)
-        print("★ 装完请【完全退出并重启】桌面助手；OCR 真测请到软件里点「检测」，或：python tools/setup_components.py --check-deep")
+        check_all()
+        print("★ 装完请【完全退出并重启】桌面助手")
     if any(k == "ffmpeg" for k in results):
         print("★ 装过 ffmpeg 的话，要新开一个命令行窗口 PATH 才生效。")
     return 0 if all(ok for k, ok in results.items() if k not in SOFT_KEYS) else 1

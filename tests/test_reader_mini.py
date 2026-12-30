@@ -14,11 +14,7 @@ class ReaderMiniTests(unittest.TestCase):
     def test_auto_and_manual(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)
-            for name in speech.MODEL_FILES:
-                f = root / "model" / speech.MODEL / name
-                f.parent.mkdir(parents=True, exist_ok=True)
-                f.touch()
-            self.assertEqual(speech.resolve_voice(root)["voice"], "Dylan")
+            self.assertFalse(speech.resolve_voice(root)["ok"])
             for name in ("runtime/neutts-mini/Scripts/python.exe", f"model/{speech.MINI}/ready-v2"):
                 f = root / name
                 f.parent.mkdir(parents=True, exist_ok=True)
@@ -31,7 +27,7 @@ class ReaderMiniTests(unittest.TestCase):
             (root / "userdata/user.txt").write_text(json.dumps({
                 "voice_input": {"reader_engine": "qwen", "reader_voices": {"男": "Eric"}}
             }), encoding="utf8")
-            self.assertEqual(speech.resolve_voice(root)["voice"], "Eric")
+            self.assertEqual(speech.resolve_voice(root)["voice"], "wei")
 
     def test_local_weights_offline(self):
         import os
@@ -71,7 +67,7 @@ class ReaderMiniTests(unittest.TestCase):
         worker.streaming = True
         self.assertEqual(list(worker.generate("好", "mei")), [(bytes(2), 24000)]*2)
         worker.streaming = False
-        self.assertEqual(list(worker.generate("好", "Dylan")), [(bytes(2), 24000)])
+        self.assertEqual(list(worker.generate("好", "wei")), [(bytes(2), 24000)])
 
     def test_callback_starvation_pause_and_resume(self):
         buf = speech._StreamBuffer()

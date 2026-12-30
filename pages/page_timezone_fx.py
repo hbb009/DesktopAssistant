@@ -652,7 +652,6 @@ class PageTimezoneFx(QWidget):
         self.clock_scroll.setStyleSheet(
             "QScrollArea#TzClockScroll{background:transparent;border:none;}"
             "QScrollArea#TzClockScroll > QWidget > QWidget{background:transparent;}"
-            "QScrollBar:vertical{width:0px;}"
             "QScrollBar:horizontal{height:0px;}"
         )
 

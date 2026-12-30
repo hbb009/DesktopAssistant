@@ -39,6 +39,12 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("faster-whisper>=1.2.1,<2", setup.runtime_packages("whisper"))
             self.assertEqual(setup.runtime_packages("neutts-mini"), ["neutts==2.0.1"])
 
+    def test_only_retained_models_are_installed(self):
+        self.assertEqual(set(full.models.CATALOG), {"whisper-small", "cosyvoice", "cosyvoice-code", "qwen25-omni"})
+        self.assertFalse(any("paddle" in k or "ocr" in k for k in setup.ALL_KEYS))
+        self.assertFalse(any("qwen-asr" in p for p in setup.runtime_packages("qwen-voice")))
+        self.assertIn("transformers>=4.57,<5", setup.runtime_packages("qwen-voice"))
+
     def test_all_models_skip_existing_weights(self):
         with patch.object(setup, "run", return_value=True) as run, \
                 patch.object(setup, "install_runtime", return_value=True) as runtime, \

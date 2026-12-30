@@ -6,8 +6,7 @@ from pathlib import Path
 
 
 OMNI = "Qwen2.5-Omni-3B"
-ASR = "Qwen3-ASR-1.7B"
-QWEN_MODELS = (OMNI, ASR)
+QWEN_MODELS = (OMNI,)
 SAMPLE_RATE = 16000
 
 
@@ -99,39 +98,6 @@ def transcribe_omni(directory, audio, language, device, dtype):
     return "\n".join(parts)
 
 
-def _asr_session(model, meta):
-    """Preview complete microphone segments, then decode the original WAV in full."""
-    import numpy as np
-
-    language = {"zh": "Chinese", "en": "English"}.get(meta.get("language"))
-
-    def decode(audio):
-        return model.transcribe(audio=(audio, SAMPLE_RATE), language=language)[0].text.strip()
-
-    if not meta.get("live_dir"):
-        return decode(read_audio(meta))
-    folder = Path(meta["live_dir"])
-    final = folder / "final.json"
-    index = 0
-    while not final.exists():
-        # The pipe also closes if the desktop app exits during a recording.
-        message = sys.stdin.buffer.readline()
-        if final.exists():
-            break
-        if not message:
-            raise EOFError("录音会话已关闭")
-        chunk = folder / f"{index}.npy"
-        audio = np.load(chunk, allow_pickle=False)
-        chunk.unlink()
-        index += 1
-        if np.max(np.abs(audio)) < 0.001:
-            continue
-        draft = decode(audio)
-        if draft:
-            print("DRAFT " + json.dumps(draft), flush=True)
-    return decode(read_audio({"file": json.loads(final.read_text("utf-8"))}))
-
-
 def run(meta):
     import torch
 
@@ -144,14 +110,7 @@ def run(meta):
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     language = meta.get("language")
     with torch.inference_mode():
-        if meta["model_size"] == ASR:
-            from qwen_asr import Qwen3ASRModel
-            model = Qwen3ASRModel.from_pretrained(
-                directory, dtype=dtype, device_map=device, max_inference_batch_size=1,
-                max_new_tokens=4096,
-            )
-            text = _asr_session(model, meta)
-        elif meta["model_size"] == OMNI:
+        if meta["model_size"] == OMNI:
             text = transcribe_omni(directory, read_audio(meta), language, device, dtype)
         else:
             raise ValueError(f"未知语音模型：{meta['model_size']}")

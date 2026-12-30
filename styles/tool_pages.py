@@ -21,6 +21,7 @@ _HEADINGS = {
     "ratio": {"比例换算":"ratio", "金额大写":"points", "汉字速查":"text",
               "公式计算":"quick_input", "计算器":"options"},
     "text_edit": {"编辑区":"text", "操作记录":"history"},
+    "custom_keys": {"规则":"custom_keys", "条件":"options", "操作":"folder"},
     "yun": {"局域网主机":"yun", "本机身份":"options", "写字板":"text",
             "文件箱":"folder", "信息箱":"paste"},
     "tz_fx": {"基准城市":"options", "世界时钟":"history", "汇率转换器（CNY 基准）":"tz_fx"},
@@ -42,19 +43,26 @@ class _TitleIcon(QLabel):
         self.setStyleSheet("background:transparent;border:none;padding:0;margin:0;")
         size = 18 if label.maximumHeight() < 22 else 20
         self.setFixedSize(size, size)
-        if kind in {"folder","text","history","preview","options","image"}:
+        if kind in {"folder","text","history","preview","options","image","keyboard"}:
             self.setPixmap(tool_icon(kind, size))
         else:
             self.setPixmap(paint_side_nav_icon(kind, size).pixmap(size, size))
-        label.setContentsMargins(size + 6, 0, 0, 0)
-        label.setMinimumHeight(min(size, label.maximumHeight()))
+        margins = label.contentsMargins()
+        self._inset = margins.left()
+        label.setContentsMargins(self._inset + size + 6, margins.top(), margins.right(), margins.bottom())
+        # 装饰图标不能降低标题原有的最小高度或解除固定行高。
+        label.setMinimumHeight(max(label.minimumHeight(), min(size + margins.top() + margins.bottom(), label.maximumHeight())))
         label.installEventFilter(self)
-        self.move(0, max(0, (label.height() - size) // 2))
+        self._position(label)
         self.show()
+
+    def _position(self, label):
+        rect = label.contentsRect()
+        self.move(self._inset, rect.y() + max(0, (rect.height() - self.height()) // 2))
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Resize:
-            self.move(0, max(0, (obj.height() - self.height()) // 2))
+            self._position(obj)
         return False
 
 

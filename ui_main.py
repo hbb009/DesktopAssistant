@@ -25,7 +25,7 @@ from PyQt5.QtWidgets import (
 
 from styles.style_all import (
     theme, tk, sp, centered_baseline, CenteredTabBar, button_tab_qss, build_func_card_qss, restyle_all_func_cards,
-    apply_theme_palette, build_combo_qss,
+    apply_theme_palette, build_combo_qss, VERTICAL_SCROLLBAR_QSS,
     polish_combo_widgets,
     format_ui_scale, UI_SCALE_OPTIONS,
     message_box_info, message_box_warn, message_box_critical,
@@ -52,7 +52,7 @@ _PASTE_CLIP_HISTORY_MAX = 100
 # 小会议已拆到 D:\Back\v9.20\小会议，接线见该目录「从主程序拆出的接线.txt」。
 _PAGES_MAIN = {
     "overview", "fast", "download",
-    "boot", "marks", "paste", "img_proc", "media", "video_proc", "voice", "auk", "text_edit", "google_translate", "quick_input", "prompt", "points", "sub_usage", "shot", "region_rec",
+    "boot", "marks", "paste", "img_proc", "media", "video_proc", "voice", "auk", "text_edit", "google_translate", "custom_keys", "quick_input", "prompt", "points", "sub_usage", "shot", "region_rec",
     "ratio", "tz_fx", "yun",
     "about",
 }
@@ -75,7 +75,7 @@ _IDLE_SECTION_MAP = {
     "boot": "assistant", "marks": "assistant", "paste": "assistant", "img_proc": "assistant", "media": "assistant", "points": "assistant", "sub_usage": "assistant",
     "prompt": "assistant", "yun": "assistant",
     "ratio": "assistant",
-    "text_edit": "tool", "google_translate": "tool", "quick_input": "tool", "tz_fx": "tool",
+    "text_edit": "tool", "google_translate": "tool", "custom_keys": "assistant", "quick_input": "tool", "tz_fx": "tool",
 }
 
 # 导航 key → 按钮属性名（key 与按钮属性名并非一一对应）
@@ -83,7 +83,7 @@ _NAV_BTN_ATTR = {
     "fast": "btn_fast", "download": "btn_download",
     "boot": "btn_boot", "paste": "btn_paste", "img_proc": "btn_img_proc",
     "media": "btn_media",
-    "text_edit": "btn_text_edit", "google_translate": "btn_google_translate", "quick_input": "btn_quick_input",
+    "text_edit": "btn_text_edit", "google_translate": "btn_google_translate", "custom_keys": "btn_custom_keys", "quick_input": "btn_quick_input",
     "prompt": "btn_prompt",
     "points": "btn_points", "sub_usage": "btn_sub_usage", "shot": "btn_shot", "region_rec": "btn_region_rec",
     "ratio": "btn_ratio", "tz_fx": "btn_tz_fx",
@@ -105,6 +105,7 @@ _PAGE_LOADERS = {
     "quick_input": ("pages.page_quick_input", "PageQuickInput", "page_quick_input"),
     "text_edit": ("pages.page_text_editor", "PageTextEditor", "page_text_editor"),
     "google_translate": ("pages.page_google_translate", "PageGoogleTranslate", "page_google_translate"),
+    "custom_keys": ("pages.page_custom_keys", "PageCustomKeys", "page_custom_keys"),
     "prompt": ("pages.page_prompt_editor", "PagePromptEditor", "page_prompt"),
     "points": ("pages.page_points_calc", "PagePointsCalc", "page_points"),
     "sub_usage": ("pages.page_sub_usage", "PageSubUsage", "page_sub_usage"),
@@ -203,7 +204,7 @@ def _fold_download_nav_keys(keys):
         out.append(key)
     return out
 # 窗口显示后立刻补建，F4 / 粘贴热键 / 截图 / 区域录屏不用等用户点进去
-_HOTKEY_PAGE_KEYS = ("fast", "paste", "shot", "region_rec")
+_HOTKEY_PAGE_KEYS = ("fast", "paste", "shot", "region_rec", "custom_keys")
 _IDLE_PREBUILD_PAGE_KEYS = ("quick_input", "prompt", "download")
 
 # 分区默认标题可由 ui.section_names 覆盖。
@@ -1962,6 +1963,7 @@ class MainWindow(GlassWindow):
         self.btn_quick_input = _nav("quick_input", "急速输入法") if self._page_enabled("quick_input") else None
         self.btn_text_edit    = _nav("text_edit", "文本编辑") if self._page_enabled("text_edit") else None
         self.btn_google_translate = _nav("google_translate", "Google 翻译") if self._page_enabled("google_translate") else None
+        self.btn_custom_keys = _nav("custom_keys", "自定义键") if self._page_enabled("custom_keys") else None
         self.btn_prompt       = _nav("prompt", "提示词") if self._page_enabled("prompt") else None
         self.btn_points       = _nav("points", "积分计算") if self._page_enabled("points") else None
         self.btn_sub_usage    = _nav("sub_usage", "订阅用量") if self._page_enabled("sub_usage") else None
@@ -1982,6 +1984,7 @@ class MainWindow(GlassWindow):
                 getattr(self, "btn_paste", None), getattr(self, "btn_img_proc", None),
                 getattr(self, "btn_media", None),
                 getattr(self, "btn_text_edit", None), getattr(self, "btn_google_translate", None),
+                getattr(self, "btn_custom_keys", None),
                 getattr(self, "btn_quick_input", None),
                 getattr(self, "btn_prompt", None),
                 getattr(self, "btn_yun", None),
@@ -2488,7 +2491,7 @@ class MainWindow(GlassWindow):
         if key == "media":
             page.currentChanged.connect(lambda _: self._enter_media_tab())
         if key in ("boot", "marks", "paste", "img_proc", "media", "points", "ratio",
-                   "prompt", "text_edit", "yun", "tz_fx", "sub_usage") or key in _MEDIA_TABS:
+                   "prompt", "text_edit", "custom_keys", "yun", "tz_fx", "sub_usage") or key in _MEDIA_TABS:
             from styles.tool_pages import install_tool_design
             install_tool_design(page, key)
         # 页面就绪后，按恢复后的实际状态同步侧栏开关。
@@ -2564,6 +2567,10 @@ class MainWindow(GlassWindow):
                 page.set_system_mode(self.led_quick.isChecked())
             elif key == "google_translate":
                 page.append_requested.connect(lambda text: self._goto_text_editor(text, append=True))
+            elif key == "custom_keys":
+                cb = getattr(page, "set_prefs_dirty_callback", None)
+                if callable(cb):
+                    cb(self._schedule_save_user_prefs)
             elif key == "text_edit":
                 cb = getattr(page, "set_prefs_dirty_callback", None)
                 if callable(cb):
@@ -2714,6 +2721,8 @@ class MainWindow(GlassWindow):
                 page.apply_settings(prefs.get("text_editor") or {})
                 if hasattr(page, "apply_check_dup_settings"):
                     page.apply_check_dup_settings(prefs.get("fast_save") or {})
+            elif key == "custom_keys" and hasattr(page, "apply_settings"):
+                page.apply_settings(prefs.get("custom_keys") or {})
 
             elif key == "prompt" and hasattr(page, "apply_settings"):
                 page.apply_settings(
@@ -3218,6 +3227,7 @@ class MainWindow(GlassWindow):
         if w is getattr(self, "page_quick_input", None): return "急速输入法"
         if w is getattr(self, "page_text_editor",  None): return "文本编辑"
         if w is getattr(self, "page_google_translate", None): return "Google 翻译"
+        if w is getattr(self, "page_custom_keys", None): return "自定义键"
         if w is getattr(self, "page_points",       None): return "积分计算"
         if w is getattr(self, "page_sub_usage",    None): return "订阅用量"
         if w is getattr(self, "page_shot",         None): return "截图工具"
@@ -5649,6 +5659,7 @@ class MainWindow(GlassWindow):
             getattr(self, "page_auk", None),     # 音频处理（AUK / CosVoice3）
             getattr(self, "page_text_editor", None),  # 文本编辑
             getattr(self, "page_google_translate", None),
+            getattr(self, "page_custom_keys", None),
             getattr(self, "page_douyin", None),   # PageVideo：内含抖音/B站/YouTube
             getattr(self, "page_audio", None),
             getattr(self, "page_gallery", None),
@@ -5913,6 +5924,12 @@ class MainWindow(GlassWindow):
                 prefs["text_editor"].update(te.export_settings())
         except Exception:
             log.exception("导出文本编辑设置失败")
+        try:
+            page = getattr(self, "page_custom_keys", None)
+            if page is not None and hasattr(page, "export_settings"):
+                prefs["custom_keys"] = page.export_settings()
+        except Exception:
+            log.exception("导出自定义键设置失败")
         try:
             # 语音克隆 = 「音频处理」页的 CosVoice3 页签
             pv = getattr(self, "page_auk", None)
@@ -6527,6 +6544,7 @@ class MainWindow(GlassWindow):
                 + "\n" + build_func_card_qss(is_dark=is_dark)
                 # 全站下拉（圆角 + chevron + 弹出列表）
                 + "\n" + build_combo_qss(is_dark=is_dark)
+                + "\n" + VERTICAL_SCROLLBAR_QSS
             )
             # 不再在 QSS 里逐像素放大：整站缩放交给 QT_SCALE_FACTOR（启动前设置）
             app = QApplication.instance()
@@ -6742,20 +6760,18 @@ class MainWindow(GlassWindow):
                     fn()
                 except Exception:
                     log.exception("重启前解绑粘贴助手热键失败")
-        ov = getattr(self, "page_overview", None)
-        if ov is not None:
-            fn = getattr(ov, "_unbind_color_hotkey", None)
-            if callable(fn):
-                try:
-                    fn()
-                except Exception:
-                    log.exception("重启前解绑取色热键失败")
         hk = getattr(self, "_f7_hotkey", None)
         if hk is not None and hasattr(hk, "unbind"):
             try:
                 hk.unbind()
             except Exception:
                 log.exception("重启前解绑 F7 静默复制热键失败")
+        custom = getattr(self, "page_custom_keys", None)
+        if custom is not None and hasattr(custom, "shutdown"):
+            try:
+                custom.shutdown()
+            except Exception:
+                log.exception("重启前解绑自定义键失败")
 
     def find_sibling_assistants(self):
         """其它正在跑的本程序进程（残留实例会占住 F4/F8 等热键）。"""
@@ -6817,7 +6833,7 @@ class MainWindow(GlassWindow):
         if self._quick_system:
             rows.append({"group": "输入法", "name": "急速输入法", "key": "Alt＋·",
                          "state": "ok" if self._quick_system.bound else "busy"})
-        for attr in ("page_fast", "page_shot", "page_region_rec", "page_paste", "page_overview"):
+        for attr in ("page_fast", "page_shot", "page_region_rec", "page_paste", "page_custom_keys"):
             page = getattr(self, attr, None)
             fn = getattr(page, "hotkey_inventory", None) if page is not None else None
             if not callable(fn):
@@ -6848,7 +6864,7 @@ class MainWindow(GlassWindow):
         rebound = []
         if self._quick_system:
             rebound.append(("急速输入法", "Alt＋·", self._quick_system.bind()))
-        for attr in ("page_fast", "page_shot", "page_region_rec", "page_paste", "page_overview"):
+        for attr in ("page_fast", "page_shot", "page_region_rec", "page_paste", "page_custom_keys"):
             page = getattr(self, attr, None)
             fn = getattr(page, "rebind_hotkeys", None) if page is not None else None
             if not callable(fn):
@@ -7766,6 +7782,7 @@ class MainWindow(GlassWindow):
             (getattr(self, "page_voice", None), "voice_input"),
             (getattr(self, "page_auk", None), "voice_clone"),  # 音频处理 · CosVoice3
             (getattr(self, "page_text_editor", None), "text_editor"),
+            (getattr(self, "page_custom_keys", None), "custom_keys"),
             (getattr(self, "page_douyin", None), "video"),  # PageVideo 容器
             (getattr(self, "page_audio", None), "audio"),
             (getattr(self, "page_prompt", None), "prompt_editor"),

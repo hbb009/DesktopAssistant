@@ -32,7 +32,7 @@ _PREFS_VERSION = 1
 DEFAULT_SIDE_SECTIONS = (
     ("pinned", None, ("quick_input", "download", "fast", "shot", "region_rec")),
     ("assistant", "助手 · 主手脚", (
-        "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit", "google_translate",
+        "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit", "google_translate", "custom_keys",
     )),
     ("tool", "工具 · 小偏门", ("yun", "tz_fx", "prompt", "sub_usage")),
 )
@@ -358,8 +358,6 @@ def default_prefs() -> Dict[str, Any]:
         "ui": {
             "theme": "dark",   # light | dark（默认深色）
             "scale": 1.0,      # 界面缩放：0.75 / 1.0 / 1.25 / 1.5
-            # 屏幕取色：开=Ctrl+2 可取色；关=只能点「取色」按钮。缺省视为开。
-            "color_pick_hotkey": True,
             # 主窗口尺寸（逻辑像素；出厂默认 / 最小 960×776，可放大）
             "window_w": 960,
             "window_h": 776,
@@ -383,7 +381,7 @@ def default_prefs() -> Dict[str, Any]:
         # 语音录入：录音方式等
         "voice_input": {
             "record_mode": "click",  # hold=A 按住松手 | click=B 点击切换
-            "model": "",             # 空=页面按本机模型挑默认
+            "model": "Qwen2.5-Omni-3B",
         },
         # 视频处理：抽出的音频放在视频旁边，这里只记格式
         "video_proc": {
@@ -392,6 +390,11 @@ def default_prefs() -> Dict[str, Any]:
         # 文本编辑：前缀符号历史（原属于语音录入，v9.17 拆分后独立成页）
         "text_editor": {
             "symbol_history": [],
+        },
+        # 自定义键：快捷键、执行条件和复制/移动目标。
+        "custom_keys": {
+            "enabled": True,
+            "rules": [],
         },
         "voice_clone": {
             "prompt_wav": "",
@@ -509,7 +512,6 @@ def default_prefs() -> Dict[str, Any]:
             "active": "",
             "pages": [],
             "full_lang": "zh",
-            "translate_model": "",
         },
         # 旧角色模板残留，仅给提示词页一次性回读装备/场景细节/色彩
         "female_char": {

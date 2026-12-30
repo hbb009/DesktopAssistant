@@ -7,7 +7,7 @@
 - 程序源码：`mainv921.py`、`ui_main.py`、`pages/`、`utils/`、`styles/`、`tools/`
 - 资源：`assets/`（样式表、图标、功能说明图 WebP）
 - 预设数据：`docs/提示词分类.txt`（单层【分类】列表；提示词编辑页启动时读取；>15 条时 UI 用蓝色 H3 溢出）
-- 依赖清单：`requirements.txt`（程序）、`requirements-models.txt`（OCR / 语音 / 克隆等模型相关库）
+- 依赖清单：`requirements.txt`（程序）、`requirements-models.txt`（抠图 / 语音 / 克隆等模型相关库）
 
 ## 不进仓库（见 .gitignore）
 

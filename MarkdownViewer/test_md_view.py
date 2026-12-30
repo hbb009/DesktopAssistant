@@ -593,14 +593,16 @@ class AutoScrollTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root:
             self.assertFalse(cosy_speak.resolve_voice(root)["ok"])
-            model = Path(root) / "model" / cosy_speak.MODEL
-            for name in cosy_speak.MODEL_FILES:
-                (model / name).parent.mkdir(parents=True, exist_ok=True)
-                (model / name).touch()
+            marker = Path(root) / "model" / cosy_speak.MINI / "ready-v2"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("2.0.1")
+            exe = Path(root) / "runtime/neutts-mini/Scripts/python.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
             self.assertTrue(cosy_speak.resolve_voice(root)["ok"])
-            self.assertEqual(cosy_speak.resolve_voice(root, "男")["voice"], "Dylan")
-            self.assertEqual(cosy_speak.resolve_voice(root, "女")["voice"], "Serena")
-            self.assertEqual(cosy_speak.tts_model_label(root), "Qwen3-TTS-12Hz-1.7B-CustomVoice")
+            self.assertEqual(cosy_speak.resolve_voice(root, "男")["voice"], "wei")
+            self.assertEqual(cosy_speak.resolve_voice(root, "女")["voice"], "mei")
+            self.assertEqual(cosy_speak.tts_model_label(root), "NeuTTS Mini 1")
 
     def test_voice_pick_is_exclusive(self):
         reader = _reader()

@@ -28,8 +28,8 @@ def _fix_stdio():
             pass
 
 
-COMPONENTS = ("deps", "torch", "paddle", "paddleocr", "cosyvoice-code", "cosyvoice-deps")
-RUNTIMES = ("qwen-voice", "reader-tts", "hy-mt2")
+COMPONENTS = ("deps", "torch", "cosyvoice-code", "cosyvoice-deps")
+RUNTIMES = ("qwen-voice",)
 
 
 def install_mini() -> bool:
@@ -101,7 +101,7 @@ def main() -> int:
     if args.neutts_only:
         return 0 if install_mini() else 1
     print("2/2 安装全部模型组件和权重。请先运行 1安装-组件.bat。")
-    print("将安装 OCR、Whisper、千问转写和朗读、CosyVoice、翻译、NeuTTS 等。")
+    print("将安装 Whisper Small、千问 Omni、CosyVoice、NeuTTS 等。")
     print("已有完整权重会跳过。全新安装可能下载数十 GB。")
     print("AuK、BiRefNet 和 Upscayl 需自行准备。")
     if not setup.ask("开始安装？", default=True):

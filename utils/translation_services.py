@@ -8,7 +8,6 @@ SERVICES = {
     "google-web": ("Google 网页", "通过后台浏览器访问 Google 翻译。"),
     "google-direct": ("Google 直连", "Google 非官方接口，可能限流或停用。"),
     "mymemory": ("MyMemory", "第三方翻译服务，有免费额度限制，请勿提交敏感文字。"),
-    "local": ("本地 Hy-MT2", "使用已安装的本地翻译模型，原文不发送到网络。"),
 }
 
 

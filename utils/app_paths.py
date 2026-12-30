@@ -1636,28 +1636,3 @@ def user_documents_dir() -> str:
         os.path.join(home, "文档"),
     )
     return found or (known or os.path.join(up or home, "Documents"))
-
-
-def ocr_repair_bat_path() -> str:
-    """OCR 一键修复脚本：tools/fix_ocr.bat。
-
-    若仅存在旧路径 records/fix_ocr.bat 或迁入后的 data/fix_ocr.bat，首次访问时自动迁入。
-    """
-    new_path = tools_file("fix_ocr.bat")
-    if os.path.isfile(new_path):
-        return new_path
-    candidates = [
-        os.path.join(log_dir(), "fix_ocr.bat"),
-        os.path.join(app_root(), "data", "fix_ocr.bat"),
-        os.path.join(app_root(), "records", "fix_ocr.bat"),
-    ]
-    for old_path in candidates:
-        if not os.path.isfile(old_path):
-            continue
-        try:
-            import shutil
-            shutil.move(old_path, new_path)
-            return new_path
-        except Exception:
-            return old_path
-    return new_path

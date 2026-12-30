@@ -127,16 +127,14 @@ class PageTests(unittest.TestCase):
         self.assertTrue(page.open_web.isHidden())
         self.assertIn("额度", page.status.text())
 
-    def test_local_private(self):
+    def test_retired_local_provider_never_uploads(self):
+        from utils.translate_opus import make_translate_worker
         page = self.editor()
-        page.service.setCurrentIndex(page.service.findData("local"))
-        page.editor.setPlainText("Hello")
-        with patch("utils.translate_opus.translate_batch", return_value=["你好"]), patch("requests.Session.get") as get, patch.object(web, "translate_batch") as google:
-            page.btn_tr_zh.click()
-            self.wait(lambda: page._worker is None)
+        self.assertEqual(page.service.findData("local"), -1)
+        with patch.object(web, "translate_batch") as google:
+            with self.assertRaises(ValueError):
+                make_translate_worker()(["Private"], "en-zh", service="local")
             google.assert_not_called()
-            get.assert_not_called()
-        self.assertEqual(page.editor.toPlainText(), "你好")
 
     def test_wrap_and_frame(self):
         page = self.editor()
@@ -280,6 +278,7 @@ class PageTests(unittest.TestCase):
         saved = ["prompt", "text_edit", "boot"]
         for order in (DEFAULT_SIDE_ORDER, fill_missing_side_keys(saved, DEFAULT_SIDE_ORDER)):
             self.assertEqual(order[order.index("text_edit")+1], "google_translate")
+            self.assertEqual(order[order.index("google_translate")+1], "custom_keys")
         self.assertEqual(ui_main._PAGE_LOADERS["google_translate"][1], "PageGoogleTranslate")
         self.assertIn("google_translate", ui_main._NAV_BTN_ATTR)
 
@@ -296,23 +295,24 @@ class PageTests(unittest.TestCase):
         self.assertEqual(page.editor.toPlainText(), "Hello!")
         self.assertTrue(page.btn_tr_en.isEnabled())
 
-    def test_local_still_works(self):
+    def test_editor_online_requires_confirmation(self):
+        from PyQt5.QtWidgets import QMessageBox
         page = PageTextEditor()
         self.addCleanup(page.close)
         page.editor.setPlainText("你好")
-        with patch("utils.translate_opus.opus_direction_ready", return_value=True), \
-             patch("utils.translate_opus.translate_batch", return_value=["hello"]), \
-             patch.object(web, "translate_batch") as run:
+        with patch.object(QMessageBox, "question", side_effect=[QMessageBox.No, QMessageBox.Yes]), patch.object(web, "translate_batch", return_value=["hello"]) as run:
+            page.btn_tr_en.click()
+            run.assert_not_called()
+            self.assertEqual(page.editor.toPlainText(), "你好")
             page.btn_tr_en.click()
             self.wait(lambda: not page._tr_busy)
-            run.assert_not_called()
+            run.assert_called_once()
         self.assertEqual(page.editor.toPlainText(), "hello")
 
     def test_prompt_failure_does_not_resubmit(self):
         page = _PromptSheet()
         self.addCleanup(page.close)
-        combo = page.cmb_translate_model
-        combo.setCurrentIndex(combo.findData("google-web"))
+        self.assertIn("Google", page.translate_label.text())
         with patch.object(page, "_compose_parts", return_value=[("scene", "红色汽车")]), \
              patch("pages.page_prompt_editor.message_box_warn"), \
              patch.object(web, "translate_batch", side_effect=RuntimeError("断网")) as run:
@@ -327,8 +327,7 @@ class PageTests(unittest.TestCase):
     def test_prompt_translation(self):
         page = _PromptSheet()
         self.addCleanup(page.close)
-        combo = page.cmb_translate_model
-        combo.setCurrentIndex(combo.findData("google-web"))
+        self.assertIn("Google", page.translate_label.text())
         self.assertEqual(page._host_translate_model(), "google-web")
         with patch.object(page, "_compose_parts", return_value=[("scene", "Red car")]), \
              patch.object(web, "translate_batch", return_value=["红色汽车"]) as run:

@@ -153,8 +153,7 @@ class PageGoogleTranslate(QWidget):
         body.addWidget(self.editor, 1)
         self.status = QLabel()
         self.status.setTextFormat(Qt.PlainText)
-        self.status.setWordWrap(True)
-        self.status.setFixedHeight(46)
+        self.status.setMinimumHeight(26)
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         footer = QHBoxLayout()
         body.addLayout(footer)
@@ -256,7 +255,8 @@ class PageGoogleTranslate(QWidget):
         self._fallback = None
         self.open_web.hide()
         self.service.setToolTip(SERVICES[key][1])
-        self._message("文字自动保存在本机。" + SERVICES[key][1])
+        mode = "在线翻译"
+        self._message(f"草稿自动保存 · {mode}")
         if save:
             target = QSaveFile(str(self._service_path))
             data = key.encode("utf8")
@@ -296,6 +296,7 @@ class PageGoogleTranslate(QWidget):
         self.status.setStyleSheet(f"color:{tk('err' if self._error else 'text_mut')};background:transparent;")
 
     def _message(self, text, error=False):
+        self.status.setWordWrap(error)
         self.status.setText(text)
         self.status.setToolTip(text)
         self._error = error
@@ -365,8 +366,8 @@ class PageGoogleTranslate(QWidget):
         self._fallback = None
         self.open_web.hide()
         service = self.service.currentData()
-        self._message(f"正在通过 {self.service.currentText()} 翻译" + ("选区…" if selected else "全文…"))
-        worker = make_translate_worker()([source], direction, parent=self, service=service, glossary=False)
+        self._message("正在翻译选区…" if selected else "正在翻译全文…")
+        worker = make_translate_worker()([source], direction, parent=self, service=service)
         self._worker = worker
         self._update()
 
@@ -421,9 +422,9 @@ class PageGoogleTranslate(QWidget):
         if not QDesktopServices.openUrl(url):
             self._message("无法打开默认浏览器。", True)
         elif "text" in args:
-            self._message("已在浏览器中打开原文，网页版结果需要手动复制。")
+            self._message("请在网页复制译文。")
         else:
-            self._message("原文较长，请复制后粘贴到已打开的翻译网页。")
+            self._message("请将长文粘贴到网页。")
 
     def shutdown(self):
         self._cancel()

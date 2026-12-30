@@ -32,14 +32,15 @@ class PageUpdates(unittest.TestCase):
         self.addCleanup(redirect.stop)
 
     def test_five_cards_at_minimum_width(self):
-        from ui_main import _WIN_MIN_W, _SIDE_W
-        from styles.style_all import sp
+        from ui_main import _WIN_MIN_W
+        # MainWindow.resizeEvent uses the compact sidebar below 1080 px.
+        self.assertLess(_WIN_MIN_W, 1080)
         page = PageImageProc.__new__(PageImageProc)
         QWidget.__init__(page)
         page._theme_titles, page._theme_frames = [], []
         area = page._build_output_preview()
         self.addCleanup(area.close)
-        area.resize(_WIN_MIN_W - sp(_SIDE_W) - 34, 235)
+        area.resize(_WIN_MIN_W - 178 - 18 - 16, 235)
         cards = [OutputImageCard(f"{i}.jpg", preview=(QImage(), QSize(3840, 2160), 1234567))
                  for i in range(6)]
         page._out_cards = cards
@@ -50,7 +51,7 @@ class PageUpdates(unittest.TestCase):
         QTest.qWait(25)
         self.assertEqual(len({c.y() for c in cards[:5]}), 1)
         self.assertGreater(cards[5].y(), cards[0].y())
-        self.assertTrue(all(c.height() == 132 for c in cards))
+        self.assertTrue(all(c.size() == QSize(133, 132) for c in cards))
         self.assertLess(cards[4].geometry().right(), page.out_scroll.viewport().width())
 
     def editor(self, previous="旧设置"):

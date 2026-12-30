@@ -1,12 +1,11 @@
 # pages/page_overview.py
 
 from styles.action_buttons import mark_action
-from PyQt5.QtCore import Qt, QThread, QTimer, QSize, QEvent, QAbstractNativeEventFilter, QCoreApplication, pyqtSignal
+from PyQt5.QtCore import Qt, QThread, QTimer, QSize, QEvent, pyqtSignal
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar,
     QButtonGroup, QScrollArea, QFrame, QSizePolicy, QPushButton, QApplication,
 )
-import ctypes
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPen
 from styles.tool_widgets import tool_icon
 import platform, shutil, sys, subprocess
@@ -25,7 +24,7 @@ from styles.style_all import (
     CARD_BOTTOM_GAP,
     theme,
     tk,
-    apply_mini_button,
+    apply_medium_button,
 )
 from pages.settings_section import SettingsSection
 from utils.logger import get_logger
@@ -36,47 +35,6 @@ log = get_logger(__name__)
 # 首页两列与指南高度对齐。
 OVERVIEW_ROW_H = 23
 OVERVIEW_FONT_PX = 13
-
-# 屏幕取色全局热键 Ctrl+2。id 避开速存 0x1002–0x1006、截图 0x1010、粘贴 0x1020、F7 0x1030。
-_WM_HOTKEY = 0x0312
-_MOD_CONTROL = 0x0002
-_MOD_NOREPEAT = 0x4000
-_COLOR_HOTKEY_ID = 0x1040
-_VK_2 = 0x32
-_COLOR_HOTKEY_LABEL = "Ctrl+2"
-
-try:
-    import ctypes.wintypes as _wintypes
-except Exception:  # pragma: no cover
-    _wintypes = None
-
-
-class _ColorHotkeyFilter(QAbstractNativeEventFilter):
-    """把 Ctrl+2 的 WM_HOTKEY 转到主线程。"""
-
-    def __init__(self, callback, hotkey_id: int):
-        super().__init__()
-        self._cb = callback
-        self._hid = int(hotkey_id)
-
-    def nativeEventFilter(self, eventType, message):
-        try:
-            if eventType not in ("windows_generic_MSG", "windows_dispatcher_MSG"):
-                return False, 0
-            if _wintypes is None:
-                return False, 0
-            msg = _wintypes.MSG.from_address(int(message))
-            if msg.message == _WM_HOTKEY and int(msg.wParam) == self._hid:
-                cb = self._cb
-                if callable(cb):
-                    try:
-                        cb()
-                    except Exception:
-                        log.exception("取色热键回调失败")
-                return True, 0
-        except Exception:
-            log.exception("取色热键消息过滤失败")
-        return False, 0
 
 
 class _ShrinkLabel(QLabel):
@@ -741,97 +699,8 @@ class PageOverview(QWidget):
         self._theme_secondary_plain.append(gpu)
         res_layout.insertWidget(1, gpu)
 
-        # 屏幕取色：HEX 进剪贴板，卡片保留 RGB。
-        self._color_overlay = None
-        self._picked_rgb = None
-        card_pick = make_card("CardColorPick")
-        card_pick.setMinimumWidth(0)
-        # 总览在启动时创建，始终负责全局热键。图片处理首次打开时接收取色卡。
-        self.color_pick_card = card_pick
-        card_pick.setParent(self)
-        card_pick.hide()
-        pick_box = QVBoxLayout(card_pick)
-        pick_box.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
-        pick_box.setSpacing(6)
-        pick_title_row = QHBoxLayout()
-        pick_title_row.setContentsMargins(0, 0, 0, 0)
-        pick_title_row.setSpacing(8)
-        pick_title = install_card_title(card_pick, pick_title_row, "屏幕取色", gap=0)
-        self._pick_title = pick_title
-        icon = QLabel()
-        icon.setPixmap(tool_icon("camera", 18))
-        icon.setFixedSize(18, 18)
-        pick_title_row.insertWidget(0, icon)
-        pick_title_row.addStretch(1)
-        from ui_main import SideToggleSwitch
-        self.sw_color_hotkey = SideToggleSwitch(on_color="#38bdf8", parent=card_pick)
-        self.sw_color_hotkey.setChecked(True)
-        self.sw_color_hotkey.setToolTip(
-            "开：可以用 Ctrl+2 取色\n关：只能点「取色」按钮"
-        )
-        self.sw_color_hotkey.clicked.connect(self._on_color_hotkey_switch)
-        pick_title_row.addWidget(self.sw_color_hotkey, 0, Qt.AlignVCenter)
-        self._color_hk_hint = QLabel(_COLOR_HOTKEY_LABEL)
-        self._color_hk_hint.setMinimumWidth(0)
-        pick_title_row.addWidget(self._color_hk_hint, 0, Qt.AlignVCenter)
-        self.btn_color_pick = apply_mini_button(QPushButton("取色"))
-        self.btn_color_pick.setMinimumWidth(0)
-        mark_action(self.btn_color_pick)
-        self.btn_color_pick.clicked.connect(self._toggle_color_pick)
-        pick_box.addLayout(pick_title_row)
-
-        def _mk_swatch(oid: str, size: int = 16) -> QFrame:
-            sw = QFrame()
-            sw.setObjectName(oid)
-            sw.setAttribute(Qt.WA_StyledBackground, True)
-            sw.setFixedSize(size, size)
-            return sw
-
-        self._color_text_labels = []
-        line = QHBoxLayout()
-        line.setContentsMargins(0, 0, 0, 0)
-        line.setSpacing(2)
-        rgb_pre = QLabel("RGB(")
-        self._color_text_labels.append(rgb_pre)
-        line.addWidget(rgb_pre, 0, Qt.AlignVCenter)
-        self._color_ch_labs = []
-        self._color_ch_swatches = []
-        for i, ch in enumerate("RGB"):
-            if i:
-                comma = QLabel(",")
-                self._color_text_labels.append(comma)
-                line.addWidget(comma, 0, Qt.AlignVCenter)
-            lab = QLabel("--")
-            lab.setMinimumWidth(0)
-            sw = _mk_swatch("ColorPickCh%s" % ch)
-            self._color_ch_labs.append(lab)
-            self._color_ch_swatches.append(sw)
-            self._color_text_labels.append(lab)
-            line.addWidget(lab, 0, Qt.AlignVCenter)
-            line.addWidget(sw, 0, Qt.AlignVCenter)
-        rgb_post = QLabel(")")
-        self._color_text_labels.append(rgb_post)
-        line.addWidget(rgb_post, 0, Qt.AlignVCenter)
-        line.addStretch(1)
-        pick_box.addLayout(line)
-        # 右侧窄列中让十六进制色值和取色按钮独占一行。
-        action = QHBoxLayout()
-        action.setSpacing(6)
-        self._color_value = QLabel("尚未取色")
-        self._color_value.setMinimumWidth(0)
-        self._color_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self._color_text_labels.append(self._color_value)
-        self._color_swatch = _mk_swatch("ColorPickSwatch", 18)
-        action.addWidget(self._color_swatch, 0, Qt.AlignVCenter)
-        action.addWidget(self._color_value, 0, Qt.AlignVCenter)
-        action.addStretch(1)
-        action.addWidget(self.btn_color_pick, 0, Qt.AlignVCenter)
-        pick_box.addLayout(action)
+        self._build_color_picker()
         theme.changed.connect(self._refresh_picker_theme)
-        self._refresh_picker_theme()
-        self._color_hotkey_ok = False
-        self._color_hotkey_filter = None
-        QTimer.singleShot(0, self._bind_color_hotkey)
 
         from pages.page_about import PageAbout
         settings = self.settings_section = SettingsSection(self)
@@ -899,6 +768,8 @@ class PageOverview(QWidget):
         bar = self._scroll.verticalScrollBar()
         self._positions[self._current] = bar.value()
         self._current = index
+        if index == 3:
+            self.about_section._refresh_all_component_status()
         self._tabs.button(index).setChecked(True)
         for i, row in enumerate(self._rows):
             row.setVisible(i == index)
@@ -922,10 +793,6 @@ class PageOverview(QWidget):
             except Exception:
                 pass
             self._color_overlay = None
-        try:
-            self._unbind_color_hotkey()
-        except Exception:
-            log.exception("系统总览关窗解绑取色热键失败")
         t = getattr(self, "timer", None)
         if t is not None:
             try:
@@ -937,9 +804,40 @@ class PageOverview(QWidget):
             poller.watch = False
             stop_qthread(poller, timeout_ms=1600, name="overview-gpu")
 
+    def _build_color_picker(self):
+        self._color_overlay = None
+        self._picked_rgb = None
+        card = self.color_pick_card = QFrame(self)
+        card.setObjectName("CardColorPick")
+        card.setStyleSheet("#CardColorPick { background: transparent; border: none; }")
+        card.hide()
+        row = QHBoxLayout(card)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self._color_swatch = QFrame()
+        self._color_swatch.setObjectName("ColorPickSwatch")
+        self._color_swatch.setFixedSize(18, 18)
+        self._color_swatch.setProperty("showFullPath", True)
+        self._color_value = QLabel("尚未取色")
+        self._color_value.setProperty("showFullPath", True)
+        self.btn_color_pick = apply_medium_button(QPushButton("取色"))
+        self.btn_color_pick.setAccessibleName("屏幕取色")
+        mark_action(self.btn_color_pick)
+        self.btn_color_pick.clicked.connect(self._toggle_color_pick)
+        self._color_value.linkActivated.connect(self._copy_color)
+        self._color_value.setAccessibleName("复制颜色码")
+        for widget in (self._color_swatch, self._color_value, self.btn_color_pick):
+            row.addWidget(widget, 0, Qt.AlignVCenter)
+        self._refresh_picker_theme()
+        # 固定色值栏，避免首次取色时控件左右移动。
+        self._color_value.ensurePolished()
+        metrics = self._color_value.fontMetrics()
+        hex_width = metrics.horizontalAdvance("#") + 6 * max(
+            metrics.horizontalAdvance(ch) for ch in "0123456789ABCDEF"
+        )
+        self._color_value.setFixedWidth(max(76, hex_width + 4, metrics.horizontalAdvance("尚未取色") + 4))
+
     def _refresh_picker_theme(self, *_):
-        restyle_card_frame(self.color_pick_card)
-        restyle_card_title(self._pick_title)
         self._style_color_pick_value()
 
     def _paint_swatch(self, swatch: QFrame, fill: str, border: str):
@@ -961,34 +859,17 @@ class PageOverview(QWidget):
         border = "#000000" if (rgb is not None and theme.is_dark) else (
             "#94a3b8" if rgb is not None else tk("border")
         )
-        if rgb is None:
-            fill = empty
-            ch_fills = (empty, empty, empty)
-            ch_text = ("--", "--", "--")
-        else:
-            r, g, b = rgb
-            fill = "rgb(%d,%d,%d)" % rgb
-            ch_fills = ("rgb(%d,0,0)" % r, "rgb(0,%d,0)" % g, "rgb(0,0,%d)" % b)
-            ch_text = (str(r), str(g), str(b))
+        fill = empty if rgb is None else "rgb(%d,%d,%d)" % rgb
         self._paint_swatch(swatch, fill, border)
-        for i, ch_sw in enumerate(getattr(self, "_color_ch_swatches", []) or ()):
-            self._paint_swatch(ch_sw, ch_fills[i], border)
-        for i, ch_lab in enumerate(getattr(self, "_color_ch_labs", []) or ()):
-            ch_lab.setText(ch_text[i])
-        qss = (
-            f"background:transparent; color:{content_secondary_color()}; "
-            f"font-size:{OVERVIEW_FONT_PX}px;"
-        )
-        for item in getattr(self, "_color_text_labels", None) or (lab,):
-            item.setStyleSheet(qss)
-        hint = getattr(self, "_color_hk_hint", None)
-        if hint is not None:
-            hot = self._color_hotkey_enabled()
-            hint_color = tk("text_mut") if hot else tk("text_faint")
-            hint.setStyleSheet(
-                f"background:transparent; color:{hint_color}; "
-                f"font-size:12px;"
-            )
+        tip = "取色后自动复制 HEX" if rgb is None else "RGB(%d, %d, %d)" % rgb
+        swatch.setToolTip(tip)
+        lab.setToolTip(tip)
+        lab.setStyleSheet(f"background:transparent; color:{content_secondary_color()}; font-size:13px;")
+        if rgb is not None:
+            from utils.color_pick import format_hex_hash
+            lab.setText(f'<a href="copy" style="color:{content_secondary_color()}; text-decoration:none;">'
+                        f'{format_hex_hash(*rgb)}</a>')
+            lab.setToolTip("点击复制六位颜色码")
 
     def _toggle_color_pick(self):
         ov = getattr(self, "_color_overlay", None)
@@ -1024,136 +905,20 @@ class PageOverview(QWidget):
     def _on_color_picked(self, r, g, b):
         self._on_color_overlay_gone()
         self._picked_rgb = (int(r), int(g), int(b))
+        self._style_color_pick_value()
+        self._copy_color()
+
+    def _copy_color(self):
+        if self._picked_rgb is None:
+            return
         from utils.color_pick import format_clip_hex, format_hex_hash
-        clip = format_clip_hex(*self._picked_rgb)
-        shown = format_hex_hash(*self._picked_rgb)
-        lab = getattr(self, "_color_value", None)
-        if lab is not None:
-            lab.setText(shown)
-        self._style_color_pick_value()
+        from utils.cursor_toast import show_cursor_toast
         try:
-            QApplication.clipboard().setText(clip)
+            QApplication.clipboard().setText(format_clip_hex(*self._picked_rgb))
         except Exception:
-            pass
-        try:
-            from utils.cursor_toast import show_cursor_toast
-            show_cursor_toast(shown, "已复制", accent="ok")
-        except Exception:
-            pass
-
-    def _color_hotkey_enabled(self) -> bool:
-        sw = getattr(self, "sw_color_hotkey", None)
-        if sw is None:
-            return True
-        try:
-            return bool(sw.isChecked())
-        except Exception:
-            return True
-
-    def _on_color_hotkey_switch(self):
-        on = self._color_hotkey_enabled()
-        self._remember_color_hotkey(on)
-        if on:
-            self._bind_color_hotkey()
-        else:
-            self._unbind_color_hotkey()
-        self._style_color_pick_value()
-        about = getattr(self, "about_section", None)
-        refresh = getattr(about, "_refresh_hotkey_card", None) if about is not None else None
-        if callable(refresh):
-            try:
-                refresh()
-            except Exception:
-                log.exception("刷新取色热键清单失败")
-
-    def _remember_color_hotkey(self, on: bool):
-        """写入当前内存里的 user.txt，不另读一份盖掉还没落盘的设置。"""
-        mw = None
-        sec = getattr(self, "settings_section", None)
-        if sec is not None:
-            mw = getattr(sec, "_mw", None)
-        if mw is None:
-            try:
-                mw = self.window()
-            except Exception:
-                mw = None
-        prefs = getattr(mw, "_user_prefs", None) if mw is not None else None
-        if not isinstance(prefs, dict):
+            show_cursor_toast("复制失败", accent="err")
             return
-        ui = prefs.get("ui")
-        if not isinstance(ui, dict):
-            ui = {}
-            prefs["ui"] = ui
-        ui["color_pick_hotkey"] = bool(on)
-        save = getattr(mw, "_schedule_save_user_prefs", None)
-        if callable(save):
-            save()
-
-    def _load_color_hotkey(self, prefs):
-        ui = prefs.get("ui") if isinstance(prefs, dict) else None
-        on = True
-        if isinstance(ui, dict) and "color_pick_hotkey" in ui:
-            on = bool(ui.get("color_pick_hotkey"))
-        sw = getattr(self, "sw_color_hotkey", None)
-        if sw is not None:
-            sw.setChecked(on)
-        if on:
-            self._bind_color_hotkey()
-        else:
-            self._unbind_color_hotkey()
-        self._style_color_pick_value()
-
-    def _bind_color_hotkey(self):
-        """开关开着时注册 Ctrl+2。关着只解开，取色按钮仍可用。"""
-        self._unbind_color_hotkey()
-        if not self._color_hotkey_enabled():
-            return
-        if not sys.platform.startswith("win"):
-            return
-        try:
-            ok = bool(ctypes.windll.user32.RegisterHotKey(
-                None, int(_COLOR_HOTKEY_ID),
-                int(_MOD_CONTROL | _MOD_NOREPEAT), int(_VK_2),
-            ))
-        except Exception:
-            log.exception("注册取色热键失败")
-            return
-        if not ok:
-            log.info("取色热键 Ctrl+2 未挂上，可能被其它程序占用")
-            return
-        if self._color_hotkey_filter is None:
-            self._color_hotkey_filter = _ColorHotkeyFilter(
-                self._toggle_color_pick, _COLOR_HOTKEY_ID
-            )
-            app = QCoreApplication.instance()
-            if app is not None:
-                app.installNativeEventFilter(self._color_hotkey_filter)
-        self._color_hotkey_ok = True
-
-    def _unbind_color_hotkey(self):
-        try:
-            ctypes.windll.user32.UnregisterHotKey(None, int(_COLOR_HOTKEY_ID))
-        except Exception:
-            pass
-        self._color_hotkey_ok = False
-
-    def hotkey_inventory(self):
-        if not self._color_hotkey_enabled():
-            st = "off"
-        elif getattr(self, "_color_hotkey_ok", False):
-            st = "ok"
-        else:
-            st = "busy"
-        return [{
-            "group": "系统总览",
-            "name": "屏幕取色",
-            "key": _COLOR_HOTKEY_LABEL,
-            "state": st,
-        }]
-
-    def rebind_hotkeys(self):
-        self._bind_color_hotkey()
-        return [("屏幕取色", _COLOR_HOTKEY_LABEL, bool(getattr(self, "_color_hotkey_ok", False)))]
+        show_cursor_toast(format_hex_hash(*self._picked_rgb), "已复制", accent="ok")
 
     def _apply_theme(self, *_args):
         """主题切换（深色/浅色）时，重新刷新本页这几张"内联样式"卡片的配色。"""
@@ -1264,6 +1029,8 @@ class PageOverview(QWidget):
         about = getattr(self, "about_section", None)
         if about is not None and hasattr(about, "on_enter"):
             about.on_enter()
+            if self._current == 3:
+                about._refresh_all_component_status()
 
     def export_whitelist(self):
         about = getattr(self, "about_section", None)
@@ -1294,12 +1061,6 @@ class PageOverview(QWidget):
             self.settings_section.reload_from_prefs(prefs if loaded else {})
         except Exception:
             pass
-        if not loaded:
-            return
-        try:
-            self._load_color_hotkey(prefs)
-        except Exception:
-            log.exception("恢复屏幕取色快捷键开关失败")
 
     def _query_nvidia(self):
         """

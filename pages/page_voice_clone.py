@@ -3178,12 +3178,12 @@ class PageVoiceClone(QWidget):
         prompt_text = self._cached_prompt_text(wav)
         if not prompt_text:
             try:
-                import importlib.util
-                has_w = importlib.util.find_spec("faster_whisper") is not None
+                from utils.whisper_runtime import whisper_available
+                has_w = whisper_available()
             except Exception:
                 has_w = False
             if not has_w:
-                self._warn("缺少 faster-whisper（系统总览 → 语音组件）")
+                self._warn("缺少 faster-whisper（系统总览 → 模型组件 → 克隆转写）")
                 return
         card = self._find_card(path=wav)
         # 声音卡段：改名优先（_display_name 先看 rec["name"]），与 AUK 同一口径

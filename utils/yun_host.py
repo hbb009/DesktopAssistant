@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import importlib.util
 import json
@@ -45,6 +46,7 @@ _state = {
     "owned": False,
     "handle": None,
     "servers": [],
+    "port": PORT,
     "station": None,
     "thread": None,
 }
@@ -92,13 +94,18 @@ def _load():
     return mod
 
 
+def _local_target():
+    port = _state.get("port", PORT)
+    return ("127.0.0.1", port, f"http://127.0.0.1:{port}", "")
+
+
 def _target(override=None):
     if override is not None:
         return override
     with _remote_guard:
         if _remote["origin"]:
             return (_remote["host"], int(_remote["port"]), _remote["origin"], _remote["cookie"])
-    return ("127.0.0.1", PORT, LOCAL, "")
+    return _local_target()
 
 
 def thumbnail_request(item_id):
@@ -467,11 +474,11 @@ def update_profile(name=None, avatar=None, timeout=20):
 
 
 def _alive(timeout=0.3) -> bool:
-    """本机 8765 上是否已有中转站（始终查 127.0.0.1，不跟远程会话走）。"""
+    """当前本机端口上是否已有中转站（始终查 127.0.0.1，不跟远程会话走）。"""
     try:
         status, raw, _headers = _open(
             "GET", "/api/me", timeout=timeout,
-            target=("127.0.0.1", PORT, LOCAL, ""),
+            target=_local_target(),
         )
         me = _as_json(status, raw)
     except YunError:
@@ -543,6 +550,7 @@ def _watch(station, servers, handle, mod):
         for srv in servers:
             try:
                 srv.shutdown()
+                srv.server_close()
             except Exception:
                 log.exception("停止中转站端口失败")
         try:
@@ -554,6 +562,7 @@ def _watch(station, servers, handle, mod):
                 _state["owned"] = False
                 _state["handle"] = None
                 _state["servers"] = []
+                _state["port"] = PORT
                 _state["station"] = None
 
 
@@ -574,6 +583,26 @@ def _release_failed(handle, servers, started=()):
         pass
 
 
+def _bind_server(mod, host, port, *, admin):
+    # 保留独占绑定。默认端口被占用或被 Windows 保留时，让系统直接分配可用端口。
+    try:
+        srv = mod.Server((host, port), mod.Handler)
+    except OSError as exc:
+        unavailable = (
+            isinstance(exc, PermissionError)
+            or getattr(exc, "winerror", None) in (10013, 10048)
+            or exc.errno in (errno.EACCES, errno.EADDRINUSE)
+        )
+        if not unavailable:
+            raise
+        srv = mod.Server((host, 0), mod.Handler)
+        log.warning("中转站 %s:%s 不可用，已改用端口 %s", host, port, srv.server_port)
+    srv.admin = admin
+    srv.origin = f"http://{host}:{srv.server_port}"
+    srv.authority = urlsplit(srv.origin).netloc
+    return srv
+
+
 def _start_locked() -> dict:
     mod = _load()
     root = data_dir()
@@ -592,19 +621,21 @@ def _start_locked() -> dict:
     except Exception:
         log.exception("读取局域网地址失败")
     ip = str(ips[0]) if ips else ""
-    url = f"http://{ip}:{PORT}" if ip else LOCAL
     servers = []
     started = []
     try:
-        binds = [("127.0.0.1", True, LOCAL)]
+        local = _bind_server(mod, "127.0.0.1", PORT, admin=True)
+        servers.append(local)
+        url = local.origin
         if ip:
-            binds.append((ip, False, url))
-        for host, admin, origin in binds:
-            srv = mod.Server((host, PORT), mod.Handler)
-            srv.admin = admin
-            srv.origin = origin
-            srv.authority = urlsplit(origin).netloc
-            servers.append(srv)
+            try:
+                lan = _bind_server(mod, ip, local.server_port, admin=False)
+            except OSError:
+                log.exception("局域网监听失败，保留本机文件箱")
+                ip = ""
+            else:
+                servers.append(lan)
+                url = lan.origin
         station = mod.Station(root.resolve(), url)
         for srv in servers:
             srv.station = station
@@ -613,12 +644,12 @@ def _start_locked() -> dict:
     except YunError:
         _release_failed(handle, servers, started)
         raise
-    except OSError:
+    except OSError as exc:
         _release_failed(handle, servers, started)
         log.exception("启动中转站失败")
         if _alive():
             return {"ok": True, "owned": False, "message": "已连接"}
-        return {"ok": False, "owned": False, "message": f"{PORT} 端口打不开。请关掉占用它的程序后再试。"}
+        return {"ok": False, "owned": False, "message": f"中转站启动失败：{exc}"}
     except Exception as exc:
         _release_failed(handle, servers, started)
         log.exception("启动中转站失败")
@@ -626,7 +657,8 @@ def _start_locked() -> dict:
     thread = threading.Thread(
         target=_watch, args=(station, servers, handle, mod), daemon=True, name="yun-station",
     )
-    _state.update(owned=True, handle=handle, servers=servers, station=station, thread=thread)
+    _state.update(owned=True, handle=handle, servers=servers, station=station,
+                  thread=thread, port=local.server_port)
     thread.start()
     message = "已连接" if ip else "已连接。没有局域网地址，手机暂时扫不了码。"
     return {"ok": True, "owned": True, "message": message}

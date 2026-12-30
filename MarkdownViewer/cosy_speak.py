@@ -1,4 +1,4 @@
-"""阅读器的 NeuTTS Mini 1 / Qwen3-TTS 中文朗读和分段播放。"""
+"""阅读器的 NeuTTS Mini 1 中文朗读和分段播放。"""
 from collections import deque
 import json
 import os
@@ -169,38 +169,7 @@ class _AudioPlay:
         self._paused = False
 
 
-MODEL = "Qwen3-TTS-12Hz-1.7B-CustomVoice"
 TTS_MISSING = "TTS: 未安装"
-VOICES = {"男": "Dylan", "女": "Serena"}
-VOICE_CHOICES = {
-    "男": {
-        "Dylan": "北京话 · 清亮自然",
-        "Uncle_Fu": "中文 · 低沉醇厚",
-        "Eric": "四川话 · 明快微哑",
-        "Ryan": "英语 · 节奏鲜明",
-        "Aiden": "美式英语 · 清朗阳光",
-    },
-    "女": {
-        "Serena": "中文 · 温暖柔和",
-        "Vivian": "中文 · 清亮有棱角",
-        "Ono_Anna": "日语 · 轻快俏皮",
-        "Sohee": "韩语 · 温暖细腻",
-    },
-}
-MODEL_FILES = ("config.json", "model.safetensors", "tokenizer_config.json",
-               "speech_tokenizer/config.json", "speech_tokenizer/model.safetensors")
-
-
-def selected_voice(settings, gender):
-    voices = settings.get("reader_voices") if isinstance(settings, dict) else None
-    voice = voices.get(gender) if isinstance(voices, dict) else None
-    return voice if isinstance(voice, str) and voice in VOICE_CHOICES[gender] else VOICES[gender]
-
-
-def _model_ready(model):
-    return all((model / name).is_file() for name in MODEL_FILES)
-
-
 MINI = "NeuTTS-Mini-1"
 MINI_VOICES = {"男": {"wei": "普通话", "hao": "普通话"}, "女": {"mei": "普通话"}}
 
@@ -221,8 +190,6 @@ def mini_ready(root):
 
 
 def resolve_voice(root, gender="男"):
-    model = Path(root) / "model" / MODEL
-    ready = _model_ready(model)
     try:
         with (Path(root) / "userdata" / "user.txt").open(encoding="utf-8") as f:
             prefs = json.load(f)
@@ -231,31 +198,31 @@ def resolve_voice(root, gender="男"):
     settings = prefs.get("voice_input") if isinstance(prefs, dict) else None
     settings = settings if isinstance(settings, dict) else {}
     gender = gender or "男"
-    if settings.get("reader_engine") != "qwen" and mini_ready(root):
+    if mini_ready(root):
         choices = MINI_VOICES[gender]
         voice = settings.get("mini_voice") if gender == "男" else "mei"
         return {"ok": True, "error": "", "model_dir": Path(root) / "model" / MINI,
                 "voice": voice if voice in choices else next(iter(choices))}
-    return {"ok": ready, "error": "" if ready else "缺少 Qwen3-TTS 模型",
-            "model_dir": model, "voice": selected_voice(settings, gender or "男")}
+    return {"ok": False, "error": "请先安装 NeuTTS Mini 1",
+            "model_dir": Path(root) / "model" / MINI, "voice": ""}
 
 
 def tts_model_label(root=None):
     cfg = resolve_voice(root or ".")
     if not cfg["ok"]:
         return TTS_MISSING
-    return "NeuTTS Mini 1" if cfg["model_dir"].name == MINI else MODEL
+    return "NeuTTS Mini 1"
 
 
 class _ReaderWorker:
     def __init__(self, directory):
         self.directory = directory
-        self.streaming = directory.name == MINI
-        runtime = "neutts-mini" if self.streaming else "reader-tts"
+        self.streaming = True
+        runtime = "neutts-mini"
         python = directory.parent.parent / "runtime" / runtime / "Scripts" / "python.exe"
         if not python.is_file():
             raise RuntimeError(f"缺少阅读器推理环境 runtime/{runtime}")
-        script = Path(__file__).with_name("neutts_worker.py" if self.streaming else "qwen_tts_worker.py")
+        script = Path(__file__).with_name("neutts_worker.py")
         self.proc = subprocess.Popen(
             [str(python), "-B", str(script), str(directory)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

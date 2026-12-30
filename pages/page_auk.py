@@ -301,7 +301,6 @@ class _QuietScroll(QScrollArea):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setStyleSheet(
             "QScrollArea{background:transparent;border:none;}"
-            "QScrollBar:vertical{width:0px;}"
             "QScrollBar:horizontal{height:0px;}"
         )
 
@@ -696,7 +695,6 @@ class PageAuk(QWidget):
             "QTextEdit#AukStatusLog{"
             "background:transparent;border:none;padding:0;"
             f"font-size:13px;color:{fg};}}"
-            "QTextEdit#AukStatusLog QScrollBar:vertical{width:0px;margin:0;}"
             "QTextEdit#AukStatusLog QScrollBar:horizontal{height:0px;margin:0;}"
         )
 

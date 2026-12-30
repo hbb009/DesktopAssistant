@@ -5,10 +5,11 @@ from pathlib import Path
 import sys
 import time
 
-if __package__:
-    from .qwen_tts_worker import reply
-else:
-    from qwen_tts_worker import reply
+def reply(pipe, metadata, pcm=b""):
+    pipe.write((json.dumps(metadata, ensure_ascii=True) + "\n").encode("ascii"))
+    pipe.write(pcm)
+    pipe.flush()
+
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "model" / "NeuTTS-Mini-1"
