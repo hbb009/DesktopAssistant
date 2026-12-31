@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
-from styles.action_buttons import mark_action
+from utils import hotkey_map as hkmap
+from pages.hotkey_settings import ShortcutLink
+from styles.action_buttons import compact_folder_button, mark_action
 import os
 import sys
 import subprocess
@@ -38,7 +40,7 @@ from styles.style_all import (
     tk,
     message_box_info, message_box_warn,
 )
-from styles.tool_widgets import ToolSwitch, tool_icon, paint_tool_empty
+from styles.tool_widgets import OptionCell, OptionPair, ToolSwitch, tool_icon, paint_tool_empty
 from utils.region_recorder import (
     RegionRecorder,
     REGION_RECORD_SUBDIR,
@@ -57,8 +59,6 @@ log = get_logger(__name__)
 
 TEXT_STYLE_T = TEXT_STYLE + " background: transparent;"
 
-HOTKEY_START = "alt+2"
-HOTKEY_STOP = "alt+3"
 
 # 调整手柄命中半宽（逻辑像素）
 _HANDLE = 7
@@ -192,9 +192,11 @@ class RegionSelectOverlay(QWidget):
             return
         if e.button() != Qt.LeftButton or self.start is None:
             return
-        end = self.end or self.start
-        local = QRect(self.start, end).normalized()
-        if not self._dragging or local.width() < 10 or local.height() < 10:
+        if self._dragging or (e.pos() - self.start).manhattanLength() >= self._DRAG_THRESH:
+            local = QRect(self.start, e.pos()).normalized()
+        else:
+            local = None
+        if local is None or local.width() < 10 or local.height() < 10:
             self._finish_cancel()
             return
         global_rect = QRect(
@@ -223,10 +225,11 @@ class RegionSelectOverlay(QWidget):
     def paintEvent(self, _):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(0, 0, 0, 110))
-        if self.start and self.end and self._dragging:
-            sel = QRect(self.start, self.end).normalized()
-            p.setCompositionMode(QPainter.CompositionMode_Clear)
-            p.fillRect(sel, Qt.transparent)
+        sel = QRect(self.start, self.end).normalized() if self._dragging else None
+        if sel is not None:
+            # Windows 会让完全透明的像素穿透鼠标，保留一档透明度以接收单击。
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillRect(sel, QColor(0, 0, 0, 1))
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
             p.setPen(QPen(QColor("#EF4444"), 2))
             p.setBrush(Qt.NoBrush)
@@ -254,6 +257,7 @@ class RegionAdjustOverlay(QWidget):
     """
 
     confirmed = pyqtSignal(QRect)
+    preview_requested = pyqtSignal(QRect)
     cancelled = pyqtSignal()
 
     # 选区外遮罩 alpha（绝对色，禁止叠加以免越拖越黑）
@@ -284,10 +288,16 @@ class RegionAdjustOverlay(QWidget):
         hl = QHBoxLayout(self._hint)
         hl.setContentsMargins(12, 8, 12, 8)
         hl.setSpacing(8)
-        tip = QLabel("拖中心⊕移动 · 拖边角/边线缩放 · Alt+2 开始录制 · Esc 取消")
+        default_tip = "拖动中心移动 · 拖边角缩放 · Esc 取消"
+        tip = QLabel(default_tip)
+        tip.setFixedWidth(tip.fontMetrics().horizontalAdvance(default_tip))
         tip.setStyleSheet("color:#F8FAFC; font-size:12px; background:transparent;")
         hl.addWidget(tip)
-        self._btn_ok = QPushButton("开始录制  Alt+2")
+        self._tip = tip
+        self._restore_tip = QTimer(self)
+        self._restore_tip.setSingleShot(True)
+        self._restore_tip.timeout.connect(lambda: tip.setText(default_tip))
+        self._btn_ok = QPushButton(f"开始录制  {hkmap.label('start')}")
         self._btn_ok.setCursor(Qt.PointingHandCursor)
         self._btn_ok.setDefault(False)
         self._btn_ok.setAutoDefault(False)
@@ -299,21 +309,29 @@ class RegionAdjustOverlay(QWidget):
             "QPushButton:pressed{background:#B91C1C;}"
         )
         self._btn_ok.clicked.connect(self._confirm)
+        self._btn_detect = QPushButton("识别窗口")
+        self._btn_detect.setToolTip("将红框缩小到选区内的窗口，优先选取中心处的窗口")
+        self._btn_detect.setCursor(Qt.PointingHandCursor)
+        self._btn_detect.setFocusPolicy(Qt.NoFocus)
+        self._btn_detect.clicked.connect(self._snap_window)
+        hl.addWidget(self._btn_detect)
         hl.addWidget(self._btn_ok)
-        self._btn_cancel = QPushButton("取消")
-        self._btn_cancel.setCursor(Qt.PointingHandCursor)
-        self._btn_cancel.setDefault(False)
-        self._btn_cancel.setAutoDefault(False)
-        self._btn_cancel.setFocusPolicy(Qt.NoFocus)
-        self._btn_cancel.setStyleSheet(
+        self._btn_close = QPushButton("关闭")
+        self._btn_close.setToolTip("保留当前选区并刷新预览，不开始录制")
+        self._btn_close.setCursor(Qt.PointingHandCursor)
+        self._btn_close.setDefault(False)
+        self._btn_close.setAutoDefault(False)
+        self._btn_close.setFocusPolicy(Qt.NoFocus)
+        self._btn_close.setStyleSheet(
             "QPushButton{background:rgba(255,255,255,0.14);color:#F8FAFC;"
             "border:1px solid rgba(255,255,255,0.28);border-radius:6px;"
             "padding:6px 14px;font-size:12px;font-weight:600;}"
             "QPushButton:hover{background:rgba(255,255,255,0.26);}"
             "QPushButton:pressed{background:rgba(255,255,255,0.34);}"
         )
-        self._btn_cancel.clicked.connect(self._cancel)
-        hl.addWidget(self._btn_cancel)
+        self._btn_detect.setStyleSheet(self._btn_close.styleSheet())
+        self._btn_close.clicked.connect(self._close_with_preview)
+        hl.addWidget(self._btn_close)
         self._hint.adjustSize()
         self._hint.setMinimumHeight(40)
         self._place_hint()
@@ -485,6 +503,43 @@ class RegionAdjustOverlay(QWidget):
         y = max(8, min(y, self.height() - hh - 8))
         self._hint.move(x, y)
         self._hint.raise_()
+
+    def _snap_window(self):
+        from pages.page_screenshot import _enum_toplevel_window_rects
+
+        candidates = []
+        screens = QApplication.screens()
+        for physical, _ in _enum_toplevel_window_rects(exclude_hwnd=int(self.winId())):
+            logical = QRect()
+            for screen in screens:
+                geo = screen.geometry()
+                dpr = screen.devicePixelRatio() or 1
+                part = physical.intersected(QRect(geo.topLeft(), geo.size() * dpr))
+                if not part.isEmpty():
+                    logical = logical.united(QRect(
+                        geo.topLeft() + (part.topLeft() - geo.topLeft()) / dpr,
+                        part.size() / dpr))
+            if min(logical.width(), logical.height()) < _MIN_SIDE:
+                continue
+            if self._rect.contains(logical):
+                candidates.append(logical)
+        if not candidates:
+            self._tip.setText("未找到完整窗口，请扩大选区")
+        else:
+            center = self._rect.center()
+            target = next((r for r in candidates if r.contains(center)), None)
+            if target is None:
+                target = max(candidates, key=lambda r: r.width() * r.height())
+            self._rect = QRect(target)
+            self._tip.setText(f"已识别窗口  {target.width()} × {target.height()}")
+            self._place_hint()
+            self.update()
+        self._restore_tip.start(2400)
+
+    def _close_with_preview(self):
+        rect = QRect(self._rect)
+        self._close_all()
+        self.preview_requested.emit(rect)
 
     def _confirm(self):
         r = QRect(self._rect)
@@ -694,7 +749,7 @@ class RecordingBar(QWidget):
             "color:#F8FAFC; font-size:13px; font-weight:600; background:transparent;"
         )
         lay.addWidget(self.lbl_time)
-        self.btn_stop = QPushButton("停止并保存  Alt+3")
+        self.btn_stop = QPushButton(f"停止并保存  {hkmap.label('stop')}")
         self.btn_stop.setCursor(Qt.PointingHandCursor)
         self.btn_stop.setFocusPolicy(Qt.NoFocus)
         self.btn_stop.setStyleSheet(
@@ -766,9 +821,9 @@ class _HotkeyBridge(QObject):
 # 列表缩略图：高度跟行高走，宽度按视频真实比例（16:9 / 1:1 / 9:16…）自适应
 # 不裁切画面，整帧等比装进「行高 × 最大宽度」盒子里
 _THUMB_H = 52          # 贴合单条记录内容高度
-_THUMB_MAX_W = 140     # 超宽画幅上限，避免挤掉文件名
+_THUMB_MAX_W = 94     # 超宽画幅上限，避免挤掉文件名
 _THUMB_MIN_W = 30      # 极竖屏仍保证可点
-_ROW_H = 64
+_ROW_H = 120
 
 
 class _ThumbQueueWorker(QThread):
@@ -953,30 +1008,32 @@ class _RecordRow(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.PointingHandCursor)
 
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 5, 8, 5)
-        lay.setSpacing(10)
-
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(5, 5, 5, 5)
+        lay.setSpacing(2)
+        top = QHBoxLayout()
+        top.setSpacing(4)
+        lay.addLayout(top)
         self.thumb = QLabel()
         self.thumb.setAlignment(Qt.AlignCenter)
         self.thumb.setStyleSheet("background:transparent; border:none;")
         self.set_placeholder()
-        lay.addWidget(self.thumb, 0, Qt.AlignVCenter)
-
-        col = QVBoxLayout()
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(2)
-        self.lbl_title = QLabel(title or "")
-        self.lbl_title.setStyleSheet(TEXT_STYLE_T)
-        self.lbl_title.setWordWrap(False)
-        col.addWidget(self.lbl_title)
-        self.lbl_sub = QLabel(subtitle or "")
+        top.addWidget(self.thumb, 0, Qt.AlignVCenter)
+        top.addStretch()
+        self.lbl_title = _PathLabel()
+        self.lbl_sub = _PathLabel()
+        for label in (self.lbl_title, self.lbl_sub):
+            label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            label.setTextFormat(Qt.PlainText)
+            lay.addWidget(label)
+        self.lbl_title.setToolTip(title)
+        try:
+            stamp = datetime.strptime(title, "region_%Y%m%d_%H%M%S.mp4")
+            self.lbl_title.setProperty("displayText", stamp.strftime("%Y-%m-%d  %H:%M:%S"))
+        except ValueError:
+            pass
         self.lbl_sub.setProperty("typo", "muted")
-        self.lbl_sub.setStyleSheet(TEXT_STYLE_T)
-        self.lbl_sub.setWordWrap(False)
-        col.addWidget(self.lbl_sub)
-        col.addStretch(1)
-        lay.addLayout(col, 1)
+        self.refresh_theme()
 
         self.btn_del = QPushButton("删除")
         self.btn_del.setCursor(Qt.PointingHandCursor)
@@ -986,7 +1043,7 @@ class _RecordRow(QWidget):
             "QPushButton{"
             "  background: transparent; color: #F87171;"
             "  border: 1px solid rgba(248,113,113,0.45);"
-            "  border-radius: 6px; padding: 2px 12px; font-size: 12px;"
+            "  border-radius: 6px; padding: 2px 5px; font-size: 12px;"
             "}"
             "QPushButton:hover{"
             "  background: rgba(239,68,68,0.18); color: #FCA5A5;"
@@ -997,7 +1054,15 @@ class _RecordRow(QWidget):
             "}"
         )
         self.btn_del.clicked.connect(self._on_delete_clicked)
-        lay.addWidget(self.btn_del, 0, Qt.AlignVCenter)
+        details = QVBoxLayout()
+        details.setSpacing(3)
+        self.duration = QLabel()
+        self.duration.setAlignment(Qt.AlignCenter)
+        self.duration.setStyleSheet("font-size:12px; background:transparent;")
+        details.addWidget(self.duration)
+        details.addWidget(self.btn_del)
+        top.addLayout(details)
+        self.set_subtitle(subtitle)
 
     def _on_delete_clicked(self):
         # 阻止再冒泡成「播放」
@@ -1039,11 +1104,13 @@ class _RecordRow(QWidget):
         self.set_thumb_pixmap(pm)
 
     def set_subtitle(self, text: str):
-        self.lbl_sub.setText(text or "")
+        self.lbl_sub.setToolTip(text or "")
+        self.lbl_sub.setText(self.lbl_sub.fontMetrics().elidedText(
+            text or "", Qt.ElideMiddle, self.lbl_sub.width()))
 
     def refresh_theme(self):
-        self.lbl_title.setStyleSheet(TEXT_STYLE_T)
-        self.lbl_sub.setStyleSheet(TEXT_STYLE_T)
+        self.lbl_title.setStyleSheet(TEXT_STYLE_T + "font-size:13px;")
+        self.lbl_sub.setStyleSheet(TEXT_STYLE_T + "font-size:12px;")
 
 
 # ============================================================
@@ -1053,13 +1120,69 @@ class _RecordingList(QListWidget):
     def paintEvent(self, event):
         super().paintEvent(event)
         if not self.count():
-            paint_tool_empty(self.viewport(), "preview", "录制完成后，在这里查看和播放视频")
+            paint_tool_empty(self.viewport(), "preview", "暂无本地录屏")
 
 
 class _PathLabel(QLabel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideMiddle, self.width()))
+        text = self.property("displayText") or self.toolTip()
+        self.setText(self.fontMetrics().elidedText(text, Qt.ElideMiddle, self.width()))
+
+
+def _region_snapshot(rect):
+    """按屏幕分别抓取，合成一张等比例缩略图，不经过剪贴板。"""
+    size = rect.size().scaled(960, 540, Qt.KeepAspectRatio)
+    if size.isEmpty():
+        return QPixmap()
+    result = QPixmap(size)
+    result.fill(Qt.black)
+    painter = QPainter(result)
+    try:
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.scale(size.width() / rect.width(), size.height() / rect.height())
+        found = False
+        for screen in QApplication.screens():
+            geo = screen.geometry()
+            part = rect.intersected(geo)
+            if part.isEmpty():
+                continue
+            local = part.translated(-geo.topLeft())
+            pm = screen.grabWindow(0, local.x(), local.y(), local.width(), local.height())
+            if pm.isNull():
+                return QPixmap()
+            painter.drawPixmap(part.translated(-rect.topLeft()), pm, pm.rect())
+            found = True
+        return result if found else QPixmap()
+    finally:
+        painter.end()
+
+
+class _RegionPreview(QLabel):
+    def __init__(self):
+        super().__init__("选区预览")
+        self.setObjectName("RecPreview")
+        self.setAlignment(Qt.AlignCenter)
+        self.setMinimumHeight(120)
+        self.setMaximumHeight(400)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self.frame_image = QPixmap()
+
+    def display(self, pixmap, message="选区预览"):
+        self.frame_image = pixmap
+        self.setText(message if pixmap.isNull() else "")
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.frame_image.isNull():
+            target = QRect(QPoint(), self.frame_image.size().scaled(
+                self.width() - 6, self.height() - 6, Qt.KeepAspectRatio))
+            target.moveCenter(self.rect().center())
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.drawPixmap(target, self.frame_image)
+            painter.end()
 
 
 class PageRegionRecord(QWidget):
@@ -1088,11 +1211,6 @@ class PageRegionRecord(QWidget):
         self._bar = None
         self._outline = None          # RecordingOutline
         self._recorder = RegionRecorder()
-        self._hotkey_bridge = _HotkeyBridge()
-        self._hotkey_bridge.start_sig.connect(self._on_hotkey_start)
-        self._hotkey_bridge.stop_sig.connect(self._on_hotkey_stop)
-        self._hk_start_h = None
-        self._hk_stop_h = None
         self._tick = QTimer(self)
         self._tick.setInterval(200)
         self._tick.timeout.connect(self._on_tick)
@@ -1106,67 +1224,83 @@ class PageRegionRecord(QWidget):
         self._ffmpeg_worker = None
         self._last_list_signature = None
 
-        root = QVBoxLayout(self)
+        root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(PAGE_ROW_GAP)
-        top = QHBoxLayout()
-        top.setSpacing(PAGE_COLUMN_GAP)
-        root.addLayout(top)
+        root.setSpacing(PAGE_COLUMN_GAP)
+        left = QVBoxLayout()
+        left.setSpacing(PAGE_ROW_GAP)
+        root.addLayout(left, 7)
 
         self.lbl_ffmpeg = QLabel("检测 FFmpeg…")
         self.lbl_ffmpeg.setObjectName("RecEngine")
-        card_rec, vb = self._record_card("CardRegionRec", "区域录屏", "camera", self.lbl_ffmpeg)
-        top.addWidget(card_rec, 6)
+        shortcut_link = ShortcutLink("start")
+        card_rec, vb = self._record_card("CardRegionRec", "区域录屏", "camera", self.lbl_ffmpeg, shortcut_link)
+        left.addWidget(card_rec, 1)
         self.lbl_region = QLabel()
         self.lbl_region.setObjectName("RecRegion")
-        self.lbl_status = QLabel("空闲")
+        self.lbl_status = QLabel(f"点「关闭」预览 · Esc 取消 · 最长 {MAX_SECONDS} 秒")
         self.lbl_status.setTextFormat(Qt.PlainText)
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.lbl_status.setObjectName("RecStatus")
         vb.addWidget(self.lbl_region)
-        vb.addWidget(self.lbl_status)
-        vb.addStretch()
-        self.lbl_keys = QLabel(f"选区后再按 Alt+2 开录，Alt+3 停止，Esc 取消。最长 {MAX_SECONDS} 秒。")
-        self.lbl_keys.setWordWrap(True)
-        self.lbl_keys.setObjectName("RecHint")
-        self.lbl_keys.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        vb.addWidget(self.lbl_keys)
-        actions = QHBoxLayout()
+        preview_row = QHBoxLayout()
+        self.region_preview = _RegionPreview()
+        preview_row.addWidget(self.region_preview, 1)
+        controls = QVBoxLayout()
+        self.btn_preview = apply_medium_button(QPushButton("预览"))
+        self.btn_preview.setToolTip("重新截取当前选区的画面")
+        self.btn_preview.setCursor(Qt.PointingHandCursor)
+        self.btn_preview.clicked.connect(self._refresh_preview)
+        controls.addStretch()
+        controls.addWidget(self.btn_preview)
         self.btn_start = QPushButton()
         self.btn_start.setObjectName("RecStart")
         mark_action(self.btn_start)
         self.btn_start.clicked.connect(self._on_primary_click)
         self.btn_clear_region = apply_medium_button(QPushButton("清除选区"))
         self.btn_clear_region.clicked.connect(self._clear_default_region)
-        actions.addWidget(self.btn_start, 1)
-        actions.addWidget(self.btn_clear_region)
-        vb.addLayout(actions)
+        self.btn_start.setFixedHeight(27)
+        controls.addWidget(self.btn_start)
+        controls.addWidget(self.btn_clear_region)
+        controls.addStretch()
+        preview_row.addLayout(controls)
+        vb.addLayout(preview_row, 1)
+        self._shortcut_labels = {}
+        keys = []
+        for action, title in (("start", "选区 / 开始录屏"), ("stop", "停止并保存")):
+            label = self._shortcut_labels[action] = QLabel(hkmap.label(action))
+            label.setObjectName("RecShortcut")
+            shortcut_link.bind_label(label, action)
+            keys.append(OptionCell(title, label))
+        vb.addWidget(OptionPair(*keys))
+        vb.addWidget(self.lbl_status)
 
         card_opt, vo = self._record_card("CardRegionOpt", "录制设置", "options")
-        top.addWidget(card_opt, 4)
+        left.addWidget(card_opt)
         self.chk_cursor = ToolSwitch("显示鼠标光标")
         self.chk_cursor.setChecked(True)
         self.chk_hide = ToolSwitch("录制时最小化主窗口")
-        for switch in (self.chk_cursor, self.chk_hide):
-            row = QHBoxLayout()
-            row.addWidget(QLabel(switch.accessibleName()))
-            row.addStretch()
-            row.addWidget(switch)
-            vo.addLayout(row)
+        vo.addWidget(OptionPair(
+            OptionCell(self.chk_cursor.accessibleName(), self.chk_cursor),
+            OptionCell(self.chk_hide.accessibleName(), self.chk_hide),
+        ))
         vo.addStretch()
         self.lbl_path = _PathLabel()
         self.lbl_path.setTextFormat(Qt.PlainText)
         self.lbl_path.setObjectName("RecHint")
         self.lbl_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        vo.addWidget(self.lbl_path)
+        path_row = QHBoxLayout()
+        path_row.addWidget(self.lbl_path, 1)
         self.btn_open_dir = apply_medium_button(QPushButton("打开保存目录"))
         self.btn_open_dir.clicked.connect(self._open_save_dir)
-        vo.addWidget(self.btn_open_dir)
+        path_row.addWidget(compact_folder_button(self.btn_open_dir))
+        vo.addLayout(path_row)
 
         self.btn_refresh = apply_medium_button(QPushButton("刷新"))
         self.btn_refresh.clicked.connect(self.refresh_list)
         card_list, vl = self._record_card("CardRegionList", "本地录屏", "history", self.btn_refresh)
+        vl.setContentsMargins(9, 13, 9, 10)
         self.lbl_list_hint = QLabel()
         self.lbl_list_hint.setObjectName("RecHint")
         vl.addWidget(self.lbl_list_hint)
@@ -1178,7 +1312,7 @@ class PageRegionRecord(QWidget):
         self.list_files.setMouseTracking(True)
         apply_simple_record(self.list_files)
         vl.addWidget(self.list_files, 1)
-        root.addWidget(card_list, 1)
+        root.addWidget(card_list, 3)
         for button in (self.btn_refresh, self.btn_open_dir, self.btn_start, self.btn_clear_region):
             button.setCursor(Qt.PointingHandCursor)
         self._cards = (card_rec, card_opt, card_list)
@@ -1186,11 +1320,10 @@ class PageRegionRecord(QWidget):
         theme.changed.connect(self._style_recorder)
         self._update_ffmpeg_label()
         self._refresh_region_label()
-        QTimer.singleShot(300, self._bind_hotkeys)
 
     # ── 主窗口 / 路径 ─────────────────────────────────────────
     @staticmethod
-    def _record_card(name, title, kind, accessory=None):
+    def _record_card(name, title, kind, *accessories):
         card = make_card(name)
         card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         box = QVBoxLayout(card)
@@ -1205,7 +1338,7 @@ class PageRegionRecord(QWidget):
         label.setObjectName("RecTitle")
         head.addWidget(label)
         head.addStretch()
-        if accessory is not None:
+        for accessory in accessories:
             head.addWidget(accessory)
         box.addLayout(head)
         rule = QFrame()
@@ -1220,16 +1353,15 @@ class PageRegionRecord(QWidget):
         dark = theme.is_dark
         muted = "#b8c0d1" if dark else "#536277"
         line = "rgba(255,255,255,30)" if dark else "rgba(35,55,85,32)"
+        accent = "#7cc1ff" if dark else "#0067c8"
         self.setStyleSheet(f"""
+            QLabel#RecShortcut {{ color:{accent}; font-size:14px; font-weight:600; }}
+            QLabel#RecPreview {{ background:{line}; color:{muted}; border-radius:7px; font-size:13px; }}
             QLabel#RecTitle {{ font-size:16px; font-weight:600; color:{tk('text')}; }}
             QLabel#RecRegion {{ font-size:15px; font-weight:600; color:{tk('text')}; }}
             QLabel#RecHint, QLabel#RecStatus {{ color:{muted}; font-size:13px; }}
             QFrame#RecRule {{ border:none; background:{line}; }}
-            QPushButton#RecStart {{ background:#0879e7; color:white; border:none;
-                border-radius:8px; min-height:31px; font-size:14px; font-weight:600; padding:0 10px; }}
-            QPushButton#RecStart:hover {{ background:#0a84ff; }}
-            QPushButton#RecStart:pressed {{ background:#0064be; }}
-            QPushButton#RecStart:disabled {{ background:{line}; color:{muted}; }}
+            QPushButton#RecStart {{ min-height:25px; max-height:25px; font-size:13px; padding:0 14px; }}
             QListWidget#RecFiles {{ border:none; background:transparent; }}
             QListWidget#RecFiles::item {{ border-radius:9px; border:none; background:{line}; }}
             QListWidget#RecFiles::item:hover {{ background:rgba(10,132,255,28); }}
@@ -1270,18 +1402,34 @@ class PageRegionRecord(QWidget):
         self.lbl_path.setToolTip(d)
         self.lbl_path.setText(self.lbl_path.fontMetrics().elidedText(d, Qt.ElideMiddle, self.lbl_path.width()))
 
+    def _refresh_preview(self):
+        r = self._default_region
+        if r is None or self._selecting or self._adjusting:
+            return
+        try:
+            frame = _region_snapshot(r)
+        except Exception:
+            log.exception("选区预览失败")
+            frame = QPixmap()
+        self.region_preview.display(frame, "无法预览，请清除后再选区")
+        self.region_preview.setToolTip(
+            "" if frame.isNull() else "选区快照 · " + datetime.now().strftime("%H:%M:%S"))
+
     def _refresh_region_label(self):
         r = self._default_region
+        self.btn_preview.setEnabled(r is not None)
         if r is None:
+            self.region_preview.display(QPixmap())
+            self.region_preview.setToolTip("")
             self.lbl_region.setText("尚未设置录制区域")
-            self.btn_start.setText("选择区域   Alt+2")
+            self.btn_start.setText("选择区域")
             self.btn_clear_region.setEnabled(False)
         else:
             self.lbl_region.setText(
                 f"录制区域：{r.width()}×{r.height()} @ ({r.x()}, {r.y()})"
             )
             # 有默认区域时先进入调整，不是立刻开录
-            self.btn_start.setText("调整区域  Alt+2")
+            self.btn_start.setText("调整区域")
             self.btn_clear_region.setEnabled(True)
 
     def _update_ffmpeg_label(self):
@@ -1313,49 +1461,10 @@ class PageRegionRecord(QWidget):
                 log.exception("区域录屏偏好变更回调失败")
 
     # ── 热键 ─────────────────────────────────────────────────
-    def _bind_hotkeys(self):
-        self._unbind_hotkeys()
-        try:
-            import keyboard
-            self._hk_start_h = keyboard.add_hotkey(
-                HOTKEY_START, lambda: self._hotkey_bridge.start_sig.emit()
-            )
-            self._hk_stop_h = keyboard.add_hotkey(
-                HOTKEY_STOP, lambda: self._hotkey_bridge.stop_sig.emit()
-            )
-            log.info("区域录屏热键已绑定 Alt+2 / Alt+3")
-        except Exception:
-            log.exception("绑定区域录屏热键失败")
-            self._set_status("快捷键绑定失败，请使用按钮选区")
-
-    def hotkey_inventory(self):
-        ok = getattr(self, "_hk_start_h", None) is not None
-        st = "ok" if ok else "busy"
-        return [
-            {"group": "区域录屏", "name": "选区 / 开始录制", "key": "Alt+2", "state": st},
-            {"group": "区域录屏", "name": "停止并保存", "key": "Alt+3", "state": st},
-        ]
-
-    def rebind_hotkeys(self):
-        self._bind_hotkeys()
-        ok = getattr(self, "_hk_start_h", None) is not None
-        return [
-            ("选区 / 开始录制", "Alt+2", ok),
-            ("停止并保存", "Alt+3", ok),
-        ]
-
-    def _unbind_hotkeys(self):
-        try:
-            import keyboard
-            for h in (self._hk_start_h, self._hk_stop_h):
-                if h is not None:
-                    try:
-                        keyboard.remove_hotkey(h)
-                    except Exception:
-                        log.debug("移除区域录屏热键失败", exc_info=True)
-            self._hk_start_h = self._hk_stop_h = None
-        except Exception:
-            log.exception("解绑区域录屏热键失败")
+    def refresh_shortcuts(self):
+        self._refresh_region_label()
+        for action, label in self._shortcut_labels.items():
+            label.setText(hkmap.label(action))
 
     def _on_hotkey_start(self):
         if self._recorder.is_recording:
@@ -1389,7 +1498,7 @@ class PageRegionRecord(QWidget):
         不再「有默认区域就立刻开录」，避免跳过编辑一步。
         """
         if self._recorder.is_recording:
-            self._set_status("正在录制中，请先 Alt+3 停止")
+            self._set_status(f"正在录制中，请先 {hkmap.label('stop')} 停止")
             return
         if self._adjusting or self._selecting:
             return
@@ -1401,6 +1510,7 @@ class PageRegionRecord(QWidget):
     # ── 默认区域 ─────────────────────────────────────────────
     def _set_default_region(self, rect: QRect, persist: bool = True):
         self._default_region = QRect(rect.normalized())
+        self.region_preview.display(QPixmap(), "正在获取预览…")
         self._refresh_region_label()
         if persist:
             self._notify_prefs()
@@ -1417,17 +1527,13 @@ class PageRegionRecord(QWidget):
     # ── 选区 / 调整 ───────────────────────────────────────────
     def begin_select(self):
         if self._recorder.is_recording:
-            self._set_status("正在录制中，请先 Alt+3 停止")
+            self._set_status(f"正在录制中，请先 {hkmap.label('stop')} 停止")
             return
         if self._selecting or self._adjusting:
             return
-        if not find_ffmpeg():
-            message_box_info(self, "需要 ffmpeg", ffmpeg_missing_message())
-            self._update_ffmpeg_label()
-            return
 
         self._selecting = True
-        self._set_status("请拖拽框选录制区域（Esc 取消）…")
+        self._set_status("拖动框选，Esc 取消")
         # 选区阶段不隐藏主窗：全屏遮罩已盖住桌面；hide 会导致任务栏图标消失，像闪退
         self._show_select_overlay()
 
@@ -1465,9 +1571,10 @@ class PageRegionRecord(QWidget):
         try:
             self._close_adjust()
             self._adjusting = True
-            self._set_status("可调整选区：拖边角缩放 / 拖内部移动 · Alt+2 开录 · 取消放弃")
+            self._set_status(f"点「关闭」预览 · Esc 取消 · 最长 {MAX_SECONDS} 秒")
             self._adjust = RegionAdjustOverlay(global_rect)
             self._adjust.confirmed.connect(self._on_adjust_confirm)
+            self._adjust.preview_requested.connect(self._on_adjust_closed)
             self._adjust.cancelled.connect(self._on_adjust_cancel)
         except Exception:
             log.exception("进入调整态失败")
@@ -1485,10 +1592,20 @@ class PageRegionRecord(QWidget):
 
     def _on_adjust_cancel(self):
         self._close_adjust()
-        self._set_status("已取消，未更新录制区域")
+        self._set_status("已取消调整")
+
+    def _on_adjust_closed(self, rect: QRect):
+        self._close_adjust()
+        self._set_default_region(rect)
+        self._set_status(f"已保留选区 · 最长录制 {MAX_SECONDS} 秒")
+        QTimer.singleShot(100, self._refresh_preview)
 
     def _on_adjust_confirm(self, rect: QRect):
         self._close_adjust()
+        if not find_ffmpeg():
+            message_box_info(self, "需要 ffmpeg", ffmpeg_missing_message())
+            self._update_ffmpeg_label()
+            return
         self._set_default_region(rect, persist=True)
         # 调整确认后才真正开录（第二次 Alt+2 / 点「开始录制」）
         QTimer.singleShot(80, lambda: self._start_record(rect))
@@ -1500,10 +1617,6 @@ class PageRegionRecord(QWidget):
             self.begin_select()
             return
         if self._recorder.is_recording or self._selecting or self._adjusting:
-            return
-        if not find_ffmpeg():
-            message_box_info(self, "需要 ffmpeg", ffmpeg_missing_message())
-            self._update_ffmpeg_label()
             return
         self._enter_adjust(QRect(r))
 
@@ -1534,6 +1647,7 @@ class PageRegionRecord(QWidget):
         self._start_record_core(global_rect)
 
     def _start_record_core(self, global_rect: QRect):
+        self._refresh_preview()
         global_rect = global_rect.normalized()
         x, y, w, h = logical_rect_to_gdigrab(global_rect)
         if w < 32 or h < 32:
@@ -1596,7 +1710,7 @@ class PageRegionRecord(QWidget):
             log.exception("显示录制浮层失败")
             # 浮层失败时强制把主窗找回来，避免用户感觉程序消失
             self._restore_main()
-            self._set_status("录制已开始，但控制条显示失败；可用 Alt+3 停止")
+            self._set_status(f"录制已开始，但控制条显示失败；可用 {hkmap.label('stop')} 停止")
 
         if self._outline is not None:
             try:
@@ -1801,16 +1915,15 @@ class PageRegionRecord(QWidget):
 
     @staticmethod
     def _format_row_meta(w: int, h: int, duration: float, size: int) -> str:
-        """副标题：分辨率 · 时长 · 体积（不显示录制时间）。"""
+        """副标题：分辨率和体积，时长单列在删除按钮上方。"""
         parts = []
         if w > 0 and h > 0:
             parts.append(f"{w}×{h}")
         else:
             parts.append("分辨率 —")
-        parts.append(format_duration(duration))
         if size > 0:
             parts.append(_fmt_size(size))
-        return "  ·  ".join(parts)
+        return " · ".join(parts)
 
     def _apply_meta_to_item(self, item, w: int, h: int, duration: float):
         row = self._row_widget(item)
@@ -1818,6 +1931,7 @@ class PageRegionRecord(QWidget):
             return
         size = int(item.data(Qt.UserRole + 1) or 0)
         row.set_subtitle(self._format_row_meta(w, h, duration, size))
+        row.duration.setText(format_duration(duration))
         # 缓存宽高供 tooltip
         item.setData(Qt.UserRole + 3, int(w or 0))
         item.setData(Qt.UserRole + 4, int(h or 0))
@@ -1887,7 +2001,8 @@ class PageRegionRecord(QWidget):
             log.exception("扫描录像目录失败")
         files.sort(key=lambda record: (record[0], record[3].casefold()), reverse=True)
         summary = f"最近 80 个，共 {len(files)} 个" if len(files) > 80 else f"共 {len(files)} 个视频"
-        self.lbl_list_hint.setText(summary + "   ·   单击缩略图或文件名播放")
+        self.lbl_list_hint.setText(summary)
+        self.lbl_list_hint.setToolTip("单击缩略图或文件名播放")
         files = files[:80]
         signature = (folder, tuple(files))
         if not force and signature == self._last_list_signature:
@@ -1918,10 +2033,11 @@ class PageRegionRecord(QWidget):
                 item.setData(Qt.UserRole + 4, h)
                 item.setData(Qt.UserRole + 5, dur)
             else:
-                sub = f"{sz}  ·  读取分辨率/时长…"
+                sub = f"{sz} · 读取中…"
                 pending_meta.append(fp)
 
             row = _RecordRow(name, sub)
+            row.duration.setText(format_duration(item.data(Qt.UserRole + 5)))
             row.play_requested.connect(lambda p=fp: self._play_path(p))
             row.delete_requested.connect(lambda p=fp: self._delete_path(p))
             self.list_files.setItemWidget(item, row)
@@ -2028,7 +2144,12 @@ class PageRegionRecord(QWidget):
             self.chk_hide.setChecked(bool(d.get("hide_window")))
         if "show_cursor" in d:
             self.chk_cursor.setChecked(bool(d.get("show_cursor")))
-        self._default_region = dict_to_rect(d.get("default_region"))
+        region = dict_to_rect(d.get("default_region"))
+        if self._default_region != region:
+            self._set_status(f"已保留选区 · 最长录制 {MAX_SECONDS} 秒" if region else f"请选择区域 · 最长录制 {MAX_SECONDS} 秒")
+            self.region_preview.display(QPixmap(), "点击「预览」获取画面")
+            self.region_preview.setToolTip("")
+        self._default_region = region
         self._refresh_region_label()
 
     def refresh_theme(self, *_):
@@ -2049,7 +2170,6 @@ class PageRegionRecord(QWidget):
     def shutdown(self):
         stop_qthread(self._ffmpeg_worker, name="ffmpeg_check")
         self._tick.stop()
-        self._unbind_hotkeys()
         if self._recorder.is_recording:
             try:
                 self._recorder.stop(discard=False)

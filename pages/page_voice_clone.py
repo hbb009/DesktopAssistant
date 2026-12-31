@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from styles.action_buttons import compact_folder_button
 import random
 import re
 import time
@@ -1846,6 +1847,7 @@ class PageVoiceClone(QWidget):
         self.btn_reveal = apply_mini_button(QPushButton("打开文件夹"))
         self.btn_reveal.setCursor(Qt.PointingHandCursor)
         self.btn_reveal.setFixedHeight(22)
+        compact_folder_button(self.btn_reveal)
         self.btn_reveal.clicked.connect(self._open_save_dir)
 
         # 结果卡：外挂到容器右 40% 时不进本页布局，本页变单列

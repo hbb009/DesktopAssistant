@@ -3,7 +3,7 @@
 # 左半列：上面三分之一是操作，下面三分之二是结果。
 # 右半列：目录映射（新建映射、映射记录），顶对齐。
 
-from styles.action_buttons import mark_action
+from styles.action_buttons import compact_folder_button, mark_action
 import os
 
 from PyQt5.QtCore import Qt, QEvent, QSize, QThread, pyqtSignal
@@ -459,6 +459,7 @@ class PageVideoProc(QWidget):
         cr.setSpacing(4)
         self.btn_open_dir = QPushButton("打开目录")
         apply_std_button(self.btn_open_dir)
+        compact_folder_button(self.btn_open_dir)
         self.btn_open_dir.clicked.connect(self._open_save_dir)
         self._install_section_head(cr, "处理结果", self.btn_open_dir)
 

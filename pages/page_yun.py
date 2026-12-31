@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import functools
 import os
+from styles.action_buttons import compact_folder_button
 import queue
 import re
 import shutil
@@ -1033,7 +1034,7 @@ class PageYun(QWidget):
         self.lbl_inbox_status.hide()
         self.btn_open_download = _button("打开目录", _link_css())
         self.btn_open_download.setFixedHeight(22)
-        self.btn_open_download.setToolTip("打开公共目录")
+        compact_folder_button(self.btn_open_download, description="打开公共目录")
         self.btn_open_download.clicked.connect(self._open_download_dir)
         self.btn_open_download.hide()
         status_row = QHBoxLayout()

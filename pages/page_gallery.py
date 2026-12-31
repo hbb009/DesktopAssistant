@@ -2,7 +2,7 @@
 # 图集下载 —— 粘贴漫画/图站网址，解析页面内图片源并一键下载
 # 优先支持：e-hentai / exhentai 图库；其它站点走通用 HTML 抽图
 
-from styles.action_buttons import mark_action
+from styles.action_buttons import compact_folder_button, mark_action
 import json
 from utils import download_media as dm
 import os
@@ -4972,7 +4972,7 @@ class _GalleryEHentaiPage(QWidget):
         media_head.addWidget(self.btn_sel_dl)
         self.btn_open_dir = QPushButton("打开目录")
         self.btn_open_dir.setObjectName("BtnSmall")
-        self.btn_open_dir.setMinimumWidth(84)
+        compact_folder_button(self.btn_open_dir)
         self.btn_open_dir.setEnabled(True)
         self.btn_open_dir.setStyleSheet("QPushButton{padding:2px 10px;} QPushButton:disabled{color:#555555;background:transparent;border-color:#333333;}")
         self.btn_open_dir.clicked.connect(self._open_save_dir)
@@ -7755,7 +7755,7 @@ class _GalleryPixivPage(QWidget):
         media_head.addWidget(self.btn_sel_dl)
         self.btn_open_dir = QPushButton("打开目录")
         self.btn_open_dir.setObjectName("BtnSmall")
-        self.btn_open_dir.setMinimumWidth(84)
+        compact_folder_button(self.btn_open_dir)
         self.btn_open_dir.setEnabled(True)
         self.btn_open_dir.setStyleSheet("QPushButton{padding:2px 10px;} QPushButton:disabled{color:#555555;background:transparent;border-color:#333333;}")
         self.btn_open_dir.clicked.connect(self._open_save_dir)

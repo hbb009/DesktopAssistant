@@ -7,7 +7,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt5.QtCore import QMimeData, QPoint, Qt, QUrl
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QPushButton
 from pages.page_boot import PageBoot, MIME_BOOT_CARD
 from pages.page_marks import PageMarks
 
@@ -51,8 +51,10 @@ class FavoriteTests(unittest.TestCase):
         self.assertEqual(len(b._sites), 2)
         self.assertFalse(b.btn_undo.isEnabled())
         b._pick("dirs", b._dirs[0])
-        b.btn_rename.click()
-        self.assertTrue(m.detail.ed_name.hasSelectedText())
+        self.assertEqual(b.btn_undo.width(), b.btn_undo.height())
+        for key in ("btn_rename", "btn_address", "btn_delete"):
+            self.assertFalse(hasattr(b, key))
+        self.assertFalse(m.detail.ed_name.isReadOnly())
         m.detail.ed_name.setText("已改名")
         m._commit_detail()
         b.tabs.setCurrentWidget(m)
@@ -64,7 +66,11 @@ class FavoriteTests(unittest.TestCase):
         self.assertIsNone(b._inline)
         self.assertEqual(m.store.bookmark_count(), 1)
         self.assertEqual(len(b._steps), 2)
-        b.btn_delete.click()
+        from PyQt5.QtTest import QTest
+        from pages.page_marks import _remove_rect
+        self.app.processEvents()
+        rect = m.view.visualRect(m.model.index(0, 0))
+        QTest.mouseClick(m.view.viewport(), Qt.LeftButton, pos=_remove_rect(rect).center())
         self.assertEqual(m.store.bookmark_count(), 0)
         b.btn_undo.click()
         self.assertEqual(m.store.bookmark_count(), 1)
@@ -86,7 +92,7 @@ class FavoriteTests(unittest.TestCase):
         b._inline.findChild(QLineEdit).setText("https://example.net")
         b._inline.accept()
         self.assertEqual(len(b._sites), 2)
-        b.btn_delete.click()
+        b.card_sites["box"].itemAt(1).widget().findChild(QPushButton, "BootRemove").click()
         self.assertEqual(len(b._sites), 1)
         b.btn_undo.click()
         self.assertEqual(len(b._sites), 2)
@@ -98,7 +104,7 @@ class FavoriteTests(unittest.TestCase):
         with patch("pages.page_boot.boot_desk.shortcuts_dir", return_value=str(self.folder)):
             b.apply_settings({"apps": [{"id": "1", "lnk": link.name, "target": str(link)}]})
             b._pick("apps", b._apps[0])
-            b.btn_delete.click()
+            b.card_apps["box"].itemAt(0).widget().findChild(QPushButton, "BootRemove").click()
             self.assertEqual(b._apps, [])
             self.assertFalse(link.exists())
             b.btn_undo.click()
@@ -153,7 +159,7 @@ class FavoriteTests(unittest.TestCase):
         self.assertEqual(b._sites[0]["id"], "old")
         b._pick("sites", b._sites[1])
         detail = self.marks.detail
-        self.assertTrue(detail.ed_url.isReadOnly())
+        self.assertFalse(detail.ed_url.isReadOnly())
         self.assertEqual(detail.ed_url.text(), str(doc))
         detail.ed_name.setText("说明书")
         detail.ed_note.setText("测试")
@@ -168,6 +174,74 @@ class FavoriteTests(unittest.TestCase):
         self.assertTrue(doc.exists())
         b._pick("sites", b._sites[0])
         self.assertFalse(detail.ed_url.isReadOnly())
+
+    def test_row_delete_does_not_remove_other_selected_items(self):
+        b = self.boot
+        b._pick("dirs", b._dirs[0])
+        b._pick("sites", b._sites[0], multi=True)
+        self.assertEqual(len(b._sel), 2)
+        b.card_sites["box"].itemAt(0).widget().findChild(QPushButton, "BootRemove").click()
+        self.assertEqual(len(b._dirs), 1)
+        self.assertEqual(b._sites, [])
+        self.assertEqual(b._sel, [("dirs", "dir")])
+        b.btn_undo.click()
+        self.assertEqual(len(b._sites), 1)
+
+    def test_path_edit_and_row_delete(self):
+        b = self.boot
+        field = self.marks.detail.ed_url
+        target = self.folder / "new"
+        target.mkdir()
+        b._pick("dirs", b._dirs[0])
+        field.setText(str(target))
+        field.editingFinished.emit()
+        self.assertEqual(b._dirs[0]["path"], str(target))
+        field.setText("bad-path")
+        field.editingFinished.emit()
+        self.assertEqual(field.text(), str(target))
+        b.card_dirs["box"].itemAt(0).widget().findChild(QPushButton, "BootRemove").click()
+        self.assertEqual(b._dirs, [])
+        self.assertTrue(target.is_dir())
+        b.btn_undo.click()
+        self.assertEqual(b._dirs[0]["path"], str(target))
+
+    def test_edited_app_uses_new_target(self):
+        b = self.boot
+        link = self.folder / "app.lnk"
+        link.touch()
+        target = self.folder / "new.exe"
+        target.touch()
+        with patch("pages.page_boot.boot_desk.shortcuts_dir", return_value=str(self.folder)), \
+                patch("pages.page_boot.os.startfile") as launch:
+            b.apply_settings({"apps": [{"id": "1", "lnk": link.name, "target": str(link)}]})
+            b._pick("apps", b._apps[0])
+            self.marks.detail.ed_url.setText(str(target))
+            b.apply_settings(b.export_settings())
+            b._open_app(b._apps[0])
+            b._open_all()
+            self.assertEqual([call.args[0] for call in launch.call_args_list], [str(target)] * 2)
+
+    def test_import_sources_share_one_button(self):
+        from PyQt5.QtWidgets import QComboBox, QTreeView, QLineEdit
+        b, m = self.boot, self.marks
+        b.tabs.setCurrentWidget(m)
+        with patch.object(m, "_import_chrome") as chrome, patch.object(m, "_import_path") as file:
+            m.btn_import.click()
+            form = b._inline
+            source = form.findChild(QComboBox)
+            self.assertEqual(source.currentIndex(), 0)
+            source.setCurrentIndex(1)
+            self.assertTrue(form.findChild(QTreeView).isHidden())
+            chrome.assert_not_called()
+            form.accept()
+            chrome.assert_called_once_with()
+            file.assert_not_called()
+            m.btn_import.click()
+            path = self.folder / "web.json"
+            path.write_text("[]")
+            b._inline.findChild(QLineEdit).setText(str(path))
+            b._inline.accept()
+            file.assert_called_once_with(str(path))
 
     def test_program_drag_and_reorder(self):
         b = self.boot

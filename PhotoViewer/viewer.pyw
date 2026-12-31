@@ -190,6 +190,25 @@ def hug_window_geometry(iw, ih, scale, chrome_h, max_w, max_h):
         guard += 1
     return win_w, win_h, used
 
+def actual_window_size(iw, ih, chrome_h, max_w, max_h, min_w=200, min_h=160):
+    """100% 时的外框。宽、高分别顶到图片像素。
+
+    某一边超过工作区，就停在那一边上，不把另一边也缩短，
+    这样屏幕放不下整张图时窗口仍尽量按 1:1 撑开。绘制比例由调用方保持为 1。
+    """
+    iw, ih = max(int(iw), 1), max(int(ih), 1)
+    chrome_h = max(int(chrome_h), 0)
+    max_w, max_h = max(int(max_w), 1), max(int(max_h), 1)
+    max_ch = max(1, max_h - chrome_h)
+    win_w = min(iw, max_w)
+    win_h = min(ih, max_ch) + chrome_h
+    if win_w < min_w:
+        win_w = min(max_w, min_w)
+    if win_h < min_h:
+        win_h = min(max_h, min_h)
+    return min(win_w, max_w), min(win_h, max_h)
+
+
 def hug_origin(cur_x, cur_y, cur_w, cur_h, new_w, new_h, work_x, work_y, work_w, work_h):
     """新窗口以当前窗口中心为中心，并留在工作区内。"""
     x = int(round(cur_x + cur_w / 2 - new_w / 2))
@@ -1515,6 +1534,8 @@ class Viewer:
     def _present(self):
         """翻页时先把窗口改到最终尺寸，再画一次。中途不擦掉上一张。"""
         shown = bool(self._hug_fit())
+        if not shown:
+            shown = bool(self._hug_actual())
         if self._follow_image():
             shown = True
         if not shown:
@@ -1641,13 +1662,14 @@ class Viewer:
         self.show()
         return 'break'
     def toggle_fit(self, e=None):
-        """/ 开关适应。开：大图缩小、小图放大到工作区，并贴合窗口。关：100%，窗口大小不动。"""
+        """/ 开关适应。开：大图缩小、小图放大到工作区，并贴合窗口。关：100%，窗口贴到 1:1。"""
         self.fit_mode = not self.fit_mode
         if self.fit_mode:
             self.scale_mode = 'fit'
             self.zoom = 1.0
         else:
             self.scale_mode = 'actual'
+            self.zoom = 1.0
         # 记在本窗里，并写回总览的「自适应」。翻页时只在总览勾选再变时才覆盖。
         self._fit_pref = bool(self.fit_mode)
         try:
@@ -1694,12 +1716,40 @@ class Viewer:
         self._apply_hug(im, x, y, new_w, new_h, new_s, work_x, work_y, work_w, work_h)
         return True
 
+    def _hug_actual(self):
+        """100%：窗口贴到图片的 1:1 宽高。放不下的那一边顶到工作区，比例仍是 1。"""
+        if self.scale_mode != 'actual' or not self.files:
+            return False
+        if self._fullscreen or self._max or self.root.state() == 'zoomed':
+            return False
+        try:
+            im = self.open_img(self.files[self.idx])
+        except Exception:
+            return False
+        self.root.update_idletasks()
+        chrome = self._chrome_h()
+        if chrome < TITLE_H:
+            chrome = TITLE_H + 22
+        work_x, work_y, work_w, work_h = self._work_area()
+        new_w, new_h = actual_window_size(im.width, im.height, chrome, work_w, work_h)
+        cur_w, cur_h = self.root.winfo_width(), self.root.winfo_height()
+        if new_w == cur_w and new_h == cur_h:
+            return False
+        x, y = hug_origin(
+            self.root.winfo_x(), self.root.winfo_y(),
+            cur_w, cur_h, new_w, new_h, work_x, work_y, work_w, work_h)
+        self._apply_hug(im, x, y, new_w, new_h, 1.0, work_x, work_y, work_w, work_h)
+        return True
+
     def _follow_image(self):
         """勾选「窗口随图片」后，按当前显示比例把窗口贴到这张图上。
 
         和按 * 一样去掉黑边。全屏或最大化时不动，避免翻页把窗口拉回来。
-        比例不用改时保留适应或 100%；只有图片大于屏幕、必须缩小才改成手动比例。
+        100% 由 _hug_actual 贴窗口，这里不再把 1 收成适应比例。
+        只有手动缩放、窗口放不下时才改成更小的比例。
         """
+        if self.scale_mode == 'actual':
+            return False
         if not self.auto_window or not self.files:
             return False
         if self._fullscreen or self._max or self.root.state() == 'zoomed':
@@ -1723,9 +1773,9 @@ class Viewer:
         cur_w, cur_h = self.root.winfo_width(), self.root.winfo_height()
         if new_w == cur_w and new_h == cur_h and abs(new_s - shown) < 1e-6:
             return False
-        # 适应/100% 是状态。贴窗口只改尺寸，不能改成手动比例，否则一翻页「适应」就没了，
-        # 锁定比例还会把这个手动比例带到后面每一张。
-        if abs(new_s - shown) > 1e-6 and self.scale_mode not in ('fit', 'fill'):
+        # 适应/100%/铺满是状态。贴窗口只改尺寸，不能改成手动比例，否则一翻页「适应」就没了，
+        # 锁定比例还会把这个手动比例带到后面每一张。100% 已在上面单独处理。
+        if abs(new_s - shown) > 1e-6 and self.scale_mode not in ('fit', 'fill', 'actual'):
             self.scale_mode = 'manual'
             self.zoom = new_s
         x, y = hug_origin(

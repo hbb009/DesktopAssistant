@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (
 )
 from styles.style_all import theme
 from utils.pre_download import PLAT_LABEL
-from utils.pre_download_format import normalize_line, read_failures
+from utils.pre_download_format import read_failures
 
 
 def copy_download_text(text):
@@ -92,18 +92,6 @@ class FailedDownloads(QWidget):
         self.more.setAccessibleName("更多操作")
         top.addWidget(self.more)
         layout.addLayout(top)
-        single = QHBoxLayout()
-        single.setSpacing(8)
-        self.force_input = QLineEdit()
-        self.force_input.setObjectName("ForceInput")
-        self.force_input.setPlaceholderText("输入或粘贴单条链接或分享文字，点击右侧按钮下载")
-        self.force_input.setClearButtonEnabled(True)
-        self.force_input.setFixedHeight(32)
-        self.force_button = _button("强制下载", self._force_download, "primary")
-        self.force_button.setFixedHeight(32)
-        single.addWidget(self.force_input, 1)
-        single.addWidget(self.force_button)
-        layout.addLayout(single)
         self.scroller = QScrollArea()
         self.scroller.setFrameShape(QFrame.NoFrame)
         self.scroller.setWidgetResizable(True)
@@ -218,17 +206,6 @@ class FailedDownloads(QWidget):
         copy_download_text(text)
         self.notice("已复制")
 
-    def _force_download(self):
-        line = normalize_line(self.force_input.text())
-        if not line:
-            self.force_input.setFocus()
-            self.notice("请粘贴一条链接或分享文字")
-            return
-        win = self.window()
-        status = win.retry_failed_download(line, pasted=True)
-        if status:
-            self.notice(status)
-
     def _retry(self, line):
         status = self.window().retry_failed_download(line)
         if status:
@@ -293,9 +270,6 @@ class FailedDownloads(QWidget):
             self.feedback.setToolTip(store._load_error)
         query = self.search.text().strip().casefold()
         retry = getattr(win, "_failed_retry_url", "")
-        self.force_input.setReadOnly(bool(retry))
-        self.force_button.setEnabled(not retry)
-        self.force_button.setText("下载中…" if retry and getattr(win, "_failed_retry_pasted", False) else "强制下载")
         self._completed.difference_update(store.failed)
         if self._completed:
             # 保留成功行的相对位置，新失败仍排在最前，手动删除立即生效。

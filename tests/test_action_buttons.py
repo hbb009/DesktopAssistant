@@ -18,6 +18,14 @@ class ActionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_folder_button(self):
+        from styles.action_buttons import compact_folder_button
+        button = compact_folder_button(apply_medium_button(QPushButton("打开保存目录")))
+        self.assertEqual(button.text(), "打开")
+        self.assertEqual(button.toolTip(), "打开保存目录")
+        self.assertFalse(button.icon().isNull())
+        self.assertLess(button.maximumWidth(), 90)
+
     def test_state_geometry_both_themes(self):
         root = QWidget()
         self.addCleanup(root.close)

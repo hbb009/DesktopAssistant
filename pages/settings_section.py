@@ -8,6 +8,7 @@ import os
 from typing import Dict, List
 
 from pathlib import Path
+from styles.tool_widgets import OptionCell, OptionPair
 from PyQt5.QtCore import Qt, QTimer, QEvent, QRectF, pyqtSignal, QSize
 from PyQt5.QtGui import QPixmap, QPainter, QPen, QBrush, QColor
 from PyQt5.QtWidgets import (
@@ -1034,24 +1035,16 @@ class SettingsSection(QWidget):
         host.setMinimumWidth(0)
         lay = QVBoxLayout(host)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(2)
+        lay.setSpacing(5)
+        cells = []
         for key, name in rows:
-            line = QWidget()
-            line.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            hl = QHBoxLayout(line)
-            hl.setContentsMargins(0, 2, 0, 2)
-            hl.setSpacing(8)
             key_lbl = QLabel(key)
-            key_lbl.setFixedWidth(248)
-            key_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             name_lbl = QLabel(name)
-            name_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-            name_lbl.setMinimumWidth(0)
-            hl.addWidget(key_lbl)
-            hl.addWidget(name_lbl, 1)
             self._pv_hk_keys.append(key_lbl)
             self._pv_hk_names.append(name_lbl)
-            lay.addWidget(line)
+            cells.append(OptionCell(name_lbl, key_lbl))
+        for i in range(0, len(cells), 2):
+            lay.addWidget(OptionPair(*cells[i:i+2]))
         return host
 
     def _style_pv_hotkeys(self):
@@ -1279,12 +1272,8 @@ class SettingsSection(QWidget):
         self._md_labels.append(sec)
         box.addWidget(sec)
 
+        cells = []
         for label, exts in EXT_GROUPS:
-            line = QWidget()
-            line.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            row = QHBoxLayout(line)
-            row.setContentsMargins(0, 2, 0, 2)
-            row.setSpacing(8)
             name = QLabel(label)
             name.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             name.setMinimumWidth(0)
@@ -1294,9 +1283,10 @@ class SettingsSection(QWidget):
             sw.clicked.connect(lambda *args, name=label: self._on_md_ext_clicked(name))
             self._md_switches[label] = sw
             self._md_group_exts[label] = tuple(exts)
-            row.addWidget(name, 1)
-            row.addWidget(sw, 0, Qt.AlignVCenter)
-            box.addWidget(line)
+            cells.append(OptionCell(name, sw))
+        for i in range(0, len(cells), 2):
+            pair = cells[i:i+2]
+            box.addWidget(OptionPair(*pair) if len(pair) == 2 else pair[0])
 
         hint = QLabel("打开后，这类文件双击用阅读器打开。")
         hint.setWordWrap(True)

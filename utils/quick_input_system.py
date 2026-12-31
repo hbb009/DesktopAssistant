@@ -1,4 +1,5 @@
 """Global toggle and local candidate lookup for the Windows text service."""
+from utils import hotkey_map as hkmap
 import ctypes
 from ctypes import wintypes
 import os
@@ -144,9 +145,14 @@ class QuickInputSystem(QObject):
         QApplication.instance().aboutToQuit.connect(self.release)
         self.bind()
 
+    def unbind_shortcut(self):
+        if self.bound:
+            win_unregister_hotkey(HOTKEY_ID)
+            self.bound = False
+
     def bind(self):
         if not self.bound:
-            self.bound, _ = win_register_hotkey(HOTKEY_ID, 0xC0, 0x4001)
+            self.bound, _ = hkmap.register(win_register_hotkey, HOTKEY_ID, "quick")
         return self.bound
 
     def toggle_shortcut(self):
@@ -176,8 +182,6 @@ class QuickInputSystem(QObject):
                     getattr(self.host, "page_text_editor", None),
                     getattr(self.host, "page_google_translate", None)):
                 editor_page.focus_editor()
-            else:
-                self.host._open_page("quick_input")
             self.page.set_system_mode(True)
             self.active_changed.emit(True)
         except (OSError, RuntimeError) as exc:

@@ -18,7 +18,7 @@
 # AI 聊天/反推/无滚轮下拉等已拆到 styles_api/（APIv913 专用）。
 # ---------------------------------------------------------------------------
 
-from styles.action_buttons import mark_action
+from styles.action_buttons import action_colors, mark_action
 import re
 
 from PyQt5.QtCore import QObject, pyqtSignal, Qt, QRect
@@ -724,36 +724,11 @@ def polish_combo_widgets(root) -> None:
             pass
 
 
-# 抖音「粘贴并解析」同款主操作按钮（橙渐变 + 深色字）。
-# 深/浅主题同色；高度吃全局 padding 4px 14px，不设 min-height。
-# 必须写在控件级 stylesheet：父级若 setStyleSheet("background:transparent")，
-# 会打断应用级 QSS，字色被 *{color} 盖成浅色叠在橙底上等于「没字」。
-BTN_DOWNLOAD_QSS = """
-QPushButton#BtnDownload {
-    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                    stop:0 #f5ac4d, stop:1 #ea9530);
-    border: 1px solid #d97f1e;
-    color: #241300;
-    font-weight: 700;
-    padding: 4px 14px;
-}
-QPushButton#BtnDownload:hover {
-    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                    stop:0 #f8bb66, stop:1 #f0a542);
-    border-color: #e08b28;
-    color: #241300;
-}
-QPushButton#BtnDownload:pressed {
-    background: #d98a28;
-    border-color: #c67a1e;
-    color: #241300;
-}
-QPushButton#BtnDownload:disabled {
-    background: rgba(128,132,140,0.18);
-    border-color: rgba(128,132,140,0.24);
-    color: rgba(132,136,145,0.85);
-}
-"""
+# 下载按钮与其他主操作共用纯色、圆角和交互状态。
+BTN_DOWNLOAD_QSS = (
+    "QPushButton#BtnDownload {padding:3px 12px;}"
+    + action_colors("QPushButton#BtnDownload")
+)
 
 
 def apply_btn_download(btn) -> None:
@@ -762,7 +737,7 @@ def apply_btn_download(btn) -> None:
     btn.setObjectName("BtnDownload")
     btn.setStyleSheet(BTN_DOWNLOAD_QSS)
     pal = btn.palette()
-    fg = QColor("#241300")
+    fg = QColor("#321b04")
     pal.setColor(QPalette.ButtonText, fg)
     pal.setColor(QPalette.WindowText, fg)
     pal.setColor(QPalette.Text, fg)

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from utils import hotkey_map as hkmap
 import ctypes
 import os
 import sys
@@ -488,7 +489,9 @@ class F7SelectionHotkey(QObject):
             self._ok = False
             return False
         self.unbind(keep_filter=True)
-        ok, err = win_register_hotkey(F7_HOTKEY_ID, VK_F7)
+        if not hkmap.current["silent"]:
+            return False
+        ok, err = hkmap.register(win_register_hotkey, F7_HOTKEY_ID, "silent")
         if not ok:
             if _attempt < len(HK_RETRY_MS):
                 delay = int(HK_RETRY_MS[_attempt])

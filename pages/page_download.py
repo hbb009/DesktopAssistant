@@ -25,7 +25,7 @@ log = get_logger(__name__)
 
 # 下载助手视频下载不再套内层页签，九条视频流程都从这一页进入。
 _SECTIONS = (
-    ("home", "首页"),
+    ("home", "首页 "),
     ("video", "视频下载"),
     ("audio", "音频下载"),
     ("gallery", "图集下载"),
@@ -130,7 +130,7 @@ class PageDownload(ThemedTabPage):
             log.exception("安装下载助手页签条失败")
         self.home = DownloadHome()
         self.page_failed = self.home.failures
-        self.tabs.addTab(self.home, "首页")
+        self.tabs.addTab(self.home, _SECTIONS[0][1])
         self.tabs.addTab(self.page_video, "视频下载")
         self.tabs.addTab(self.page_audio, "音频下载")
         self.tabs.addTab(self.page_gallery, "图集下载")

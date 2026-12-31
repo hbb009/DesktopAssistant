@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt5.QtCore import QPoint
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 from pages import page_custom_keys as keys
@@ -128,6 +129,23 @@ class PageTests(unittest.TestCase):
         p.apply_settings({})
         p._add()
 
+    def bind_rule(self, vk, mods=()):
+        from utils.hotkey_manager import HotkeyManager
+        p = self.page
+        host = Mock(page_custom_keys=p, _user_prefs={})
+        with patch.object(keys.hkmap, "NativeActions"):
+            manager = HotkeyManager(host)
+        manager.rebind = p._rebind
+        current = keys.hkmap.current.copy()
+        chords = keys.hkmap.chords.copy()
+        self.addCleanup(keys.hkmap.current.update, current)
+        self.addCleanup(keys.hkmap.current.clear)
+        self.addCleanup(keys.hkmap.chords.update, chords)
+        self.addCleanup(keys.hkmap.chords.clear)
+        data = manager.snapshot()
+        data["rule:" + p._current()["id"]] = keys.hkmap.compose(keys.mods_to_bits(mods), vk) if vk else ""
+        manager.install(data, False)
+
     def test_deselect_rule_without_disabling_hotkey(self):
         p = self.page
         p.setAttribute(keys.Qt.WA_DontShowOnScreen)
@@ -135,78 +153,85 @@ class PageTests(unittest.TestCase):
         p.show()
         self.addCleanup(p.hide)
         self.app.processEvents()
-        p.key_group.buttons()[1].click()
+        self.bind_rule(0x71)
         data = p.export_settings()
         view = p.rules.viewport()
         row = p.rules.visualItemRect(p.rules.item(0))
         blank = view.rect().center()
         self.assertIsNone(p.rules.itemAt(blank))
-        for pos in (row.center(), blank):
+        for pos in (QPoint(row.left() + 34, row.center().y()), blank):
             QTest.mouseClick(view, keys.Qt.LeftButton, pos=pos)
             self.assertEqual(p.rules.currentRow(), -1)
             self.assertFalse(p.rules.selectedItems())
             self.assertIsNone(p._current())
-            self.assertFalse(p.btn_delete.isEnabled())
-            self.assertTrue(p.name.isEnabled())
+            self.assertFalse(p.rule_on.isEnabled())
             self.assertEqual(p.export_settings(), data)
             self.assertEqual(p.hotkey_inventory()[0]["state"], "ok")
-            QTest.mouseClick(view, keys.Qt.LeftButton, pos=row.center())
-            self.assertTrue(p.name.isEnabled())
+            QTest.mouseClick(view, keys.Qt.LeftButton, pos=QPoint(row.left() + 34, row.center().y()))
             self.assertEqual(p._current()["id"], data["rules"][0]["id"])
-        QTest.mouseClick(view, keys.Qt.LeftButton, pos=row.center())
-        QTest.mouseDClick(view, keys.Qt.LeftButton, pos=row.center())
-        self.assertEqual(p.name.selectedText(), data["rules"][0]["name"])
+        QTest.mouseClick(view, keys.Qt.LeftButton, pos=QPoint(row.left() + 34, row.center().y()))
+        QTest.mouseDClick(view, keys.Qt.LeftButton, pos=QPoint(row.left() + 34, row.center().y()))
+        self.assertEqual(self.editor().selectedText(), data["rules"][0]["name"])
 
-    def test_type_name_before_create_and_edit_selected(self):
+    def editor(self):
+        self.app.processEvents()
+        return next(e for e in self.page.rules.findChildren(keys.QLineEdit) if e.isVisible())
+
+    def show_page(self):
+        self.page.setAttribute(keys.Qt.WA_DontShowOnScreen)
+        self.page.resize(684, 720)
+        self.page.show()
+        QApplication.setActiveWindow(self.page)
+        self.addCleanup(self.page.hide)
+        self.app.processEvents()
+
+    def test_inline_create_edit_and_delete(self):
         from PyQt5.QtGui import QInputMethodEvent
         p = self.page
         p.apply_settings({})
-        p.setAttribute(keys.Qt.WA_DontShowOnScreen)
-        p.show()
-        self.addCleanup(p.hide)
-        self.app.setActiveWindow(p)
-        self.app.processEvents()
-        QTest.mouseClick(p.name, keys.Qt.LeftButton)
-        self.assertTrue(p.name.hasFocus())
-        QTest.keyClicks(self.app.focusWidget(), "Photos")
-        self.assertFalse(p.export_settings()["rules"])
-        QTest.keyClick(p.name, keys.Qt.Key_Return)
-        self.assertEqual(p.rules.count(), 1)
-        self.assertEqual(p._current()["name"], "Photos")
-        QTest.mouseClick(p.name, keys.Qt.LeftButton)
-        QTest.keyClick(p.name, keys.Qt.Key_A, keys.Qt.ControlModifier)
+        self.show_page()
+        QTest.mouseClick(p.btn_add, keys.Qt.LeftButton)
+        edit = self.editor()
         event = QInputMethodEvent()
         event.setCommitString("图片归档")
-        self.app.sendEvent(self.app.focusWidget(), event)
-        QTest.keyClick(p.name, keys.Qt.Key_Return)
-        self.assertEqual(p.rules.count(), 1)
+        self.app.sendEvent(edit, event)
+        QTest.keyClick(edit, keys.Qt.Key_Return)
+        self.app.processEvents()
         self.assertEqual(p._current()["name"], "图片归档")
-        p.rules.setCurrentRow(-1)
-        QTest.mouseClick(p.name, keys.Qt.LeftButton)
-        QTest.keyClicks(p.name, "Videos")
-        p.rules.setCurrentRow(0)
-        self.assertEqual(p.name.text(), "图片归档")
-        p.rules.setCurrentRow(-1)
-        self.assertEqual(p.name.text(), "Videos")
-        QTest.mouseClick(p.btn_add, keys.Qt.LeftButton)
+        p.btn_add.click()
+        edit = self.editor()
+        QTest.keyClicks(edit, "Videos")
+        QTest.keyClick(edit, keys.Qt.Key_Return)
+        self.app.processEvents()
         data = p.export_settings()
+        self.assertEqual([r["name"] for r in data["rules"]], ["图片归档", "Videos"])
         p.apply_settings(data)
-        self.assertEqual([r["name"] for r in p.export_settings()["rules"]], ["图片归档", "Videos"])
+        p.rules.setCurrentRow(1)
+        row = p.rules.visualItemRect(p.rules.item(0))
+        QTest.mouseClick(p.rules.viewport(), keys.Qt.LeftButton, pos=keys._delete_rect(row).center())
+        self.assertEqual(p.rules.count(), 1)
+        self.assertEqual(p._current()["name"], "Videos")
+        self.assertEqual(p._current()["id"], data["rules"][1]["id"])
+        QTest.mouseClick(p.rules.viewport(), keys.Qt.LeftButton, pos=keys._delete_rect(row).center())
+        self.assertEqual(p.rules.count(), 0)
+        self.assertIsNone(p._current())
 
-    def test_grid_and_switch(self):
+    def test_editor_link_and_switch(self):
         p = self.page
-        grid = {b.text(): b for b in p.key_group.buttons()}
-        self.assertEqual(set(grid), {f"F{i}" for i in range(1, 13)})
-        grid["F2"].click()
+        self.assertFalse(hasattr(p, "key_group"))
+        p.edit_shortcut = Mock()
+        p.hk_link.click()
+        p.edit_shortcut.assert_called_once_with("rule:" + p._current()["id"])
+        self.bind_rule(0x71)
         self.assertEqual(p._current()["vk"], 0x71)
-        next(b for b in p.mod_group.buttons() if b.text() == "Ctrl").click()
+        self.bind_rule(0x71, ["ctrl"])
         self.assertEqual(p._current()["mods"], ["ctrl"])
         self.assertEqual(p.hotkey_inventory()[0]["state"], "ok")
         p.rule_on.setChecked(False)
         self.assertEqual(p.hotkey_inventory()[0]["state"], "off")
         self.unregister_hotkey.assert_called()
         p.rule_on.setChecked(True)
-        grid["F2"].click()
+        self.bind_rule(0)
         self.assertEqual(p._current()["vk"], 0)
 
     def test_switch_and_legacy_file_copy(self):
@@ -256,7 +281,7 @@ class PageTests(unittest.TestCase):
         p._sel_capture = capture.SelectionCapture(p)
         silent = Mock()
         p._sel_capture.captured.connect(silent)
-        p.key_group.buttons()[6].click()
+        self.bind_rule(0x76)
         self.assertEqual(p._current()["vk"], 0x76)
         clipboard = Mock()
         clipboard.mimeData.return_value = capture.QMimeData()
@@ -287,7 +312,7 @@ class PageTests(unittest.TestCase):
         dirty = Mock()
         p.set_prefs_dirty_callback(dirty)
         p.act_move.click()
-        p.name.setText("整理图片")
+        p._rename(p._selected, "整理图片")
         self.assertTrue(p.cond_none.isChecked())
         self.assertFalse(p.ext.isEnabled())
         p.cond_filter.click()
@@ -302,9 +327,9 @@ class PageTests(unittest.TestCase):
         self.assertEqual(data["rules"][0]["dests"], ["first", "second"])
         p.apply_settings(data)
         self.assertEqual(p.export_settings(), data)
-        self.assertEqual(p.name.text(), "整理图片")
+        self.assertEqual(p._current()["name"], "整理图片")
         self.assertTrue(dirty.called)
-        p._delete()
+        p._delete(p._selected)
         self.assertEqual(p.export_settings()["rules"], [])
 
     def test_compact_layout_and_history(self):
@@ -339,22 +364,29 @@ class PageTests(unittest.TestCase):
         for prev, current in zip(rows, rows[1:]):
             self.assertEqual(current.y() - prev.geometry().bottom() - 1, keys.CARD_TITLE_BODY_GAP)
         self.assertTrue(p._condition_card.rect().contains(rows[-1].geometry()))
-        for key in p.key_group.buttons():
-            self.assertTrue(p._hotkey_card.rect().contains(key.geometry()))
+        self.assertTrue(p._hotkey_card.rect().contains(p.hk_link.geometry()))
 
     def test_rename_and_restore_empty_name(self):
         p = self.page
-        p.name.setText("图片归档")
-        p.btn_rename.click()
-        self.assertEqual(p.btn_rename.text(), "改名")
-        self.assertEqual(p.rules.item(0).data(keys.Qt.UserRole + 2)[0], "图片归档")
-        p.btn_rename.click()
-        self.assertEqual(p.name.selectedText(), "图片归档")
-        p.name.clear()
-        p.name.editingFinished.emit()
-        self.assertEqual(p.name.text(), "图片归档")
+        self.show_page()
+        p._rename(p._selected, "图片归档")
+        for text, key in (("", keys.Qt.Key_Return), ("取消", keys.Qt.Key_Escape)):
+            p.rules.editItem(p.rules.currentItem())
+            edit = self.editor()
+            self.assertEqual(edit.selectedText(), "图片归档")
+            edit.setText(text)
+            QTest.keyClick(edit, key)
+            self.app.processEvents()
+            self.assertEqual(p._current()["name"], "图片归档")
+        p.rules.editItem(p.rules.currentItem())
+        self.editor().setText("工作文件")
+        self.assertTrue(self.editor().hasFocus())
+        p.btn_add.setFocus()
+        self.assertTrue(p.btn_add.hasFocus())
+        self.app.processEvents()
+        self.assertEqual(p._current()["name"], "工作文件")
         p.apply_settings(p.export_settings())
-        self.assertEqual(p.name.text(), "图片归档")
+        self.assertEqual(p.rules.item(0).data(keys.Qt.UserRole + 2)[0], "工作文件")
 
     def test_clear_history_keeps_rules_and_layout(self):
         p = self.page

@@ -1670,6 +1670,78 @@ def read_text(path):
     return read_text_meta(path)[0]
 
 
+def normalize_newlines(text):
+    return (text or '').replace('\r\n', '\n').replace('\r', '\n')
+
+
+def newline_of(label):
+    label = label or ''
+    if label.startswith('Macintosh'):
+        return '\r'
+    if label.startswith('Unix'):
+        return '\n'
+    return '\r\n'
+
+
+def encode_for_save(text, newline_label, encoding):
+    """编辑区用 \\n。写回时按原来的换行和编码。GBK 写不下就改成 UTF-8。"""
+    body = normalize_newlines(text)
+    nl = newline_of(newline_label)
+    if nl != '\n':
+        body = body.replace('\n', nl)
+    enc = encoding or 'UTF-8'
+    if enc == 'UTF-8 BOM':
+        return b'\xef\xbb\xbf' + body.encode('utf-8'), 'UTF-8 BOM'
+    if enc == 'GBK':
+        try:
+            return body.encode('gbk'), 'GBK'
+        except UnicodeEncodeError:
+            return body.encode('utf-8'), 'UTF-8'
+    return body.encode('utf-8'), 'UTF-8'
+
+
+def source_cursor(source, before):
+    """排版里光标前面的文字，对到源文的字符位置。对不上就从开头改。"""
+    source = source or ''
+    before = before or ''
+    if not before:
+        return 0
+    for n in (80, 40, 16, 6):
+        tail = before[-n:]
+        pos = source.rfind(tail)
+        if pos >= 0:
+            return pos + len(tail)
+    return 0
+
+
+def index_at(text, offset):
+    text = text or ''
+    offset = max(0, min(int(offset), len(text)))
+    line = text.count('\n', 0, offset) + 1
+    last = text.rfind('\n', 0, offset)
+    col = offset if last < 0 else offset - last - 1
+    return '%d.%d' % (line, col)
+
+
+_MOD_KEYS = {
+    'Shift_L', 'Shift_R', 'Caps_Lock', 'Num_Lock', 'Scroll_Lock',
+    'Win_L', 'Win_R', 'App', 'ISO_Level3_Shift', 'Mode_switch',
+}
+
+
+def is_text_edit(keysym, state):
+    """这个键会改文字。方向键、功能键和 Ctrl+S 不算。"""
+    if not keysym or keysym in _NAV or keysym in _MOD_KEYS:
+        return False
+    if len(keysym) > 1 and keysym[0] == 'F' and keysym[1:].isdigit():
+        return False
+    if state & 0x8:
+        return False
+    if state & 0x4:
+        return keysym.lower() in ('v', 'x', 'z', 'y')
+    return True
+
+
 def fill_plain(view, src):
     """Word / PDF 按抽出的文字逐行放下，不再按 Markdown 解释。"""
     clear_quote_bars(view)
@@ -1757,6 +1829,14 @@ class Reader:
         self._apply_icon()
         self._file_encoding = ''
         self._file_newline = ''
+        self._edit_ok = False
+        self._edit_path = ''
+        self._file_kind = ''
+        self._source = ''
+        self._source_mode = False
+        self._dirty = False
+        self._filling = False
+        self._save_job = None
         self._status_chars = 0
         self._status_job = None
         self._build_title()
@@ -1768,7 +1848,7 @@ class Reader:
         self.view = tk.Text(
             body, bg=BG, fg=FG, insertbackground=FG, relief='flat', bd=0,
             highlightthickness=0, padx=32, pady=20, wrap='word', cursor='arrow',
-            font=('Microsoft YaHei UI', 14), undo=False,
+            font=('Microsoft YaHei UI', 14), undo=True, maxundo=200,
         )
         self.view.configure(selectbackground='#264f78', selectforeground='#ffffff')
         _configure_tags(self.view, self._zoom)
@@ -1818,7 +1898,8 @@ class Reader:
         self.pill.bind('<MouseWheel>', self._pill_wheel)
         self.pill.bind('<Configure>', lambda e: self._paint_pill())
         self.view.bind('<Key>', self._eat_key)
-        self.view.bind('<<Paste>>', lambda e: 'break')
+        self.view.bind('<<Paste>>', self._paste)
+        self.view.bind('<<Modified>>', self._on_modified)
         self.view.bind('<Control-a>', self._select_all)
         self.view.bind('<Control-Left>', lambda e: self.step(-1))
         self.view.bind('<Control-Right>', lambda e: self.step(1))
@@ -1922,6 +2003,8 @@ class Reader:
         if lbl is None:
             return
         text = getattr(self, '_cur_name', '') or TITLE
+        if getattr(self, '_dirty', False):
+            text += ' *'
         font = getattr(self, '_title_font', None)
         bar = getattr(self, 'title_bar', None)
         if font is not None and bar is not None:
@@ -2480,7 +2563,17 @@ class Reader:
         if getattr(self, '_speak_on', False):
             self._begin_speak(restart=True)
 
+    def _space_types(self):
+        """可编辑正文里空格用来打字。Markdown 还在排版阅读时，空格仍是朗读。"""
+        if not getattr(self, '_edit_ok', False):
+            return False
+        if getattr(self, '_file_kind', '') == 'md' and not getattr(self, '_source_mode', False):
+            return False
+        return True
+
     def _toggle_speak_key(self, e=None):
+        if self._space_types():
+            return None
         self._toggle_speak()
         return 'break'
 
@@ -3705,6 +3798,7 @@ class Reader:
         self._cosy = None
         if cosy is not None:
             cosy.close()
+        self._save_edits()
         self._save_normal()
         job = self._tree_drop_job
         self._tree_drop_job = None
@@ -3718,11 +3812,136 @@ class Reader:
         self.root.destroy()
 
     def _eat_key(self, e):
-        if e.state & 0x4:
-            return None
+        if (e.state & 0x4) and (e.keysym or '').lower() == 's' and not (e.state & 0x8):
+            self._save_edits()
+            return 'break'
         if e.keysym in _NAV:
             return None
-        return 'break'
+        if not getattr(self, '_edit_ok', False):
+            if e.state & 0x4:
+                return None
+            return 'break'
+        if (getattr(self, '_file_kind', '') == 'md' and not self._source_mode
+                and is_text_edit(e.keysym, e.state)):
+            if (e.state & 0x4) and (e.keysym or '').lower() in ('z', 'y'):
+                return 'break'
+            self._enter_source_mode()
+        return None
+
+    def _paste(self, e=None):
+        if not getattr(self, '_edit_ok', False):
+            return 'break'
+        if getattr(self, '_file_kind', '') == 'md' and not self._source_mode:
+            self._enter_source_mode()
+        return None
+
+    def _can_edit_ext(self, ext):
+        return ext in TXT_EXTS or ext in MD_EXTS
+
+    def _on_modified(self, e=None):
+        if getattr(self, '_filling', False) or not getattr(self, '_edit_ok', False):
+            try:
+                self.view.edit_modified(False)
+            except tk.TclError:
+                pass
+            return
+        try:
+            changed = bool(self.view.edit_modified())
+        except tk.TclError:
+            return
+        if not changed:
+            return
+        try:
+            self.view.edit_modified(False)
+        except tk.TclError:
+            pass
+        if getattr(self, '_file_kind', '') == 'md' and not self._source_mode:
+            self._enter_source_mode()
+            return
+        self._dirty = self._editor_text() != (self._source or '')
+        self._refresh_title()
+        self._schedule_save()
+
+    def _editor_text(self):
+        if not getattr(self, '_source_mode', False):
+            return self._source or ''
+        try:
+            return normalize_newlines(plain_widget(self.view))
+        except tk.TclError:
+            return self._source or ''
+
+    def _schedule_save(self):
+        if not self._dirty:
+            self._cancel_save()
+            return
+        self._cancel_save()
+        try:
+            self._save_job = self.root.after(800, self._save_edits)
+        except tk.TclError:
+            self._save_job = None
+
+    def _cancel_save(self):
+        job = getattr(self, '_save_job', None)
+        self._save_job = None
+        if job:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _enter_source_mode(self):
+        """Markdown 改的是源文。先从排版回到源文，再让这一次按键写进去。"""
+        if self._source_mode or getattr(self, '_file_kind', '') != 'md':
+            return
+        self._stop_speak(fade=False)
+        try:
+            before = plain_widget(self.view, '1.0', 'insert')
+        except tk.TclError:
+            before = ''
+        src = self._source or ''
+        off = source_cursor(src, before)
+        self._filling = True
+        try:
+            self._release_note()
+            if src:
+                self.view.insert('1.0', src, ('p',))
+            self.view.mark_set('insert', index_at(src, off))
+            self.view.see('insert')
+            self.view.edit_reset()
+            self.view.edit_modified(False)
+        except tk.TclError:
+            return
+        finally:
+            self._filling = False
+        self._source_mode = True
+        self.view.configure(cursor='xterm')
+
+    def _save_edits(self):
+        self._cancel_save()
+        if not getattr(self, '_dirty', False) or not getattr(self, '_edit_ok', False):
+            return
+        path = getattr(self, '_edit_path', '') or ''
+        if not path:
+            return
+        text = self._editor_text()
+        try:
+            data, enc = encode_for_save(text, self._file_newline, self._file_encoding)
+            tmp = path + '.tmpwrite'
+            with open(tmp, 'wb') as f:
+                f.write(data)
+            os.replace(tmp, path)
+        except OSError:
+            return
+        self._source = normalize_newlines(text)
+        self._file_encoding = enc
+        self._dirty = False
+        self._refresh_title()
+
+    def _fill_source(self, src):
+        clear_quote_bars(self.view)
+        self.view.delete('1.0', 'end')
+        if src:
+            self.view.insert('1.0', src, ('p',))
 
     def _select_all(self, e=None):
         self.view.tag_add('sel', '1.0', 'end-1c')
@@ -3774,6 +3993,7 @@ class Reader:
     def show(self):
         self._stop_auto()
         self._stop_speak(fade=False)
+        self._save_edits()
         follow = self._tree_follow
         self._tree_follow = True
         if not self.files:
@@ -3791,33 +4011,60 @@ class Reader:
         try:
             if ext in WORD_EXTS or ext in PDF_EXTS:
                 src = read_office(path)
-                plain = True
                 self._file_encoding = '—'
                 self._file_newline = '—'
             else:
                 src, self._file_encoding, self._file_newline = read_text_meta(path)
-                plain = ext in TXT_EXTS
         except Exception as exc:
+            self._edit_ok = False
+            self._edit_path = ''
+            self._file_kind = ''
+            self._source = ''
+            self._source_mode = False
+            self._dirty = False
             self.view.delete('1.0', 'end')
             _insert_text(self.view, '无法打开：%s\n' % exc, ('muted',))
+            self.view.configure(cursor='arrow')
             self._file_encoding = '—'
             self._file_newline = '—'
             self._status_chars = 0
             self._sync_tree()
             self._refresh_status_bar(recount=False)
             return
+        editable = self._can_edit_ext(ext)
+        self._edit_ok = editable
+        self._edit_path = path if editable else ''
+        if ext in TXT_EXTS:
+            self._file_kind = 'txt'
+        elif ext in MD_EXTS:
+            self._file_kind = 'md'
+        else:
+            self._file_kind = 'office'
+        self._source = normalize_newlines(src) if editable else ''
+        self._source_mode = ext in TXT_EXTS
+        self._dirty = False
         on_link = {'n': 0, 'open': self.open_url}
         self._pill_hold = True
+        self._filling = True
         try:
-            if plain:
-                fill_plain(self.view, src)
-            else:
+            if ext in TXT_EXTS:
+                self._fill_source(self._source)
+            elif ext in MD_EXTS:
                 self._md_cache = (src, path)
                 fill_view(self.view, src, on_link, self._images, self._base, path)
+            else:
+                fill_plain(self.view, src)
             self.view.yview_moveto(0)
             self.view.update_idletasks()
         finally:
+            self._filling = False
             self._pill_hold = False
+        try:
+            self.view.edit_reset()
+            self.view.edit_modified(False)
+        except tk.TclError:
+            pass
+        self.view.configure(cursor='xterm' if editable else 'arrow')
         self._on_yscroll(*self.view.yview())
         self._sync_tree()
         try:

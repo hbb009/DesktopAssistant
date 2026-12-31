@@ -29,7 +29,7 @@ class QueueRows(QAbstractTableModel):
         return 0 if parent is not None and parent.isValid() else len(self.lines)
 
     def columnCount(self, parent=None):
-        return 5
+        return 6
 
     def data(self, index, role):
         if not index.isValid() or index.row() >= len(self.lines):
@@ -39,10 +39,12 @@ class QueueRows(QAbstractTableModel):
         active = line == self.running
         if role == Qt.DisplayRole:
             return (f"{i + 1:02}", line, "复制", "处理中" if active else "转无法处理",
-                    "" if active else "删除")[col]
+                    "" if active else "删除", "" if active else "插队")[col]
         if role == Qt.TextAlignmentRole:
             return int(Qt.AlignVCenter | (Qt.AlignLeft if col == 1 else Qt.AlignHCenter))
         if role == Qt.ForegroundRole:
+            if col == 5 and not active:
+                return QColor("#75baff" if theme.is_dark else "#0066c4")
             if col == 4 and not active:
                 return QColor("#ffa19a" if theme.is_dark else "#ad332b")
             if col == 2 or (col == 3 and not active):
@@ -212,8 +214,9 @@ class DownloadHome(QWidget):
         header.hide()
         header.setSectionResizeMode(QHeaderView.Fixed)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
-        for col, width in ((0, 43), (2, 55), (3, 92), (4, 55)):
+        for col, width in ((0, 43), (2, 55), (3, 92), (4, 55), (5, 55)):
             self.table.setColumnWidth(col, width)
+        header.moveSection(5, 2)
         self.table.clicked.connect(self.row_action)
         self.table.setMouseTracking(True)
         self.table.entered.connect(lambda idx: self.table.viewport().setCursor(
@@ -236,11 +239,11 @@ class DownloadHome(QWidget):
         self.restyle()
 
     def bind(self, fast, main):
-        from ui_main import SideToggleSwitch
+        from ui_main import PRE_DOWNLOAD_COLOR, SideToggleSwitch
         self.main = main
         self.fast = fast
         self.whitelist = SideToggleSwitch(on_color="#30b68a")
-        self.auto = SideToggleSwitch(on_color="#30b68a")
+        self.auto = SideToggleSwitch(on_color=PRE_DOWNLOAD_COLOR)
         self.whitelist_row = SwitchRow(self.whitelist, "白名单", "匹配的链接自动入队")
         self.auto_row = SwitchRow(self.auto, "自动预下载", "空闲时处理队列")
         self.switches.addWidget(self.whitelist_row, 1)
@@ -352,6 +355,14 @@ class DownloadHome(QWidget):
             self.refresh()
             return
         try:
+            if index.column() == 5:
+                if not store.prioritize(index.row(), (source, line)):
+                    self.refresh()
+                    return
+                self.changed()
+                self.table.selectRow(0)
+                self.table.scrollToTop()
+                return
             if index.column() == 3:
                 store.move_to_failed(source, line)
             elif index.column() == 4:

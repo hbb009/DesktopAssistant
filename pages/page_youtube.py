@@ -3,7 +3,7 @@
 # 布局对齐抖音：解析与下载卡 → 视频信息区 → 运行日志
 # 引擎：yt-dlp（可选依赖；未安装时给出安装提示，不阻塞其它页面）
 
-from styles.action_buttons import mark_action
+from styles.action_buttons import compact_folder_button, mark_action
 from utils.parse_priority import promote_downloads
 from utils.parse_priority import priority
 from utils import download_media as dm
@@ -2154,7 +2154,7 @@ class PageYoutube(QWidget):
         for b in (self.btn_all, self.btn_none, self.btn_dl_sel):
             b.setEnabled(False)
         self.btn_dl_sel.setMinimumWidth(84)
-        self.btn_open_dir.setMinimumWidth(84)
+        compact_folder_button(self.btn_open_dir)
         self.btn_open_dir.setEnabled(True)
         self.btn_all.clicked.connect(self._select_all)
         self.btn_none.clicked.connect(self._deselect_all)

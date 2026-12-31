@@ -1,10 +1,58 @@
 """Shared controls for screenshot and quick-save pages."""
-from PyQt5.QtCore import Qt, QRectF
+from PyQt5.QtCore import Qt, QRectF, QEvent
 from PyQt5.QtGui import QPainter, QColor, QPen, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
-from PyQt5.QtWidgets import QCheckBox
+from PyQt5.QtWidgets import QBoxLayout, QCheckBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 from styles.style_all import theme, content_secondary_color
+
+
+class OptionCell(QFrame):
+    """标题和短值保持在同一个有底色的小区域内。"""
+    def __init__(self, title, *controls):
+        super().__init__()
+        self.setObjectName("OptionCell")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMaximumWidth(330)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(6, 4, 6, 4)
+        row.setSpacing(4)
+        label = QLabel(title) if isinstance(title, str) else title
+        row.addWidget(label)
+        row.addStretch(1)
+        for control in controls:
+            row.addWidget(control)
+        if isinstance(controls[0], QCheckBox):
+            label.setBuddy(controls[0])
+        self._restyle()
+        theme.changed.connect(self._restyle)
+
+    def _restyle(self, *_):
+        fill = "rgba(255,255,255,16)" if theme.is_dark else "rgba(53,84,145,18)"
+        self.setStyleSheet(f"QFrame#OptionCell{{background:{fill}; border:none; border-radius:7px;}}")
+
+
+class OptionPair(QWidget):
+    """按两项实际宽度决定并排或换行，避免缩窗时挤掉组合键。"""
+    def __init__(self, first, second):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMaximumWidth(668)
+        self._cells = first, second
+        self._box = QBoxLayout(QBoxLayout.TopToBottom, self)
+        self._box.setContentsMargins(0, 0, 0, 0)
+        self._box.setSpacing(8)
+        for cell in self._cells:
+            self._box.addWidget(cell, 1)
+
+    def event(self, event):
+        if event.type() in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show) and hasattr(self, "_box"):
+            required = max(c.layout().minimumSize().width() for c in self._cells) * 2 + 8
+            direction = QBoxLayout.LeftToRight if self.width() >= required else QBoxLayout.TopToBottom
+            if self._box.direction() != direction:
+                self._box.setDirection(direction)
+                self.updateGeometry()
+        return super().event(event)
 
 
 class ToolSwitch(QCheckBox):

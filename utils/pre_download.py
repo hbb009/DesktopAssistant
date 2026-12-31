@@ -287,6 +287,15 @@ class PreDownloadStore:
     def total_count(self) -> int:
         return len(self.items)
 
+    def prioritize(self, index, item):
+        """只移动选中的一条，不合并重复链接或改动失败记录。"""
+        if not 0 <= index < len(self.items) or self.items[index] != item:
+            return False
+        if index:
+            self._commit([item] + self.items[:index] + self.items[index + 1:], self.failed)
+        self._priority_url = item[1]
+        return True
+
     def requeue(self, plat: str, text: str) -> str:
         """把这条链接放回普通队列的队头，和复制入队是同一条记录。
 

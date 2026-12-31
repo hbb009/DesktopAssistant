@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from utils import hotkey_map as hkmap
+from pages.hotkey_settings import ShortcutLink
 import os
 import shutil
 import sys
@@ -13,8 +15,8 @@ import ctypes
 from datetime import datetime
 from ctypes import wintypes
 
-from PyQt5.QtCore import QAbstractNativeEventFilter, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPen, QIcon, QPixmap
+from PyQt5.QtCore import QAbstractNativeEventFilter, QRect, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QFontMetrics, QColor, QPainter, QPen, QIcon, QPixmap
 from PyQt5.QtWidgets import (
     QButtonGroup, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPushButton,
@@ -25,7 +27,7 @@ from styles.style_all import (
     CARD_BOTTOM_GAP, CARD_LEFT_GAP, CARD_RIGHT_GAP, CARD_TITLE_BODY_GAP,
     CARD_TOP_GAP, PAGE_COLUMN_GAP, PAGE_ROW_GAP, make_card, restyle_card_frame, theme,
 )
-from styles.tool_widgets import ToolSwitch, tool_icon
+from styles.tool_widgets import OptionCell, ToolSwitch, tool_icon
 from utils.cursor_toast import show_cursor_toast
 from utils.logger import get_logger
 
@@ -41,22 +43,6 @@ _MOD_ORDER = ("ctrl", "alt", "shift", "win")
 _MOD_NOREPEAT = 0x4000
 _MOD_TITLE = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "win": "Win"}
 
-# 这些组合已经是系统或本程序的固定热键，点选时直接拒绝。
-_RESERVED = {
-    (frozenset(), 0x73): "F4 是速存图文的快捷键",
-    (frozenset(), 0x75): "F6 是速存录制的快捷键",
-    (frozenset(), 0x76): "F7 是静默复制的快捷键",
-    (frozenset(), 0x77): "F8 是速存建夹的快捷键",
-    (frozenset(), 0x78): "F9 是速存建夹的快捷键",
-    (frozenset(["alt"]), 0x73): "Alt＋F4 是关闭窗口的快捷键",
-    (frozenset(["alt"]), 0x31): "Alt＋1 是速存图片的快捷键",
-    (frozenset(["alt"]), 0x32): "Alt＋2 是区域录屏的快捷键",
-    (frozenset(["alt"]), 0x33): "Alt＋3 是区域录屏的快捷键",
-    (frozenset(["alt"]), 0xC0): "Alt＋· 是急速输入法的快捷键",
-    (frozenset(["ctrl", "alt"]), 0x31): "Ctrl＋Alt＋1 是粘贴助手的快捷键",
-    (frozenset(["ctrl", "alt"]), 0x32): "Ctrl＋Alt＋2 是粘贴助手的快捷键",
-    (frozenset(["ctrl", "alt"]), 0x33): "Ctrl＋Alt＋3 是粘贴助手的快捷键",
-}
 
 try:
     _USER32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -87,7 +73,7 @@ def vk_text(vk: int) -> str:
         return str(vk - 0x60)
     if 0x70 <= vk <= 0x7B:
         return f"F{vk - 0x6F}"
-    return ""
+    return hkmap.KEYS.get(vk,"")
 
 
 def _fkey_number(text: str) -> int:
@@ -116,24 +102,21 @@ def shortcut_text(mods, vk) -> str:
     return label.replace("＋", " + ") if label else "未设置"
 
 
-def grid_choice(mods, vk):
-    """能对上 F1–F12 时返回功能键文字和 F 键文字。没有功能键时左边是空。"""
-    names = canonical_mods(mods)
-    text = vk_text(vk)
-    if not _fkey_number(text):
-        return "", ""
-    if len(names) > 1 or (names and names[0] not in ("ctrl", "alt", "shift")):
-        return "", ""
-    mod = _MOD_TITLE[names[0]] if names else ""
-    return mod, text
-
-
 def reserved_reason(mods, vk) -> str:
     try:
         vk = int(vk)
     except (TypeError, ValueError):
         return ""
-    return _RESERVED.get((frozenset(canonical_mods(mods)), vk), "")
+    if not vk:
+        return ""
+    try:
+        key = hkmap.compose(mods_to_bits(mods), vk)
+    except ValueError as error:
+        return str(error)
+    for action, assigned in hkmap.current.items():
+        if key == assigned and action != "silent":
+            return key + " 已分配给" + hkmap.ACTIONS.get(action, ("", "页面导航"))[1]
+    return ""
 
 
 def combo_taken(rules, rule_id, mods, vk) -> bool:
@@ -527,7 +510,7 @@ def dest_state(dests, dest) -> tuple:
 
 
 def _rule_fields(rule: dict):
-    label = hotkey_label(rule.get("mods"), rule.get("vk")) or "未设键"
+    label = hkmap.chords.get("rule:" + rule["id"]) or hotkey_label(rule.get("mods"), rule.get("vk")) or "未绑定"
     action = {"move": "移动文件", "copy_text": "复制文本"}.get(rule.get("action"), "复制文件")
     return rule.get("name") or "规则", label, action
 
@@ -613,19 +596,72 @@ class _DestinationList(QListWidget):
             self.folderDropped.emit(folder)
 
 
+def _delete_rect(rect):
+    return QRect(rect.right() - 25, rect.center().y() - 10, 22, 22)
+
+
+def _rule_badge(rect, font, shortcut, action):
+    row = rect.adjusted(23, 0, -32 - QFontMetrics(font).horizontalAdvance(action) - 9, 0)
+    font.setPixelSize(12)
+    width = min(QFontMetrics(font).horizontalAdvance(shortcut) + 14, row.width() // 2)
+    return row.adjusted(row.width() - width, 4, 0, -4)
+
+
 class _RuleList(QListWidget):
     """只对规则列表允许再次单击取消，目标目录仍保持单选。"""
 
     _clear_on_release = False
+    _edit_id = None
+    edit_requested = pyqtSignal()
+    delete_requested = pyqtSignal(str)
+    _delete_id = None
+
+    def _delete_at(self, pos):
+        item = self.itemAt(pos)
+        if item and _delete_rect(self.visualItemRect(item).adjusted(1, 1, -1, -1)).contains(pos):
+            return item.data(Qt.UserRole)
+        return None
+
+    def _shortcut_at(self, pos):
+        item = self.itemAt(pos)
+        if item:
+            rect = self.visualItemRect(item).adjusted(1, 1, -1, -1)
+            _, shortcut, action = item.data(Qt.UserRole + 2)
+            if _rule_badge(rect, self.font(), shortcut, action).contains(pos):
+                return item.data(Qt.UserRole)
+        return None
 
     def mousePressEvent(self, event):
         item = self.itemAt(event.pos())
+        self._delete_id = self._delete_at(event.pos()) if event.button() == Qt.LeftButton else None
+        if self._delete_id:
+            self._clear_on_release = False
+            event.accept()
+            return
+        self._edit_id = self._shortcut_at(event.pos()) if event.button() == Qt.LeftButton else None
+        if self._edit_id:
+            self._clear_on_release = False
+            self.setCurrentItem(item)
+            event.accept()
+            return
         self._clear_on_release = (
             event.button() == Qt.LeftButton and (item is None or item.isSelected())
         )
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._delete_id:
+            ident, self._delete_id = self._delete_id, None
+            if event.button() == Qt.LeftButton and self._delete_at(event.pos()) == ident:
+                self.delete_requested.emit(ident)
+            event.accept()
+            return
+        if self._edit_id:
+            ident, self._edit_id = self._edit_id, None
+            if event.button() == Qt.LeftButton and self._shortcut_at(event.pos()) == ident:
+                self.edit_requested.emit()
+            event.accept()
+            return
         clear = self._clear_on_release and event.button() == Qt.LeftButton
         self._clear_on_release = False
         super().mouseReleaseEvent(event)
@@ -636,6 +672,9 @@ class _RuleList(QListWidget):
         self._clear_on_release = False
         item = self.itemAt(event.pos())
         if event.button() == Qt.LeftButton and item is not None:
+            if self._delete_at(event.pos()) or self._shortcut_at(event.pos()):
+                event.accept()
+                return
             # 双击的第一次释放可能已取消选中，先恢复目标再改名。
             self.setCurrentItem(item)
             self.itemDoubleClicked.emit(item)
@@ -645,7 +684,28 @@ class _RuleList(QListWidget):
 
 
 class _RuleRowDelegate(QStyledItemDelegate):
-    """启用用绿色底，停用用灰色底。文字不变。选中再加蓝框。"""
+    """规则名称原位编辑，快捷键、操作和删除各有独立区域。"""
+    renamed = pyqtSignal(str, str)
+
+    def createEditor(self, parent, option, index):
+        editor = QLineEdit(parent)
+        editor.setMaxLength(40)
+        editor.setAccessibleName("编辑规则名称")
+        editor.setObjectName("RuleNameEditor")
+        editor.setStyleSheet("QLineEdit#RuleNameEditor{padding:0 5px;border:1px solid #0a84ff;"
+                             "border-radius:5px;background:%s;}" % ("#242938" if theme.is_dark else "#ffffff"))
+        return editor
+
+    def updateEditorGeometry(self, editor, option, index):
+        editor.setGeometry(option.rect.adjusted(3, 2, -30, -2))
+
+    def setEditorData(self, editor, index):
+        editor.setText(index.data(Qt.UserRole + 2)[0])
+        editor.selectAll()
+
+    def setModelData(self, editor, model, index):
+        if index.isValid():
+            self.renamed.emit(index.data(Qt.UserRole), editor.text().strip())
 
     def paint(self, painter, option, index):
         painter.save()
@@ -655,7 +715,7 @@ class _RuleRowDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.State_Selected)
         dark = theme.is_dark
         if enabled:
-            fill = QColor(36, 130, 78, 150 if selected else 78) if dark else QColor(214, 242, 222)
+            fill = QColor(24, 117, 224, 155 if selected else 78) if dark else QColor(211, 232, 255)
         else:
             fill = QColor(255, 255, 255, 36 if selected else 18) if dark else QColor(226, 230, 236)
         painter.setPen(Qt.NoPen)
@@ -668,20 +728,30 @@ class _RuleRowDelegate(QStyledItemDelegate):
         name, shortcut, action = index.data(Qt.UserRole + 2)
         fg = QColor("#f5f6fb" if dark else "#202431")
         muted = QColor("#c5ccda" if dark else "#495366")
-        row = rect.adjusted(9, 0, -9, 0)
+        trash = _delete_rect(rect)
+        painter.save()
+        painter.translate(trash.topLeft())
+        painter.setPen(QPen(QColor("#ff8986" if dark else "#c23f39"), 1.4, Qt.SolidLine, Qt.RoundCap))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(6, 7, 10, 11, 2, 2)
+        painter.drawLine(4, 6, 18, 6)
+        painter.drawLine(9, 4, 13, 4)
+        for x in (9, 13):
+            painter.drawLine(x, 10, x, 15)
+        painter.restore()
+        row = rect.adjusted(9, 0, -32, 0)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#30d158" if enabled else "#9399a5"))
+        painter.setBrush(QColor("#409cff" if enabled else "#9399a5"))
         painter.drawEllipse(row.left(), row.center().y() - 3, 7, 7)
         row.adjust(14, 0, 0, 0)
         painter.setPen(muted)
         painter.drawText(row, Qt.AlignRight | Qt.AlignVCenter, action)
-        row.adjust(0, 0, -option.fontMetrics.horizontalAdvance(action) - 9, 0)
+        badge = _rule_badge(rect, option.font, shortcut, action)
         font = option.font
         font.setPixelSize(12)
         painter.setFont(font)
         fm = painter.fontMetrics()
-        width = min(fm.horizontalAdvance(shortcut) + 14, row.width() // 2)
-        badge = row.adjusted(row.width() - width, 4, 0, -4)
+        width = badge.width()
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(255, 255, 255, 28) if dark else QColor(35, 56, 80, 22))
         painter.drawRoundedRect(badge, 5, 5)
@@ -738,7 +808,6 @@ class PageCustomKeys(QWidget):
         self.setAccessibleName("自定义键")
         self._rules = []
         self._selected = ""
-        self._draft_name = ""
         self._enabled = True
         self._loading = False
         self._dirty = None
@@ -772,13 +841,9 @@ class PageCustomKeys(QWidget):
         self.master.toggled.connect(self._on_master)
         self.rules.itemSelectionChanged.connect(self._on_selection)
         self.btn_add.clicked.connect(self._add)
-        self.btn_rename.setFocusPolicy(Qt.NoFocus)
-        self.btn_rename.clicked.connect(self._toggle_rename)
-        self.btn_delete.clicked.connect(self._delete)
-        self.name.textChanged.connect(self._name_changed)
-        self.name.editingFinished.connect(self._finish_rename)
-        self.name.returnPressed.connect(self._create_from_name)
-        self.rules.itemDoubleClicked.connect(lambda _: self._rename())
+        self.rules.delete_requested.connect(self._delete)
+        self.rules.itemDelegate().renamed.connect(self._rename)
+        self.rules.itemDoubleClicked.connect(self.rules.editItem)
         self.rule_on.toggled.connect(self._commit_enabled)
         self.src_group.buttonToggled.connect(lambda *_: self._commit())
         self.cond_group.buttonToggled.connect(self._on_condition)
@@ -787,8 +852,7 @@ class PageCustomKeys(QWidget):
         self.under.textChanged.connect(self._commit)
         self.act_group.buttonToggled.connect(self._change_action)
         self.dests.folderDropped.connect(self._add_dest)
-        self.mod_group.buttonClicked.connect(self._on_hotkey_choice)
-        self.key_group.buttonClicked.connect(self._on_hotkey_choice)
+        self.rules.edit_requested.connect(self.hk_link.click)
         self.btn_under.clicked.connect(lambda: self._browse(self.under, "选择条件文件夹"))
         self.btn_dest_add.clicked.connect(self._browse_dest)
         self.btn_dest_remove.clicked.connect(self._remove_dest)
@@ -850,35 +914,30 @@ class PageCustomKeys(QWidget):
         card, body, head = self._card("List", "规则")
         body.setSpacing(7)
         head.addWidget(QLabel("启用快捷键"))
-        self.master = ToolSwitch("启用自定义键")
+        self.master = ToolSwitch("启用自定义键", on_color="#0a84ff")
         self.master.setChecked(True)
         head.addWidget(self.master)
         self.rules = self._list("Rules", "规则列表")
         self.rules.setItemDelegate(_RuleRowDelegate(self.rules))
+        self.rules.setEditTriggers(QListWidget.EditKeyPressed)
         self.rules.setMinimumHeight(_RULE_HEIGHT)
         body.addWidget(self.rules, 1)
         row = QHBoxLayout()
-        self.name = QLineEdit()
-        self.name.setMaxLength(40)
-        self.name.setPlaceholderText("规则名称")
-        self.name.setToolTip("选中规则后直接改名，未选中时输入名称并按回车新建。")
-        self.name.setAccessibleName("规则名称")
-        row.addWidget(self.name, 1)
+        self.btn_add = QPushButton("+")
+        self.btn_add.setObjectName("RuleAdd")
+        self.btn_add.setAccessibleName("新建规则")
+        self.btn_add.setToolTip("新建规则")
+        self.btn_add.setFixedSize(25, 25)
+        row.addWidget(self.btn_add)
+        hint = QLabel("双击规则改名")
+        hint.setObjectName("CustomKeyHint")
+        row.addWidget(hint)
+        row.addStretch()
         row.addWidget(QLabel("本条启用"))
-        self.rule_on = ToolSwitch("启用这条规则", on_color="#28b85a")
+        self.rule_on = ToolSwitch("启用这条规则", on_color="#0a84ff")
         self.rule_on.setChecked(True)
         row.addWidget(self.rule_on)
         body.addLayout(row)
-        buttons = QHBoxLayout()
-        self.btn_add = QPushButton("新建")
-        self.btn_add.setProperty("primary", True)
-        self.btn_rename = QPushButton("改名")
-        self.btn_rename.setCheckable(True)
-        self.btn_delete = QPushButton("删除")
-        self.btn_delete.setProperty("danger", True)
-        for button in (self.btn_add, self.btn_rename, self.btn_delete):
-            buttons.addWidget(button, 1)
-        body.addLayout(buttons)
         return card
 
     def _build_hotkey_card(self):
@@ -887,52 +946,22 @@ class PageCustomKeys(QWidget):
         body = QVBoxLayout(card)
         body.setContentsMargins(CARD_LEFT_GAP, CARD_TOP_GAP, CARD_RIGHT_GAP, CARD_BOTTOM_GAP)
         body.setSpacing(4)
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        symbol = QLabel()
-        symbol.setPixmap(tool_icon("keyboard", 28))
-        head.addWidget(symbol)
         caption = QLabel("快捷键")
         caption.setObjectName("CustomKeyCaption")
-        head.addWidget(caption)
         self.hk_state = QLabel()
         self.hk_state.setObjectName("CustomKeyHint")
         self.hk_state.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.hk_state.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        head.addWidget(self.hk_state, 1)
         self.hk_shortcut = QLabel("未设置")
         self.hk_shortcut.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.hk_shortcut.setObjectName("CustomKeyShortcut")
         self.hk_shortcut.setAccessibleName("当前快捷键")
-        head.addWidget(self.hk_shortcut)
-        body.addLayout(head)
-        rule = QFrame()
-        rule.setObjectName("CustomKeyRule")
-        rule.setFixedHeight(1)
-        body.addWidget(rule)
-
-        grid = QGridLayout()
-        grid.setSpacing(5)
-        self.mod_group = QButtonGroup(self)
-        self.key_group = QButtonGroup(self)
-        for index, modifier in enumerate(("Ctrl", "Alt", "Shift")):
-            grid.addWidget(self._choice(self.mod_group, modifier), index, 0)
-        sep = QFrame()
-        sep.setObjectName("CustomKeyRule")
-        sep.setFixedWidth(1)
-        grid.addWidget(sep, 0, 1, 3, 1)
-        for index in range(12):
-            row, col = divmod(index, 4)
-            grid.addWidget(self._choice(self.key_group, f"F{index + 1}"), row, col + 2)
-        grid.setColumnStretch(0, 15)
-        grid.setColumnMinimumWidth(0, 46)
-        for col in range(2, 6):
-            grid.setColumnStretch(col, 10)
-        self.mod_group.setExclusive(False)
-        self.key_group.setExclusive(False)
-        body.addLayout(grid)
-        body.addStretch(1)
-        card.setToolTip("点击 F1–F12 设置快捷键，再点一次取消。")
+        self.hk_link = ShortcutLink(lambda: "rule:" + self._selected if self._current() else None,
+                                    self.hk_shortcut)
+        cell = OptionCell(caption, self.hk_state, self.hk_shortcut, self.hk_link)
+        cell.layout().setStretch(1, 0)
+        cell.layout().setStretch(2, 1)
+        body.addWidget(cell)
         return card
 
     def _segments(self, layout, first, second):
@@ -1062,18 +1091,6 @@ class PageCustomKeys(QWidget):
         self.btn_clear_log.setEnabled(bool(count))
 
     @staticmethod
-    def _choice(group, text):
-        button = QPushButton(text)
-        button.setObjectName("CustomKeyChoice")
-        button.setCheckable(True)
-        button.setFocusPolicy(Qt.NoFocus)
-        button.setCursor(Qt.PointingHandCursor)
-        button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        button.setAccessibleName(text)
-        group.addButton(button)
-        return button
-
-    @staticmethod
     def _labeled(title, widget):
         host = QWidget()
         layout = QHBoxLayout(host)
@@ -1190,10 +1207,6 @@ class PageCustomKeys(QWidget):
             except Exception:
                 log.exception("自定义键保存通知失败")
 
-    def _create_from_name(self):
-        if self._current() is None and self._draft_name.strip():
-            self._add()
-
     def _add(self):
         if len(self._rules) >= _HK_SLOTS:
             self._log_line(f"最多 {_HK_SLOTS} 条")
@@ -1204,62 +1217,31 @@ class PageCustomKeys(QWidget):
         while name in names:
             number += 1
             name = f"规则 {number}"
-        draft = self._draft_name.strip() if self._current() is None else ""
-        rule = new_rule(draft or name)
-        if draft:
-            self._draft_name = ""
+        rule = new_rule(name)
         self._rules.append(rule)
         self._selected = rule["id"]
         self._refresh_list()
         self._touch()
-        if not draft:
-            self._rename()
+        if self.rules.isVisible():
+            self.rules.scrollToItem(self.rules.currentItem())
+            self.rules.editItem(self.rules.currentItem())
 
-    def _toggle_rename(self):
-        if self.btn_rename.isChecked():
-            self._rename()
-        else:
-            self._finish_rename()
-            self.rules.setFocus()
-
-    def _name_changed(self, text):
-        if self._loading:
-            return
-        rule = self._current()
-        if rule is None:
-            # 未选择规则时只暂存输入，点击新建或按回车才写入列表。
-            self._draft_name = text
-            return
-        self._editing_name(True)
-        name = text.strip()
-        if name and rule["name"] != name:
+    def _rename(self, ident, name):
+        rule = next((r for r in self._rules if r["id"] == ident), None)
+        if rule and name and name != rule["name"]:
             rule["name"] = name
             self._retitle(rule)
             self._touch()
 
-    def _editing_name(self, editing):
-        self.btn_rename.setChecked(editing)
-        self.btn_rename.setText("完成" if editing else "改名")
-
-    def _finish_rename(self):
-        rule = self._current()
-        if rule and self.name.text() != rule["name"]:
-            self.name.setText(rule["name"])
-        self._editing_name(False)
-
-    def _rename(self):
-        if self._current() is None:
+    def _delete(self, ident):
+        for index, rule in enumerate(self._rules):
+            if rule["id"] == ident:
+                break
+        else:
             return
-        self._editing_name(True)
-        self.name.setFocus()
-        self.name.selectAll()
-
-    def _delete(self):
-        rule = self._current()
-        if rule is None:
-            return
-        self._rules = [item for item in self._rules if item["id"] != rule["id"]]
-        self._selected = self._rules[0]["id"] if self._rules else ""
+        self._rules.pop(index)
+        if self._selected == ident:
+            self._selected = self._rules[min(index, len(self._rules) - 1)]["id"] if self._rules else ""
         self._refresh_list()
         self._touch()
         self._rebind()
@@ -1322,11 +1304,12 @@ class PageCustomKeys(QWidget):
     def _populate_item(item, rule):
         fields = _rule_fields(rule)
         text = "   ".join(fields)
+        item.setFlags(item.flags() | Qt.ItemIsEditable)
         item.setData(Qt.UserRole, rule["id"])
         item.setData(Qt.UserRole + 1, bool(rule.get("enabled", True)))
         item.setData(Qt.UserRole + 2, fields)
         item.setText(text)
-        item.setToolTip(text)
+        item.setToolTip(text + " · 双击改名")
 
     def _retitle(self, rule):
         for index in range(self.rules.count()):
@@ -1344,13 +1327,11 @@ class PageCustomKeys(QWidget):
                 self.src_explorer, self.src_clip,
                 self.act_copy, self.act_move, self.dests, self.btn_dest_add,
             )
-            for widget in list(widgets) + self.mod_group.buttons() + self.key_group.buttons():
+            for widget in widgets:
                 widget.setEnabled(rule is not None)
-            self._sync_grid(rule)
             self._sync_shortcut(rule)
             self._sync_dest_list(rule)
             if rule is None:
-                self.name.setText(self._draft_name)
                 self.ext.clear()
                 self.contains.clear()
                 self.under.clear()
@@ -1359,7 +1340,6 @@ class PageCustomKeys(QWidget):
                 self.src_explorer.setChecked(True)
                 self.act_copy.setChecked(True)
             else:
-                self.name.setText(rule["name"])
                 self.rule_on.setChecked(bool(rule["enabled"]))
                 if rule.get("condition") == "filter":
                     self.cond_filter.setChecked(True)
@@ -1378,9 +1358,6 @@ class PageCustomKeys(QWidget):
                 self.act_group.setExclusive(True)
         finally:
             self._loading = False
-        self._editing_name(False)
-        self.btn_rename.setEnabled(rule is not None)
-        self.btn_delete.setEnabled(rule is not None)
         self.btn_dest_remove.setEnabled(rule is not None and self.dests.count() > 0)
         self._sync_action()
         self._refresh_hk_state()
@@ -1426,6 +1403,9 @@ class PageCustomKeys(QWidget):
         if rule is None:
             self._set_hotkey_status("")
             return
+        if "rule:" + rule["id"] in hkmap.chords:
+            self._set_hotkey_status("已启用" if self._enabled and rule["enabled"] else "已停用")
+            return
         if not hotkey_label(rule.get("mods"), rule.get("vk")):
             self._set_hotkey_status("")
             return
@@ -1448,75 +1428,11 @@ class PageCustomKeys(QWidget):
         self._set_hotkey_status("未生效")
 
     def _sync_shortcut(self, rule):
+        self.hk_link.setEnabled(rule is not None)
         if rule is None:
-            self.hk_shortcut.setText("未设置")
+            self.hk_shortcut.setText("请选择规则")
             return
-        self.hk_shortcut.setText(shortcut_text(rule.get("mods"), rule.get("vk")))
-
-    def _sync_grid(self, rule):
-        mod_text, key_text = ("", "") if rule is None else grid_choice(rule.get("mods"), rule.get("vk"))
-        self._set_group(self.mod_group, mod_text)
-        self._set_group(self.key_group, key_text)
-
-    @staticmethod
-    def _set_group(group, text):
-        group.setExclusive(False)
-        for button in group.buttons():
-            button.setChecked(bool(text) and button.text() == text)
-
-    def _clicked_choice(self, value):
-        if isinstance(value, int):
-            return self.mod_group.button(value) or self.key_group.button(value)
-        return value
-
-    def _on_hotkey_choice(self, value):
-        if self._loading:
-            return
-        rule = self._current()
-        button = self._clicked_choice(value)
-        if rule is None or button is None:
-            return
-        group = self.mod_group if button in self.mod_group.buttons() else self.key_group
-        if button.isChecked():
-            for other in group.buttons():
-                if other is not button:
-                    other.setChecked(False)
-        mod_btn = self.mod_group.checkedButton()
-        key_btn = self.key_group.checkedButton()
-        mods = [mod_btn.text().lower()] if mod_btn is not None else []
-        vk = 0
-        if key_btn is not None:
-            number = _fkey_number(key_btn.text())
-            vk = 0x6F + number if number else 0
-        if not vk:
-            self._store_hotkey(rule, [], 0)
-            return
-        reason = reserved_reason(mods, vk) if mods else ""
-        if not reason and combo_taken(self._rules, rule["id"], mods, vk):
-            reason = "这条快捷键已经用在另一条规则上"
-        if reason:
-            self._loading = True
-            try:
-                self._sync_grid(rule)
-            finally:
-                self._loading = False
-            self._set_hotkey_status(reason)
-            return
-        self._store_hotkey(rule, mods, vk)
-
-    def _store_hotkey(self, rule, mods, vk):
-        mods = canonical_mods(mods)
-        vk = int(vk or 0)
-        if list(rule.get("mods") or []) == mods and int(rule.get("vk") or 0) == vk:
-            self._sync_shortcut(rule)
-            self._refresh_hk_state()
-            return
-        rule["mods"] = mods
-        rule["vk"] = vk
-        self._sync_shortcut(rule)
-        self._retitle(rule)
-        self._touch()
-        self._rebind()
+        self.hk_shortcut.setText(_rule_fields(rule)[1].replace("＋", " + "))
 
     def _sync_dest_list(self, rule):
         self.dests.blockSignals(True)
@@ -1712,8 +1628,8 @@ class PageCustomKeys(QWidget):
         for rule in self._rules:
             if (
                 rule.get("enabled")
-                and int(rule.get("vk") or 0) == 0x76
-                and not canonical_mods(rule.get("mods"))
+                and hkmap.current["silent"]
+                and (int(rule.get("vk") or 0), mods_to_bits(rule.get("mods"))) == hkmap.decode(hkmap.current["silent"])
             ):
                 return True
         return False
@@ -1740,6 +1656,7 @@ class PageCustomKeys(QWidget):
     def _rebind(self):
         self._unregister_all()
         self._sync_silent_f7()
+        hkmap.sync_extra(self)
         if self._enabled and any(rule.get("vk") and rule.get("enabled") for rule in self._rules):
             self._ensure_filter()
         if not self._enabled:
@@ -1773,7 +1690,7 @@ class PageCustomKeys(QWidget):
         hover = "rgba(135,165,255,55)" if dark else "#d6e6ff"
         base, end = ("#1d2438", "#16161a") if dark else ("#e4eafa", "#f3f3f7")
         glass = "rgba(255,255,255,16)" if dark else "rgba(255,255,255,196)"
-        top, bottom = ("#494e60", "#383c4b") if dark else ("#ffffff", "#edf0f6")
+        button_fill = "#414657" if dark else "#f5f6fa"
         danger = "#ff7269" if dark else "#bf2c23"
         self.btn_dest_add.setIcon(self._folder_icon("#79beff" if dark else "#0061c5", True))
         self.btn_dest_remove.setIcon(self._folder_icon(danger, False))
@@ -1802,7 +1719,7 @@ class PageCustomKeys(QWidget):
             QListWidget#CustomKeysRules::item {{ padding:0; margin:0; }}
             QListWidget::item {{ padding:4px 8px; margin:1px; border-radius:5px; }}
             QPushButton {{
-                background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {top},stop:1 {bottom});
+                background:{button_fill};
                 border:1px solid {edge}; border-radius:7px; padding:0 10px;
                 min-height:23px; max-height:23px;
             }}
@@ -1811,6 +1728,7 @@ class PageCustomKeys(QWidget):
                 padding:0 4px; color:{muted};
             }}
 
+            QPushButton#RuleAdd {{ padding:0; color:{fg}; font-size:19px; font-weight:500; }}
             QPushButton#FolderButton {{ padding:0; }}
             QPushButton[danger="true"] {{ color:{danger}; }}
             QPushButton:hover, QPushButton#Segment:hover {{ background:{hover}; }}
@@ -1835,22 +1753,9 @@ class PageCustomKeys(QWidget):
         dark = theme.is_dark
         fg = "#f5f6fb" if dark else "#202431"
         muted = "#b5bac9" if dark else "#535d70"
-        line = "rgba(255,255,255,28)" if dark else "rgba(30,42,65,32)"
-        fill = "rgba(255,255,255,17)" if dark else "rgba(38,69,115,12)"
         accent = "#73bbff" if dark else "#0067c8"
         card.setStyleSheet(card.styleSheet() + f"""
             QLabel#CustomKeyCaption {{ color:{fg}; font-size:16px; font-weight:600; background:transparent; }}
             QLabel#CustomKeyHint {{ color:{muted}; font-size:13px; background:transparent; }}
             QLabel#CustomKeyShortcut {{ color:{accent}; font-size:14px; font-weight:600; background:transparent; }}
-            QFrame#CustomKeyRule {{ background:{line}; border:none; }}
-            QPushButton#CustomKeyChoice {{
-                background:{fill}; color:{fg}; border:1px solid {line}; border-radius:7px;
-                padding:0; min-width:0; min-height:26px; max-height:30px; font-size:13px; font-weight:600;
-            }}
-            QPushButton#CustomKeyChoice:hover {{ background:{line}; }}
-            QPushButton#CustomKeyChoice:checked {{
-                background:#0879e7; color:white; border-color:#0a84ff;
-            }}
-            QPushButton#CustomKeyChoice:focus {{ border-color:{accent}; }}
-            QPushButton#CustomKeyChoice:disabled {{ color:{muted}; }}
         """)

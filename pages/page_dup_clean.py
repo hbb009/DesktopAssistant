@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+from styles.action_buttons import compact_folder_button
 import re
 import subprocess
 import time
@@ -2877,10 +2878,11 @@ class PageDupClean(QWidget):
 
         self.btn = QPushButton("选择目录并统计")
         apply_btn_download(self.btn)
-        self.btn.setMinimumHeight(36)
+        compact_folder_button(self.btn, "统计")
+        self.btn.setFixedHeight(28)
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self._on_click)
-        vb.addWidget(self.btn)
+        vb.addWidget(self.btn, 0, Qt.AlignRight)
 
         self.hint = QLabel(
             "点按钮选择目录，统计其中全部文件与文件夹。\n"
@@ -2909,13 +2911,13 @@ class PageDupClean(QWidget):
         apply_btn_download(self.btn)
         scanning = self._worker is not None and self._worker.isRunning()
         if not scanning and "取消" not in (self.btn.text() or ""):
-            self.btn.setText("选择目录并统计")
+            compact_folder_button(self.btn, "统计", "选择目录并统计")
 
     def _on_click(self):
         if self._worker is not None and self._worker.isRunning():
             self._worker.stop()
             self.btn.setEnabled(False)
-            self.btn.setText("正在取消…")
+            self.btn.setText("取消中")
             self.hint.setText("正在停止扫描…")
             return
         start = self._last_dir if os.path.isdir(self._last_dir) else ""
@@ -2934,7 +2936,7 @@ class PageDupClean(QWidget):
         self._worker = _ScanWorker(root, self)
         self._worker.progress.connect(self._on_progress)
         self._worker.done.connect(self._on_done)
-        self.btn.setText("取消扫描")
+        compact_folder_button(self.btn, "取消", "取消扫描")
         self.hint.setText(f"正在扫描：{root}")
         self._worker.start()
 
@@ -2945,7 +2947,7 @@ class PageDupClean(QWidget):
 
     def _on_done(self, result: ScanResult):
         self.btn.setEnabled(True)
-        self.btn.setText("选择目录并统计")
+        compact_folder_button(self.btn, "统计", "选择目录并统计")
         apply_btn_download(self.btn)
         if result is None:
             self.hint.setText("扫描失败。")

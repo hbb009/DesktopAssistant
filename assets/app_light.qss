@@ -285,27 +285,17 @@ QPushButton:disabled {
 /* 【主操作按钮配色 · BtnDownload】与 app.qss 同色；高度不设 min-height
    （恢复抖音原版尺寸：跟全局 padding 4px 14px），详见 app.qss 注释 */
 QPushButton#BtnDownload {
-  background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                  stop:0 #f5ac4d, stop:1 #ea9530);
-  border: 1px solid #d97f1e;
-  color: #241300;
-  font-weight: 700;
+  background: #ffa43a;
+  color: #321b04;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-weight: 500;
 }
-QPushButton#BtnDownload:hover {
-  background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                  stop:0 #f8bb66, stop:1 #f0a542);
-  border-color: #e08b28;
-  color: #241300;
-}
-QPushButton#BtnDownload:pressed {
-  background: #d98a28;
-  border-color: #c67a1e;
-  color: #241300;
-}
+QPushButton#BtnDownload:hover { background: #ffb253; }
+QPushButton#BtnDownload:pressed { background: #ee9025; }
 QPushButton#BtnDownload:disabled {
-  background: rgba(240,165,66,0.35);
-  border-color: rgba(240,165,66,0.30);
-  color: rgba(36,19,0,0.55);
+  background: rgba(128,132,140,0.18);
+  color: rgba(132,136,145,0.85);
 }
 
 /* 卡片正文 */

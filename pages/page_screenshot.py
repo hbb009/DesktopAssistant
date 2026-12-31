@@ -1,3 +1,5 @@
+from utils import hotkey_map as hkmap
+from pages.hotkey_settings import ShortcutLink
 from styles.action_buttons import mark_action
 from styles.style_all import (
     restyle_card_frame,
@@ -9,10 +11,8 @@ from styles.style_all import (
 
     theme,
     tk,
-    attach_ok_auto_close,
-    set_message_box_selectable,
 )
-from styles.tool_widgets import ToolSwitch, tool_icon, paint_tool_empty
+from styles.tool_widgets import OptionCell, OptionPair, ToolSwitch, tool_icon, paint_tool_empty
 from utils.logger import get_logger
 
 log = get_logger(__name__)
@@ -24,7 +24,7 @@ import subprocess
 from datetime import datetime
 
 from PyQt5.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QPushButton,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QListWidget, QListWidgetItem, QFileDialog,
     QButtonGroup, QMenu, QApplication, QFrame, QSizePolicy,
     QLineEdit as _QLineEdit, QToolButton, QDialog, QTextEdit,
@@ -2068,22 +2068,9 @@ class PageScreenshot(QWidget):
         group.addButton(button)
         return button
 
-    @staticmethod
-    def _option(layout, title):
-        row = QHBoxLayout()
-        label = QLabel(title)
-        switch = ToolSwitch(title)
-        label.setBuddy(switch)
-        row.addWidget(label)
-        row.addStretch()
-        row.addWidget(switch)
-        layout.addLayout(row)
-        return switch
-
     def _sync_hotkey(self):
-        self.hotkey = self._current_hotkey()
-        self._shortcut_label.setText(self.hotkey.title().replace("+", " + "))
-
+        self.hotkey = hkmap.current["shot"]
+        self._shortcut_label.setText(hkmap.label("shot"))
 
     # ===== 窗口高度 BUG 根治（与 Grok 诊断一致：heightForWidth 把虚高传给主窗口）=====
     # 本页含 wordWrap 自动换行的提示标签，会让整页 hasHeightForWidth()=True，Qt 据此按
@@ -2116,7 +2103,7 @@ class PageScreenshot(QWidget):
         lay.addLayout(row1)
         self.checkbox_enable = ToolSwitch("启用截图快捷键监听")
         self.checkbox_enable.stateChanged.connect(self._toggle)
-        vb_en = self._section(row1, "CardShotEnable", "截图监听", "camera", 29, self.checkbox_enable)
+        vb_en = self._section(row1, "CardShotEnable", "截图监听", "camera", 1, self.checkbox_enable)
         fmt_row = QHBoxLayout()
         fmt_row.setSpacing(4)
         self.fmt_group = QButtonGroup(self)
@@ -2126,43 +2113,10 @@ class PageScreenshot(QWidget):
         fmt_row.addWidget(self.rb_png)
         fmt_row.addWidget(self.rb_jpg)
         vb_en.addLayout(fmt_row)
-        hint = QLabel("关闭监听后仍可手动截图")
-        hint.setObjectName("ShotHint")
-        hint.setWordWrap(True)
-        vb_en.addWidget(hint)
-        vb_en.addStretch()
-        self.btn_shot_now = QPushButton("立即截图")
-        self.btn_shot_now.setObjectName("ShotNow")
-        self.btn_shot_now.setCursor(Qt.PointingHandCursor)
-        mark_action(self.btn_shot_now)
-        self.btn_shot_now.clicked.connect(self._show_overlay)
-        vb_en.addWidget(self.btn_shot_now)
-
         self._shortcut_label = QLabel()
         self._shortcut_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self._shortcut_label.setObjectName("ShotShortcut")
-        vb_mod = self._section(row1, "CardShotHotkey", "快捷键", "keyboard", 39, self._shortcut_label)
-        key_grid = QGridLayout()
-        key_grid.setSpacing(5)
-        self.mod_group = QButtonGroup(self)
-        self.key_group = QButtonGroup(self)
-        for i, modifier in enumerate(("Ctrl", "Alt", "Shift")):
-            key_grid.addWidget(self._choice(self.mod_group, modifier), i, 0)
-        self._key_sep = QFrame()
-        self._key_sep.setObjectName("ShotRule")
-        self._key_sep.setFixedWidth(1)
-        key_grid.addWidget(self._key_sep, 0, 1, 3, 1)
-        for i, letters in enumerate(("QWER", "ASDF", "ZXCV")):
-            for j, key in enumerate(letters):
-                key_grid.addWidget(self._choice(self.key_group, key), i, j + 2)
-        key_grid.setColumnStretch(0, 15)
-        key_grid.setColumnMinimumWidth(0, 46)
-        for col in range(2, 6):
-            key_grid.setColumnStretch(col, 10)
-        vb_mod.addLayout(key_grid)
-        vb_mod.addStretch()
-
-        vb_out = self._section(row1, "CardShotOutput", "截图设置", "options", 32)
+        shortcut = OptionCell("区域截图", self._shortcut_label, ShortcutLink("shot", self._shortcut_label))
         # 保存路径：与速存图文「文件夹」同款（圆角框 + 📁）
         path_row = QHBoxLayout()
         self.path = QLineEdit(os.path.join(os.path.expanduser("~"), "Pictures", "ScreenshotImageSaver"))
@@ -2171,16 +2125,60 @@ class PageScreenshot(QWidget):
         self.btn_select_dir.clicked.connect(self._choose_dir)
         path_row.addWidget(self.path, 1)
         path_row.addWidget(self.btn_select_dir)
-        vb_out.addLayout(path_row)
+        vb_en.addLayout(path_row)
 
-        options = QVBoxLayout()
-        options.setSpacing(3)
-        self.chk_edit = self._option(options, "截图后编辑标注")
-        self.chk_copy = self._option(options, "自动复制到剪贴板")
-        self.chk_hide = self._option(options, "隐藏当前窗口")
-        self.chk_detect_win = self._option(options, "识别窗口")
+        self.chk_copy = ToolSwitch("自动复制到剪贴板")
+        self.chk_hide = ToolSwitch("隐藏当前窗口")
+        self.chk_detect_win = ToolSwitch("识别窗口")
         self.chk_copy.setChecked(True)
-        vb_out.addLayout(options)
+        vb_en.addWidget(OptionPair(shortcut, OptionCell("识别窗口", self.chk_detect_win)))
+        vb_en.addWidget(OptionPair(OptionCell("自动复制到剪贴板", self.chk_copy),
+                                   OptionCell("隐藏当前窗口", self.chk_hide)))
+
+        hint = QLabel("关闭监听后仍可手动截图")
+        hint.setObjectName("ShotHint")
+        hint.setWordWrap(True)
+        vb_en.addStretch()
+        manual = QHBoxLayout()
+        manual.addWidget(hint, 1)
+        self.btn_shot_now = QPushButton("立即截图")
+        self.btn_shot_now.setObjectName("ShotNow")
+        self.btn_shot_now.setCursor(Qt.PointingHandCursor)
+        mark_action(self.btn_shot_now)
+        self.btn_shot_now.clicked.connect(self._show_overlay)
+        self.btn_shot_now.setFixedHeight(26)
+        manual.addWidget(self.btn_shot_now)
+        vb_en.addLayout(manual)
+
+        self.chk_edit = ToolSwitch("截图后编辑标注")
+        tools = self._section(row1, "CardShotEdit", "截图后编辑标注", "image", 1, self.chk_edit)
+        tools.setSpacing(6)
+        self._guide_icons = []
+        for kind, name, tip in (
+            ("rect", "矩形 / 椭圆", "拖动鼠标框出重点"),
+             ("arrow", "箭头", "从起点拖向目标"),
+             ("pen", "画笔", "选颜色和粗细，按住左键绘制"),
+             ("text", "文字", "单击定位，输入后按回车确认"),
+            ("mosaic", "马赛克", "拖框遮盖敏感内容"),
+             ("ocr", "识字", "提取截图文字，可复制结果"),
+             ("undo", "撤销 / 重做", "Ctrl + Z  /  Ctrl + Y"),
+             ("ok", "保存", "点对勾保存，或点磁盘另存为"),
+        ):
+            line = QHBoxLayout()
+            line.setSpacing(6)
+            icon = QLabel()
+            icon.setFixedSize(22, 22)
+            self._guide_icons.append((icon, kind))
+            line.addWidget(icon)
+            title = QLabel(name)
+            title.setFixedWidth(76)
+            line.addWidget(title)
+            hint = QLabel(tip)
+            hint.setObjectName("ShotHint")
+            hint.setWordWrap(True)
+            hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            line.addWidget(hint, 1)
+            tools.addLayout(line)
 
         row2 = QHBoxLayout()
         row2.setSpacing(10)
@@ -2231,16 +2229,11 @@ class PageScreenshot(QWidget):
         self._sig = _Signal()
         self._sig.trigger.connect(self._show_overlay)
 
-        # 默认热键：Alt + A（单修饰键，避开 Ctrl+字母 的常见冲突）
-        self._check_radio(self.mod_group, "Alt")
-        self._check_radio(self.key_group, "A")
         self._sync_hotkey()
         self._hotkey_registered = False
         self._hotkey_filter = None  # type: _ShotHotkeyFilter | None
         self._hotkey_id = _SHOT_HOTKEY_ID
         self._op_item = None        # 当前截图操作对应的唯一记录行（状态随时间更新）
-        self.mod_group.buttonClicked.connect(self._on_hotkey_changed)
-        self.key_group.buttonClicked.connect(self._on_hotkey_changed)
 
         # 保存目录由「关于」弹窗统一管理，页面 UI 隐藏
         self.path.setVisible(False)
@@ -2251,14 +2244,10 @@ class PageScreenshot(QWidget):
     # ────────────────────────────────────────
     def export_settings(self) -> dict:
         """导出当前截图相关设置，供 user_prefs 落盘。"""
-        mb = self.mod_group.checkedButton()
-        kb = self.key_group.checkedButton()
         return {
             "enabled": bool(self.checkbox_enable.isChecked()),
             "save_path": (self.path.text() or "").strip(),
             "format": "jpg" if self.rb_jpg.isChecked() else "png",
-            "hotkey_mod": mb.text() if mb else "Alt",
-            "hotkey_key": kb.text() if kb else "A",
             "auto_edit": bool(self.chk_edit.isChecked()),
             "auto_copy": bool(self.chk_copy.isChecked()),
             "hide_window": bool(self.chk_hide.isChecked()),
@@ -2285,10 +2274,6 @@ class PageScreenshot(QWidget):
         else:
             self.rb_png.setChecked(True)
 
-        mod = str(d.get("hotkey_mod") or "Alt")
-        key = str(d.get("hotkey_key") or "A")
-        self._check_radio(self.mod_group, mod)
-        self._check_radio(self.key_group, key)
         self._sync_hotkey()
 
         if "auto_edit" in d:
@@ -2319,21 +2304,28 @@ class PageScreenshot(QWidget):
         line = "rgba(255,255,255,28)" if dark else "rgba(30,42,65,32)"
         fill = "rgba(255,255,255,17)" if dark else "rgba(38,69,115,12)"
         accent = "#73bbff" if dark else "#0067c8"
+        for label, kind in getattr(self, "_guide_icons", ()):
+            icon = QPixmap(44, 44)
+            icon.setDevicePixelRatio(2)
+            icon.fill(Qt.transparent)
+            painter = QPainter(icon)
+            _paint_edit_icon(painter, kind, 22, QColor(accent))
+            painter.end()
+            label.setPixmap(icon)
         self.setStyleSheet(f"""
             QLabel#ShotCaption {{ color:{fg}; font-size:16px; font-weight:600; background:transparent; }}
             QLabel#ShotHint {{ color:{muted}; font-size:13px; background:transparent; }}
             QLabel#ShotShortcut {{ color:{accent}; font-size:14px; font-weight:600; background:transparent; }}
             QFrame#ShotRule {{ background:{line}; border:none; }}
-            QPushButton#ShotChoice, QPushButton#ShotNow {{
+            QPushButton#ShotNow {{ padding:0 14px; min-height:24px; max-height:24px; font-size:13px; }}
+            QPushButton#ShotChoice {{
                 background:{fill}; color:{fg}; border:1px solid {line}; border-radius:7px;
                 padding:0; min-width:0; min-height:30px; max-height:30px; font-size:13px; font-weight:600;
             }}
             QPushButton#ShotChoice:hover {{ background:{line}; }}
-            QPushButton#ShotChoice:checked, QPushButton#ShotNow {{
+            QPushButton#ShotChoice:checked {{
                 background:#0879e7; color:white; border-color:#0a84ff;
             }}
-            QPushButton#ShotNow:hover {{ background:#0a84ff; }}
-            QPushButton#ShotNow:pressed {{ background:#0066cd; }}
             QPushButton#ShotChoice:focus, QPushButton#ShotNow:focus {{ border-color:{accent}; }}
             QListWidget#ShotList {{ background:transparent; border:none; padding:0; }}
             QListWidget#ShotList::item {{ border:none; border-radius:6px; padding:5px 7px; }}
@@ -2357,6 +2349,7 @@ class PageScreenshot(QWidget):
             self._log(f"📁 保存路径切换为：{d}")
 
     def _toggle(self, st):
+        hkmap.sync_extra(self)
         if st == Qt.Checked:
             self._bind_hotkey()
             if self._hotkey_registered:
@@ -2367,34 +2360,15 @@ class PageScreenshot(QWidget):
             self._log("⏹️ 已停止截图监听（空闲）")
             self._unbind_hotkey()
 
-    @staticmethod
-    def _check_radio(group, text):
-        for b in group.buttons():
-            if b.text() == text:
-                b.setChecked(True); return
-
-    def _current_hotkey(self):
-        mb = self.mod_group.checkedButton()
-        kb = self.key_group.checkedButton()
-        mod = mb.text().lower() if mb else "alt"
-        key = kb.text().lower() if kb else "a"
-        return f"{mod}+{key}"
-
     def _hotkey_mod_vk(self):
-        """解析当前 UI 为 (RegisterHotKey 修饰位, 虚拟键码)。"""
-        mb = self.mod_group.checkedButton()
-        kb = self.key_group.checkedButton()
-        mod_name = (mb.text() if mb else "Alt").strip().lower()
-        key_name = (kb.text() if kb else "A").strip().upper()
-        mod = _MOD_MAP.get(mod_name, _MOD_ALT) | _MOD_NOREPEAT
-        if len(key_name) != 1 or not ("A" <= key_name <= "Z"):
-            key_name = "A"
-        vk = ord(key_name)
-        return mod, vk
+        vk, mods = hkmap.decode(hkmap.current["shot"])
+        return mods, vk
 
     def _bind_hotkey(self):
         """用 Windows RegisterHotKey 注册全局快捷键（与速存图文一致）。"""
         self._unbind_hotkey()
+        if not self.hotkey:
+            return
         if not sys.platform.startswith("win"):
             self._log("❌ 当前系统不支持全局截图热键，请用「立即截图」")
             return
@@ -2439,7 +2413,7 @@ class PageScreenshot(QWidget):
         # filter 可保留；重复 install 无害，卸载需拿 QApp 且无 remove 对称 API 收益小
 
     def hotkey_inventory(self):
-        key = (self.hotkey or self._current_hotkey() or "alt+a").upper()
+        key = hkmap.label("shot")
         if not self.checkbox_enable.isChecked():
             st = "off"
         elif getattr(self, "_hotkey_registered", False):
@@ -2449,7 +2423,8 @@ class PageScreenshot(QWidget):
         return [{"group": "截图工具", "name": "截图", "key": key, "state": st}]
 
     def rebind_hotkeys(self):
-        key = (self.hotkey or self._current_hotkey() or "alt+a").upper()
+        self._sync_hotkey()
+        key = self.hotkey
         if not self.checkbox_enable.isChecked():
             self._unbind_hotkey()
             return [("截图", key, None)]
@@ -2499,22 +2474,6 @@ class PageScreenshot(QWidget):
             self.editor = None
         # 无论编辑窗是否存在，关页时都解开主窗关闭冻结
         self._set_main_close_frozen(False)
-
-    def _on_hotkey_changed(self, *_):
-        self._sync_hotkey()
-        if self.checkbox_enable.isChecked():
-            self._bind_hotkey()
-            if self._hotkey_registered:
-                self._log(f"⌨️ 快捷键切换为：{self.hotkey.upper()}")
-        # 同步游戏助手页上的快捷键提示
-        try:
-            win = self.window()
-            ga = getattr(win, "page_gameassist", None) if win is not None else None
-            fn = getattr(ga, "_refresh_shot_hotkey_hint", None) if ga is not None else None
-            if callable(fn):
-                fn()
-        except Exception:
-            pass
 
     # === 主窗口隐藏/恢复 ===
     def _hide_main(self):

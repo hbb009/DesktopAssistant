@@ -275,10 +275,11 @@ class PageTests(unittest.TestCase):
     def test_sidebar(self):
         import ui_main
         from utils.user_prefs import DEFAULT_SIDE_ORDER, fill_missing_side_keys
+        self.assertEqual(DEFAULT_SIDE_ORDER[DEFAULT_SIDE_ORDER.index("@hdr:tool")+1], "google_translate")
         saved = ["prompt", "text_edit", "boot"]
         for order in (DEFAULT_SIDE_ORDER, fill_missing_side_keys(saved, DEFAULT_SIDE_ORDER)):
-            self.assertEqual(order[order.index("text_edit")+1], "google_translate")
-            self.assertEqual(order[order.index("google_translate")+1], "custom_keys")
+            self.assertEqual(order[order.index("text_edit")+1], "custom_keys")
+            self.assertEqual(order[order.index("google_translate")+1], "yun")
         self.assertEqual(ui_main._PAGE_LOADERS["google_translate"][1], "PageGoogleTranslate")
         self.assertIn("google_translate", ui_main._NAV_BTN_ATTR)
 

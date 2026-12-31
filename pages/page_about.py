@@ -1222,7 +1222,6 @@ class PageAbout(QWidget):
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.setSpacing(PAGE_ROW_GAP)
         left_lay.setAlignment(Qt.AlignTop)
-        left_lay.addWidget(self._build_hotkey_card(), 0, Qt.AlignTop)
         # 「公共保存」由总览 attach_public_save_card 插在热键与白名单之间
         left_lay.addWidget(self._build_auto_dl_card(), 0, Qt.AlignTop)
 

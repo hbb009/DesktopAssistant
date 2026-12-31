@@ -2246,7 +2246,7 @@ class PageImageProc(QWidget):
 
     # ── 布局：左 ────────────────────────────────────────────
     def attach_color_picker(self, card):
-        self._action_grid.addWidget(card, 0, 2, Qt.AlignRight | Qt.AlignVCenter)
+        self._image_right_actions.addWidget(card, 0, Qt.AlignVCenter)
         card.show()
 
     def _build_image_actions(self):
@@ -2283,6 +2283,24 @@ class PageImageProc(QWidget):
         self.transfer_finished.connect(self._transfer_done)
         self._transferring = False
         grid.addWidget(self.btn_transfer, 0, 1, Qt.AlignCenter)
+        right = self._image_right_actions = QHBoxLayout()
+        right.setSpacing(6)
+        grid.addLayout(right, 0, 2)
+        right.addStretch(1)
+        self.btn_paste = apply_medium_button(QPushButton("粘贴"))
+        self.btn_paste.setStyleSheet("QPushButton { padding-left: 23px; padding-right: 4px; }")
+        self.btn_paste.setFixedWidth(max(88, self.btn_paste.sizeHint().width()))
+        self.btn_paste.clicked.connect(self._on_paste_clicked)
+        self.chk_auto_paste = _AutoPasteTick(self.btn_paste)
+        paste_layout = QHBoxLayout(self.btn_paste)
+        paste_layout.setContentsMargins(4, 0, 0, 0)
+        paste_layout.addWidget(self.chk_auto_paste, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        self.chk_auto_paste.setToolTip("自动粘贴剪贴板图片")
+        self.chk_auto_paste.toggled.connect(self._on_auto_paste_toggled)
+        right.addWidget(self.btn_paste)
+        self.btn_clear = _ClearPreviewBtn()
+        self.btn_clear.clicked.connect(self._clear_preview)
+        right.addWidget(self.btn_clear, 0, Qt.AlignRight | Qt.AlignVCenter)
         return card
 
     def _on_local_ocr(self):
@@ -2328,20 +2346,6 @@ class PageImageProc(QWidget):
         )
         self.lbl_meta_info.hide()
         foot_row.addWidget(self.lbl_meta_info, 0)
-        self.btn_paste = apply_medium_button(QPushButton("粘贴"))
-        self.btn_paste.setStyleSheet("QPushButton { padding-left: 23px; padding-right: 4px; }")
-        self.btn_paste.setFixedWidth(max(88, self.btn_paste.sizeHint().width()))
-        self.btn_paste.clicked.connect(self._on_paste_clicked)
-        self.chk_auto_paste = _AutoPasteTick(self.btn_paste)
-        paste_layout = QHBoxLayout(self.btn_paste)
-        paste_layout.setContentsMargins(4, 0, 0, 0)
-        paste_layout.addWidget(self.chk_auto_paste, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        self.chk_auto_paste.setToolTip("自动粘贴剪贴板图片")
-        self.chk_auto_paste.toggled.connect(self._on_auto_paste_toggled)
-        foot_row.addWidget(self.btn_paste)
-        self.btn_clear = _ClearPreviewBtn()
-        self.btn_clear.clicked.connect(self._clear_preview)
-        foot_row.addWidget(self.btn_clear, 0, Qt.AlignRight | Qt.AlignVCenter)
         box.addLayout(foot_row)
 
         lay.addWidget(card, 1)

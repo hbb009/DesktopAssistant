@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from styles.action_buttons import mark_action
+from styles.action_buttons import compact_folder_button, mark_action
 import html as html_mod
 import json
 from utils import download_media as dm
@@ -526,7 +526,7 @@ class PageLiblib(QWidget):
         for b in (self.btn_all, self.btn_none, self.btn_dl_sel):
             b.setEnabled(False)
         self.btn_dl_sel.setMinimumWidth(84)
-        self.btn_open_dir.setMinimumWidth(84)
+        compact_folder_button(self.btn_open_dir)
         self.btn_open_dir.setEnabled(True)
         self.btn_all.clicked.connect(self._select_all)
         self.btn_none.clicked.connect(self._deselect_all)

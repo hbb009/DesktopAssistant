@@ -113,7 +113,7 @@ def _fmt_rec_dur(sec: float) -> str:
 
 
 def _rec_media_icon(kind: str, color: str, size: int = 16) -> QIcon:
-    """播放三角 / 暂停双竖。"""
+    """播放、暂停、录音和停止。"""
     size = max(14, int(size))
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
@@ -123,7 +123,11 @@ def _rec_media_icon(kind: str, color: str, size: int = 16) -> QIcon:
     s = float(size)
     p.setPen(Qt.NoPen)
     p.setBrush(QBrush(c))
-    if kind == "pause":
+    if kind == "record":
+        p.drawEllipse(QRectF(s * .2, s * .2, s * .6, s * .6))
+    elif kind == "stop":
+        p.drawRoundedRect(QRectF(s * .2, s * .2, s * .6, s * .6), 1, 1)
+    elif kind == "pause":
         w, gap = s * 0.16, s * 0.14
         y, h = s * 0.22, s * 0.56
         p.drawRoundedRect(QRectF(s * 0.30, y, w, h), 1.4, 1.4)
@@ -627,16 +631,20 @@ class PageVoiceInput(QWidget):
             hint = "点击开始，再次点击结束" if mode == self.MODE_CLICK else ""
             self._install_section_head(layout, title, hint)
             if mode == self.MODE_HOLD:
-                button = _HoldButton("按住/松开")
+                button = _HoldButton("按住")
+                button.setToolTip("按住录音，松开结束")
                 button.pressed.connect(lambda: self._start_recording(self.MODE_HOLD))
                 button.released.connect(lambda: self._stop_recording(self.MODE_HOLD))
             else:
-                button = QPushButton("点击开始/结束")
+                button = QPushButton("开始")
+                button.setToolTip("点击开始录音，再次点击结束")
                 button.clicked.connect(self._on_click_record)
             button.setCursor(Qt.PointingHandCursor)
             apply_btn_download(button)
+            button.setFixedSize(86, 28)
+            button.setIcon(_rec_media_icon("record", "#622900"))
             self.record_buttons[mode] = button
-            layout.addWidget(button)
+            layout.addWidget(button, 0, Qt.AlignHCenter)
             record_row.addWidget(card, 1)
         col_left_lay.addLayout(record_row)
 
@@ -993,6 +1001,9 @@ class PageVoiceInput(QWidget):
         self.btn_file.setEnabled(idle and self._file_deps is not None)
         for mode, button in self.record_buttons.items():
             active = recording and mode == self._active_mode
+            if mode == self.MODE_CLICK and button.text() != ("停止" if active else "开始"):
+                button.setText("停止" if active else "开始")
+                button.setIcon(_rec_media_icon("stop" if active else "record", "#622900"))
             button.setEnabled((idle and self._capture_deps_ready) or active)
         if recording:
             self.lbl_status.setText(f"● 录音中  {self._elapsed // 60:02d}:{self._elapsed % 60:02d}")

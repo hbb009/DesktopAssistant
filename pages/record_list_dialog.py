@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from styles.action_buttons import mark_action
+from styles.action_buttons import action_colors, mark_action
 import math
 import os
 
@@ -45,35 +45,7 @@ _ROLE_KIND = Qt.UserRole
 _ROLE_NUM = Qt.UserRole + 1
 
 # 转出键：和下载页「预下载」同色，紧凑一点。
-_EXPORT_QSS = """
-QPushButton {
-    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                    stop:0 #f5ac4d, stop:1 #ea9530);
-    border: 1px solid #d97f1e;
-    color: #241300;
-    font-weight: 700;
-    font-size: 12px;
-    border-radius: 6px;
-    padding: 0 10px;
-}
-QPushButton:hover {
-    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
-                    stop:0 #f8bb66, stop:1 #f0a542);
-    border-color: #e08b28;
-    color: #241300;
-}
-QPushButton:pressed {
-    background: #d98a28;
-    border-color: #c67a1e;
-    color: #241300;
-}
-QPushButton:disabled {
-    background: rgba(100,116,139,0.25);
-    color: #94a3b8;
-    border: 1px solid rgba(100,116,139,0.45);
-    font-weight: 600;
-}
-"""
+_EXPORT_QSS = "QPushButton{font-size:12px;padding:0 10px;}" + action_colors("QPushButton")
 
 
 def is_divider_line(line: str) -> bool:

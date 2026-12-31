@@ -1,5 +1,8 @@
 # ==================== 标准库 ====================
+from utils import hotkey_map as hkmap
+from pages.hotkey_settings import ShortcutLink
 import os
+from styles.action_buttons import compact_folder_button
 import re
 import subprocess
 import tempfile
@@ -12,9 +15,9 @@ from PyQt5.QtCore import (
     QAbstractNativeEventFilter, QCoreApplication, QSize,
     QSignalBlocker, QUrl,
 )
-from styles.tool_widgets import ToolSwitch, tool_icon, paint_tool_empty
+from styles.tool_widgets import OptionCell, ToolSwitch, tool_icon, paint_tool_empty
 from PyQt5.QtGui import (
-    QKeySequence, QIcon, QPixmap, QPainter, QColor, QPen, QBrush, QPainterPath, QFont, QDesktopServices,
+    QKeySequence, QIcon, QPixmap, QPainter, QColor, QPen, QBrush, QPainterPath, QDesktopServices,
 )
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -31,7 +34,6 @@ from styles.style_all import (
     apply_folder_path_edit,
     restyle_folder_path_edit,
     apply_medium_button,
-    apply_btn_download,
     apply_simple_record,
     make_glyph_icon,
     restyle_card_frame,
@@ -79,7 +81,6 @@ if ctypes.sizeof(LPARAM) != ctypes.sizeof(ctypes.c_void_p):
     LPARAM = ctypes.c_ssize_t
 
 WM_HOTKEY = 0x0312
-VK_CODE   = {"F4": 0x73, "F5": 0x74, "F6": 0x75, "F8": 0x77, "F9": 0x78, "F12": 0x7B}
 # 缩放重启会先拉起新进程再退出旧进程；旧进程还占着热键时 RegisterHotKey 会失败。
 # 失败后按这个间隔再试几次，等旧进程放掉。
 _HK_RETRY_MS = (300, 700, 1500, 3000)
@@ -737,19 +738,16 @@ class PageFastSave(QWidget):
         row_path.addWidget(self.save_path, 1)
         img_box.addLayout(row_path)
         self.btn_choose_dir = apply_medium_button(QPushButton("另选目录"))
-        img_box.addWidget(self.btn_choose_dir)
+        img_box.addWidget(compact_folder_button(self.btn_choose_dir, "另选"), 0, Qt.AlignRight)
 
         self._card_txt, txt_box = self._section(
             row_top, "CardFastManual", "速存文本", "text")
         txt_box.addWidget(self._hint("保存剪贴板文本。选中文件时使用同名 TXT，否则用「桌面助手 v9.21」和前 10 个汉字命名。"))
         txt_box.addStretch()
-        shortcut_row = QHBoxLayout()
-        shortcut_row.addWidget(QLabel("快捷键"))
-        shortcut_row.addStretch()
-        shortcut = QLabel(self._current_txt_key())
+        shortcut = self._text_badge = QLabel(hkmap.label("text"))
         shortcut.setObjectName("FastKey")
-        shortcut_row.addWidget(shortcut)
-        txt_box.addLayout(shortcut_row)
+        shortcut_link = ShortcutLink("text", shortcut)
+        txt_box.addWidget(OptionCell("快捷键", shortcut, shortcut_link))
 
         # F6 随全局热键初始化。下载助手首次打开时接管整个面板。
         self.record_panel = QFrame(self)
@@ -760,7 +758,7 @@ class PageFastSave(QWidget):
         panel_layout.setSpacing(4)
         record_row = QHBoxLayout()
         record_row.setSpacing(8)
-        self.btn_record = QPushButton("开始记录 F6")
+        self.btn_record = QPushButton("开始记录")
         self.btn_record.setCursor(Qt.PointingHandCursor)
         self.btn_record.clicked.connect(self._btn_record_clicked)
         # 批处理中冻结：开始记录按钮 + 记录卡（与侧栏自动下载开关一致）
@@ -776,8 +774,13 @@ class PageFastSave(QWidget):
         self.chk_new_record = QCheckBox("随机记录名")
         self.chk_new_record.setStyleSheet("background: transparent;")
         record_row.addWidget(self.chk_new_record)
-        self.btn_record.setFixedHeight(32)
+        self.btn_record.setFixedHeight(27)
         record_row.addWidget(self.btn_record)
+        self.record_key = QLabel(hkmap.label("record"))
+        self.record_key.setObjectName("HomeTitle")
+        record_row.addWidget(self.record_key)
+        self.record_link = ShortcutLink("record", self.record_key)
+        record_row.addWidget(self.record_link)
         panel_layout.addLayout(record_row)
         line = QFrame()
         line.setObjectName("HomeRule")
@@ -831,13 +834,15 @@ class PageFastSave(QWidget):
         self.mkdir_name.setPlaceholderText("默认 Grok")
         self.mkdir_name.setToolTip("未选中项目时，按 F9 使用此名称新建文件夹")
         mkdir_box.addStretch()
-        for hotkey, field in (("F8", self._hint("选中文件夹，顺序新建")), ("F9", self.mkdir_name)):
+        self._folder_badges = {}
+        for hotkey, field in (("seq", self._hint("选中文件夹，顺序新建")), ("folder", self.mkdir_name)):
             folder_row = QHBoxLayout()
-            key = QLabel(hotkey)
+            key = self._folder_badges[hotkey] = QLabel(hkmap.label(hotkey))
             key.setObjectName("FastKey")
             key.setAlignment(Qt.AlignCenter)
-            key.setFixedWidth(44)
+            key.setMinimumWidth(44)
             folder_row.addWidget(key)
+            shortcut_link.bind_label(key, hotkey)
             folder_row.addWidget(field, 1)
             mkdir_box.addLayout(folder_row)
 
@@ -966,6 +971,7 @@ class PageFastSave(QWidget):
         self._register_txt_hotkey(announce=False, quiet=True)
         self._register_folder_hotkeys()
         self._style_fast_page()
+        self.refresh_shortcuts()
         theme.changed.connect(self._apply_theme)
 
         # 保存目录由「关于」弹窗统一管理，页面 UI 隐藏
@@ -1423,7 +1429,7 @@ class PageFastSave(QWidget):
     # 速存文本
     # ────────────────────────────────────────
     def _current_txt_key(self) -> str:
-        return "F4"
+        return hkmap.current["text"]
 
     def _retry_hotkey_later(self, fn, attempt: int, tag: str) -> bool:
         """RegisterHotKey 失败后延迟再试。attempt 是刚刚失败的那一次（从 0 起）。"""
@@ -1445,9 +1451,10 @@ class PageFastSave(QWidget):
         if getattr(self, "_hotkey_registered_key", None) == key:
             return True
         self._unregister_txt_hotkey()
-        vk = VK_CODE.get(key, VK_CODE["F4"])
+        if not key:
+            return False
         try:
-            ok, err = _win_register_hotkey(self._hotkey_id, vk)
+            ok, err = hkmap.register(_win_register_hotkey, self._hotkey_id, "text")
         except Exception as e:
             msg = f"❌ 注册热键 {key} 异常：{e}"
             if quiet:
@@ -2006,8 +2013,7 @@ class PageFastSave(QWidget):
             n += 1
 
     def _current_mkdir_key(self) -> str:
-        """当前顺序新建所选热键（仅 F8）。"""
-        return "F8"
+        return hkmap.current["seq"]
 
     def _register_mkdir_seq(self, announce: bool = True, _attempt: int = 0) -> bool:
         """注册（或按所选键重注册）顺序新建热键。
@@ -2025,7 +2031,9 @@ class PageFastSave(QWidget):
             return True
         _win_unregister_hotkey(self._mkdir_hotkey_id)
         try:
-            ok, err = _win_register_hotkey(self._mkdir_hotkey_id, VK_CODE[seq_key])
+            if not seq_key:
+                return False
+            ok, err = hkmap.register(_win_register_hotkey, self._mkdir_hotkey_id, "seq")
         except Exception:
             ok, err = False, -1
         if not ok:
@@ -2062,14 +2070,14 @@ class PageFastSave(QWidget):
         if self._closing:
             return
         seq_key = self._current_mkdir_key()
-        if not self._register_mkdir_seq(announce=False):
+        if seq_key and not self._register_mkdir_seq(announce=False):
             self._runlog_once(f"mkdir_seq_fail:{seq_key}",
                               f"❌ 注册 {seq_key} 热键失败，可能被其他程序占用，稍后重试")
 
         # F8 注册失败时仍单独尝试 F9。
         _win_unregister_hotkey(self._mkdir_direct_id)
         try:
-            ok9, _ = _win_register_hotkey(self._mkdir_direct_id, VK_CODE["F9"])
+            ok9, _ = hkmap.register(_win_register_hotkey, self._mkdir_direct_id, "folder")
         except Exception:
             ok9 = False
         self._mkdir_direct_registered = bool(ok9)
@@ -2079,7 +2087,8 @@ class PageFastSave(QWidget):
             )
             QCoreApplication.instance().installNativeEventFilter(self._mkdir_direct_filter)
         if not ok9:
-            self._runlog_once("mkdir_direct_fail:F9", "⚠️ 速建文件夹：F9 注册失败（可能被占用）")
+            if hkmap.current["folder"]:
+                self._runlog_once("mkdir_direct_fail", f"速建文件夹：{hkmap.label('folder')} 注册失败")
 
     def _register_recording_hotkey(self, _attempt: int = 0):
         """注册 F6 全局热键：按下切换记录模式。"""
@@ -2087,7 +2096,10 @@ class PageFastSave(QWidget):
             return False
         _win_unregister_hotkey(self._recording_hotkey_id)
         try:
-            ok, err = _win_register_hotkey(self._recording_hotkey_id, VK_CODE["F6"], 0x4000)  # MOD_NOREPEAT
+            if not hkmap.current["record"]:
+                self._recording_hotkey_registered = False
+                return False
+            ok, err = hkmap.register(_win_register_hotkey, self._recording_hotkey_id, "record")
         except Exception:
             ok, err = False, -1
         if not ok:
@@ -2123,6 +2135,17 @@ class PageFastSave(QWidget):
         self._mkdir_hotkey_key = None
         self._mkdir_direct_registered = False
 
+    def refresh_shortcuts(self):
+        self._text_badge.setText(hkmap.label("text"))
+        self._sc_manual.setKey(QKeySequence(hkmap.current["text"]))
+        for action, badge in self._folder_badges.items():
+            badge.setText(hkmap.label(action))
+        self.mkdir_name.setAccessibleName(hkmap.label("folder")+" 新建文件夹名称")
+        self.mkdir_name.setToolTip("未选中项目时，使用此名称新建文件夹")
+        self.record_key.setText(hkmap.label("record"))
+        self.record_empty.setText("开始记录，停止后在这里查看" if not hkmap.shortcut("record")
+                                  else f"按 {hkmap.label('record')} 开始记录，停止后在这里查看")
+
     def hotkey_inventory(self):
         """配置页清单：速存相关全局热键及当前占用状态。"""
         def row(name, key, state):
@@ -2133,17 +2156,18 @@ class PageFastSave(QWidget):
         txt_st = "ok" if self._hotkey_registered_key == txt_key else "busy"
         rows.append(row("速存文本", txt_key, txt_st))
         rec_st = "ok" if getattr(self, "_recording_hotkey_registered", False) else "busy"
-        rows.append(dict(row("记录 / 批处理中止", "F6", rec_st), group="下载助手"))
+        rows.append(dict(row("记录 / 批处理中止", hkmap.current["record"], rec_st), group="下载助手"))
         mk = self._current_mkdir_key()
         rows.append(row("顺序新建文件夹", mk, "ok" if self._mkdir_hotkey_registered else "busy"))
-        rows.append(row("直接新建文件夹", "F9", "ok" if self._mkdir_direct_registered else "busy"))
+        rows.append(row("直接新建文件夹", hkmap.current["folder"], "ok" if self._mkdir_direct_registered else "busy"))
         return rows
 
     def rebind_hotkeys(self):
         """注销后重新注册常用热键。返回 [(名称, 按键, 成功), ...]。"""
         out = []
+        self.refresh_shortcuts()
         ok_f6 = bool(self._register_recording_hotkey())
-        out.append(("记录 / 批处理中止", "F6", ok_f6))
+        out.append(("记录 / 批处理中止", hkmap.current["record"], ok_f6))
         self._hotkey_registered_key = None
         ok = self._register_txt_hotkey(announce=False, quiet=True)
         out.append(("速存文本", self._current_txt_key(), bool(ok)))
@@ -2151,7 +2175,7 @@ class PageFastSave(QWidget):
         self._mkdir_hotkey_key = None
         self._register_folder_hotkeys()
         out.append(("顺序新建文件夹", self._current_mkdir_key(), self._mkdir_hotkey_registered))
-        out.append(("直接新建文件夹", "F9", self._mkdir_direct_registered))
+        out.append(("直接新建文件夹", hkmap.current["folder"], self._mkdir_direct_registered))
         return out
 
     # ────────────────────────────────────────
@@ -2378,7 +2402,7 @@ class PageFastSave(QWidget):
 
     def mkdir_direct_create(self):
         """F9 触发：按指定名称新建文件夹（默认 Grok）。"""
-        self._mkdir_direct_create(self.mkdir_name, "Grok", "F9")
+        self._mkdir_direct_create(self.mkdir_name, "Grok", hkmap.label("folder"))
 
     def _mkdir_direct_create(self, name_edit, default_name: str, key_label: str):
         """在当前资源管理器活动标签内，仅当未选中任何项时，
@@ -2502,17 +2526,19 @@ class PageFastSave(QWidget):
             bg, fg, bd = "#64748B", "#E2E8F0", "#475569"
             hover = bg
         else:
-            bg, fg, bd = "#f5982c", "#321b04", "#dd821d"
-            hover = "#ffb95f"
+            bg, fg, bd = "#ffa43a", "#321b04", "transparent"
+            hover = "#ffb253"
         self.btn_record.setStyleSheet(
             f"QPushButton{{background:{bg};color:{fg};"
             f"border:1px solid {bd};border-radius:6px;"
-            f"padding:6px 10px;font-size:12px;font-weight:bold;}}"
+            f"padding:0 10px;font-size:13px;font-weight:500;}}"
             f"QPushButton:hover{{background:{hover};}}"
             f"QPushButton:disabled{{background:{bg};color:{fg};border:1px solid {bd};}}"
         )
 
-    _RECORD_UI_FROZEN_TIP = "批处理进行中 · 暂不可用（中止请按 F6）"
+    @property
+    def _RECORD_UI_FROZEN_TIP(self):
+        return "批处理进行中 · 暂不可用" + ("（中止请按 " + hkmap.shortcut("record") + "）" if hkmap.shortcut("record") else "")
 
     def set_record_btn_frozen(self, frozen: bool):
         """批处理进行中：冻结「开始记录 F6」与记录卡（禁止点进记录/再开批处理；F6 热键仍可中止）。"""
@@ -2522,6 +2548,7 @@ class PageFastSave(QWidget):
         if btn_was == frozen and cards_was == frozen:
             return
         self._record_btn_frozen = frozen
+        self.record_link.setEnabled(not frozen)
         self._record_cards_frozen = frozen
 
         btn = getattr(self, "btn_record", None)
@@ -2529,7 +2556,7 @@ class PageFastSave(QWidget):
             if frozen:
                 btn.setEnabled(False)
                 btn.setCursor(Qt.ForbiddenCursor)
-                btn.setToolTip("批处理进行中 · 记录模式暂不可用（中止请按 F6）")
+                btn.setToolTip(self._RECORD_UI_FROZEN_TIP)
                 self._restyle_record_btn("frozen")
             else:
                 btn.setEnabled(True)
@@ -2864,7 +2891,6 @@ class PageFastSave(QWidget):
                 return True
             except Exception as e:
                 log.exception("运行记录保存失败 path=%s", path)
-                from PyQt5.QtWidgets import QMessageBox
                 message_box_warn(dlg, "保存失败", str(e))
                 return False
 
@@ -3037,7 +3063,6 @@ class PageFastSave(QWidget):
                 log.exception("批处理创建视频页失败")
             pv = getattr(mw, "page_douyin", None)
         if pv is None or not hasattr(pv, "start_batch_from_file"):
-            from PyQt5.QtWidgets import QMessageBox
             message_box_info(self, "提示", "未找到自动下载引擎，请确认程序已完整启动")
             return
         # 先切到下载助手的视频分页，便于日志可见；混链后续会再切到图集等
@@ -3080,7 +3105,8 @@ class PageFastSave(QWidget):
         self._record_count = 0
         self._record_base_count = 0
         self._recording = True
-        self.btn_record.setText("停止记录 F6")
+        self.btn_record.setText("停止记录")
+        self.record_link.setEnabled(False)
         self._restyle_record_btn("recording")
         # 全文件防重复：启动时载入文件内全部已有行（新建空文件则为空集）
         self._record_seen = self._load_record_seen(self._record_file)
@@ -3216,7 +3242,8 @@ class PageFastSave(QWidget):
         self._recording = False
         self._record_seen = set()
         try:
-            self.btn_record.setText("开始记录 F6")
+            self.btn_record.setText("开始记录")
+            self.record_link.setEnabled(not self._record_btn_frozen)
             self._restyle_record_btn("idle")
             self._record_scroll.setEnabled(True)
             self._record_status(f"上次新增 {self._record_count} 条", self._record_file)

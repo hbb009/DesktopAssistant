@@ -119,6 +119,21 @@ class HomeTests(unittest.TestCase):
         self.assertEqual(h.failures._shown, 1)
         self.assertEqual(scroll.value(), 0)
 
+    def test_priority_preserves_running_and_remaining_order(self):
+        for line in ("A", "B", "C", "D"):
+            self.store.enqueue("youtube", line)
+        self.win._pre_dl_current_url = "A"
+        self.home.refresh()
+        self.assertEqual(self.home.table.horizontalHeader().visualIndex(5), 2)
+        self.home.row_action(self.home.rows.index(2, 5))
+        self.assertEqual(self.home.rows.lines, ["C", "A", "B", "D"])
+        self.assertEqual(self.win._pre_dl_current_url, "A")
+        self.home.row_action(self.home.rows.index(1, 5))
+        self.assertEqual(self.store.peek_next(), ("youtube", "C"))
+        self.assertEqual(PreDownloadStore().items, self.store.items)
+        self.store.remove_match("youtube", "A")
+        self.assertEqual(self.store.peek_next(), ("youtube", "C"))
+
     def test_flat_queue_follows_store_order(self):
         home = self.home
         self.assertIsNone(home.findChild(QWidget, "QueueTabs"))

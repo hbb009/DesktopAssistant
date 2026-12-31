@@ -471,10 +471,12 @@ class PageOverview(QWidget):
         buttons.setContentsMargins(2, 2, 2, 2)
         buttons.setSpacing(2)
         for index, (name, icon) in enumerate((
+            ("热键设置", "keyboard"),
             ("系统状态", "history"), ("工具设置", "options"), ("保存下载", "folder"),
             ("模型组件", "text"),
         )):
-            tint = "#2785ed" if icon == "options" else None
+            index = (index - 1) % 5
+            tint = "#ef9226" if icon == "keyboard" else ("#2785ed" if icon == "options" else None)
             btn = SegmentButton(QIcon(tool_icon(icon, 16, tint=tint)), name)
             btn.setAccessibleName(name)
             btn.setCheckable(True)
@@ -484,7 +486,7 @@ class PageOverview(QWidget):
             btn.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             self._tabs.addButton(btn, index)
             buttons.addWidget(btn, 1)
-        strip.setMaximumWidth(440)
+        strip.setMaximumWidth(548)
         outer.addWidget(strip)
 
         scroll = QScrollArea(self)
@@ -746,6 +748,10 @@ class PageOverview(QWidget):
                 glyph.setPixmap(tool_icon(kind, 18))
                 glyph.setFixedSize(18, 18)
                 line.insertWidget(0, glyph)
+        from pages.hotkey_settings import HotkeySettings
+        self.hotkeys = HotkeySettings()
+        self.hotkeys.hide()
+        outer.addWidget(self.hotkeys, 1)
         self._tabs.buttonClicked[int].connect(self._select_tab)
         self._select_tab(0)
 
@@ -768,6 +774,10 @@ class PageOverview(QWidget):
         bar = self._scroll.verticalScrollBar()
         self._positions[self._current] = bar.value()
         self._current = index
+        self._scroll.setVisible(index != 4)
+        if index != 4:
+            self.hotkeys.clear_origin()
+        self.hotkeys.setVisible(index == 4)
         if index == 3:
             self.about_section._refresh_all_component_status()
         self._tabs.button(index).setChecked(True)
@@ -999,6 +1009,7 @@ class PageOverview(QWidget):
     # ---------------- 主窗口对接（设置卡） ----------------
     def set_main_window(self, mw):
         """主窗口注入：设置卡需要读写 _user_prefs / 缩放 / 导出导入。"""
+        self.hotkeys.host = mw
         if getattr(self, "settings_section", None) is not None:
             self.settings_section.set_main_window(mw)
         about = getattr(self, "about_section", None)
@@ -1007,6 +1018,8 @@ class PageOverview(QWidget):
 
     def relayout_columns(self):
         """热键占用等异步内容填入后，按新 sizeHint 重切两列高度。"""
+        if self._current == 4:
+            return
         row = self._rows[self._current]
         if row is None:
             return

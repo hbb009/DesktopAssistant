@@ -22,6 +22,8 @@ page_paste.py  —  粘贴助手（提示词仓库）
   · 右键卡片：删除
 """
 
+from utils import hotkey_map as hkmap
+from pages.hotkey_settings import ShortcutLink
 import os
 import re
 import sys
@@ -152,7 +154,6 @@ _MOD_ALT = 0x0001
 _MOD_CONTROL = 0x0002
 _MOD_NOREPEAT = 0x4000
 _PASTE_HK_MODS = _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT
-_PASTE_HK_KEY_LABELS = {1: "Ctrl+Alt+1", 2: "Ctrl+Alt+2", 3: "Ctrl+Alt+3"}
 # 用法和快捷键在同一行显示。
 _ASSIST_BTN_TEXT = {
     1: ("加入", "追加到末尾"),
@@ -1953,13 +1954,13 @@ class PagePaste(QWidget):
         caption = QLabel("剪贴板记录")
         caption.setStyleSheet("font-size:16px;font-weight:600;background:transparent;border:none;")
         owner_row.addWidget(caption, 1)
-        self.capture_switch = ToolSwitch("记录复制的文本和 F7 选区", on_color="#FACC15")
+        self.capture_switch = ToolSwitch("记录复制的文本和选区内容", on_color="#FACC15")
         owner_row.addWidget(self.capture_switch)
         options.addLayout(owner_row)
         self.capture_rule = QFrame()
         self.capture_rule.setFixedHeight(1)
         options.addWidget(self.capture_rule)
-        self.capture_hint = QLabel("开启后，自动记录复制的文本和 F7 选区。点击右侧记录可复制原文。")
+        self.capture_hint = QLabel("开启后，自动记录复制的文本和选区内容。点击右侧记录可复制原文。")
         self.capture_hint.setWordWrap(True)
         self.capture_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         options.addWidget(self.capture_hint)
@@ -2036,7 +2037,7 @@ class PagePaste(QWidget):
             self.inp_content.setSizeAdjustPolicy(QAbstractScrollArea.AdjustIgnored)
         except Exception:
             pass
-        # 去掉文档默认内边距，与主题行 QLineEdit 共用同一套 QSS padding，首字左对齐
+        # 主题行有 10px 内边距和 QLineEdit 自带的 2px 留白，正文统一从 12px 起笔
         try:
             self.inp_content.document().setDocumentMargin(0)
         except Exception:
@@ -2119,6 +2120,8 @@ class PagePaste(QWidget):
         self.lbl_assist_title = QLabel("辅助粘贴")
         self.lbl_assist_title.setObjectName("PasteAssistTitle")
         head_l.addWidget(self.lbl_assist_title, 1)
+        shortcut_link = ShortcutLink("paste1")
+        head_l.addWidget(shortcut_link)
         self.btn_assist_watch = _AssistWatchButton()
         self.btn_assist_watch.toggled.connect(self._on_assist_watch_toggled)
         head_l.addWidget(self.btn_assist_watch, 0, Qt.AlignVCenter)
@@ -2138,9 +2141,10 @@ class PagePaste(QWidget):
         lay.addWidget(head)
 
         self._assist_btns = []
+        self._assist_keys = []
         for op in (1, 2, 3):
             action, detail = _ASSIST_BTN_TEXT[op]
-            btn = QPushButton(f"{action}  {_PASTE_HK_KEY_LABELS[op]}   {detail}")
+            btn = QPushButton(f"{action}   {detail}")
             btn.setObjectName("PasteAssistBtn")
             btn.setFixedHeight(30)
             btn.setToolTip("接到剪贴板末尾，无空行时自动换行" if op == 1 else detail)
@@ -2149,7 +2153,16 @@ class PagePaste(QWidget):
             btn.setFocusPolicy(Qt.NoFocus)
             btn.clicked.connect(lambda _=False, n=op: self._on_clip_hotkey(n))
             self._assist_btns.append(btn)
-            lay.addWidget(btn)
+            row = QHBoxLayout()
+            row.setSpacing(5)
+            row.addWidget(btn, 1)
+            shortcut = "paste" + str(op)
+            key = QLabel(hkmap.label(shortcut))
+            key.setAlignment(Qt.AlignCenter)
+            self._assist_keys.append(key)
+            row.addWidget(key)
+            shortcut_link.bind_label(key, shortcut)
+            lay.addLayout(row)
 
         self._restyle_assist_panel()
         self._set_assist_ops_enabled(False)
@@ -2198,6 +2211,7 @@ class PagePaste(QWidget):
         self._apply_entry_title_style()
         self._set_assist_ops_enabled(True)
         self._bind_hotkeys()
+        hkmap.sync_extra(self)
         mw = self._main_window()
         if mw is not None and hasattr(mw, "set_assist_watch_lock"):
             try:
@@ -2212,6 +2226,7 @@ class PagePaste(QWidget):
             return
         snap = getattr(self, "_assist_watch_snap", None) or {}
         self._assist_watch = False
+        hkmap.sync_extra(self)
         self._clear_assist_history()
         self._set_assist_ops_enabled(False)
         self._unbind_hotkeys(keep_filter=True)
@@ -2710,7 +2725,7 @@ class PagePaste(QWidget):
             return
         content_w.setStyleSheet(
             f"QTextEdit#PasteContentEdit{{background:transparent;border:none;"
-            "border-radius:0;padding:4px 9px;"
+            "border-radius:0;padding:4px 10px 4px 12px;"
             f"color:{tk('text')};font-size:14px;}}"
             "QTextEdit#PasteContentEdit QScrollBar:horizontal{background:transparent;height:7px;margin:0;}"
             "QTextEdit#PasteContentEdit QScrollBar::handle:horizontal{background:#8994a6;border-radius:3px;min-width:26px;}"
@@ -2961,14 +2976,16 @@ class PagePaste(QWidget):
         bound = []
         all_ok = True
         for hid, vk, _op in _PASTE_HK_SPEC:
-            ok, err = _win_register_hotkey(hid, vk, mods)
+            if not hkmap.current[f"paste{_op}"]:
+                continue
+            ok, err = hkmap.register(_win_register_hotkey, hid, f"paste{_op}")
             if ok:
                 bound.append(hid)
                 continue
             all_ok = False
             log.warning("粘贴助手热键注册失败 id=0x%X winerr=%s", hid, err)
         self._hotkey_bound_ids = tuple(bound)
-        self._hotkeys_ok = bool(bound) and all_ok
+        self._hotkeys_ok = all_ok
         if bound and self._hotkey_filter is None:
             self._hotkey_bridge = _PasteHotkeyBridge(self)
             self._hotkey_bridge.fired.connect(self._on_clip_hotkey)
@@ -2999,21 +3016,23 @@ class PagePaste(QWidget):
         else:
             st = "ok" if self._hotkeys_ok else "busy"
         return [
-            {"group": "粘贴助手", "name": "选中加入复制", "key": _PASTE_HK_KEY_LABELS[1], "state": st},
-            {"group": "粘贴助手", "name": "从复制减去选中", "key": _PASTE_HK_KEY_LABELS[2], "state": st},
-            {"group": "粘贴助手", "name": "复制与选中互换", "key": _PASTE_HK_KEY_LABELS[3], "state": st},
+            {"group": "粘贴助手", "name": "选中加入复制", "key": hkmap.label('paste'+str(1)), "state": st},
+            {"group": "粘贴助手", "name": "从复制减去选中", "key": hkmap.label('paste'+str(2)), "state": st},
+            {"group": "粘贴助手", "name": "复制与选中互换", "key": hkmap.label('paste'+str(3)), "state": st},
         ]
 
     def rebind_hotkeys(self):
+        for op, label in enumerate(self._assist_keys, 1):
+            label.setText(hkmap.label("paste" + str(op)))
         if not getattr(self, "_assist_watch", False):
             self._unbind_hotkeys(keep_filter=True)
             ok = False
         else:
             ok = bool(self._bind_hotkeys())
         return [
-            ("选中加入复制", _PASTE_HK_KEY_LABELS[1], ok),
-            ("从复制减去选中", _PASTE_HK_KEY_LABELS[2], ok),
-            ("复制与选中互换", _PASTE_HK_KEY_LABELS[3], ok),
+            ("选中加入复制", hkmap.label('paste'+str(1)), ok),
+            ("从复制减去选中", hkmap.label('paste'+str(2)), ok),
+            ("复制与选中互换", hkmap.label('paste'+str(3)), ok),
         ]
 
     def shutdown(self):

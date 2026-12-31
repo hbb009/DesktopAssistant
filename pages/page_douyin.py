@@ -14,7 +14,7 @@
 #       阉割了 images[i].video，6 格全被当成静图。现 A/B/C 并发，合并每格视频轨，
 #       有真实视频流的格子产出「视频」卡，纯静图仍为「图片」卡。
 
-from styles.action_buttons import mark_action
+from styles.action_buttons import compact_folder_button, mark_action
 import warnings, urllib3
 warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
 
@@ -2969,7 +2969,7 @@ class PageDouyin(QWidget):
         for b in (self.btn_all, self.btn_none, self.btn_dl_sel):
             b.setEnabled(False)
         self.btn_dl_sel.setMinimumWidth(84)
-        self.btn_open_dir.setMinimumWidth(84)
+        compact_folder_button(self.btn_open_dir)
         self.btn_open_dir.setEnabled(True)
         self.btn_all.clicked.connect(self._select_all)
         self.btn_none.clicked.connect(self._deselect_all)

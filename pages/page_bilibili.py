@@ -5,7 +5,7 @@
 # 说明：抖音页走自研 HTTP 解析；B站与 YouTube 一样走 yt-dlp 官方提取器
 #       （BiliBili / Bangumi 等）。只下载公开稿件。
 
-from styles.action_buttons import mark_action
+from styles.action_buttons import compact_folder_button, mark_action
 from utils import download_media as dm
 import os
 import re
@@ -1749,7 +1749,7 @@ class PageBilibili(QWidget):
         for b in (self.btn_all, self.btn_none, self.btn_dl_sel):
             b.setEnabled(False)
         self.btn_dl_sel.setMinimumWidth(84)
-        self.btn_open_dir.setMinimumWidth(84)
+        compact_folder_button(self.btn_open_dir)
         self.btn_open_dir.setEnabled(True)
         self.btn_all.clicked.connect(self._select_all)
         self.btn_none.clicked.connect(self._deselect_all)

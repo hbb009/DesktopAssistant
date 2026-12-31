@@ -32,9 +32,9 @@ _PREFS_VERSION = 1
 DEFAULT_SIDE_SECTIONS = (
     ("pinned", None, ("quick_input", "download", "fast", "shot", "region_rec")),
     ("assistant", "助手 · 主手脚", (
-        "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit", "google_translate", "custom_keys",
+        "boot", "paste", "img_proc", "media", "points", "ratio", "text_edit", "custom_keys",
     )),
-    ("tool", "工具 · 小偏门", ("yun", "tz_fx", "prompt", "sub_usage")),
+    ("tool", "工具 · 小偏门", ("google_translate", "yun", "tz_fx", "sub_usage", "prompt")),
 )
 DEFAULT_SIDE_ORDER = tuple(
     key
@@ -358,9 +358,9 @@ def default_prefs() -> Dict[str, Any]:
         "ui": {
             "theme": "dark",   # light | dark（默认深色）
             "scale": 1.0,      # 界面缩放：0.75 / 1.0 / 1.25 / 1.5
-            # 主窗口尺寸（逻辑像素；出厂默认 / 最小 960×776，可放大）
-            "window_w": 960,
-            "window_h": 776,
+            # 主窗口尺寸（逻辑像素；出厂默认 936×815，可放大）
+            "window_w": 936,
+            "window_h": 815,
             # 侧栏主菜单顺序（含分区槽位 @hdr:xxx；可拖拽改写，落盘到 user.txt）
             "side_order": list(DEFAULT_SIDE_ORDER),
             # 侧栏分区标题自定义（assistant / tool 等）；空则用出厂名

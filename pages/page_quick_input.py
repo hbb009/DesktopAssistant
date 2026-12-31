@@ -1,3 +1,5 @@
+from utils import hotkey_map as hkmap
+from pages.hotkey_settings import ShortcutLink
 from styles.action_buttons import mark_action
 import ctypes
 from pathlib import Path
@@ -740,15 +742,18 @@ class PageQuickInput(QWidget):
                 key.setObjectName("QuickKey")
                 key.setToolTip(tip)
                 key.setCursor(Qt.PointingHandCursor)
-                key.installEventFilter(self)
-                self._switch_by_label[key] = switch
+                if row is not header:
+                    key.installEventFilter(self)
+                    self._switch_by_label[key] = switch
                 host.layout().addWidget(key, 0, Qt.AlignCenter)
             row.addWidget(host, 0, Qt.AlignCenter)
             return name, switch
 
         self.system_switch_name, self.system_switch = add_switch(
-            header, "开启", "Alt＋· 开启跨应用输入", "Alt + ·")
+            header, "开启", hkmap.label("quick")+" 开启跨应用输入", hkmap.label("quick").replace("+"," + "))
         self.system_switch_name.setObjectName("QuickTitle")
+        self.quick_link = ShortcutLink("quick", self.system_shortcut)
+        header.addWidget(self.quick_link)
         header.addStretch(1)
         switches = []
         width_tips = {
@@ -876,10 +881,12 @@ class PageQuickInput(QWidget):
         self.status.setTextFormat(Qt.PlainText)
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addWidget(self.status, 1)
-        self.system_mode_label = QLabel("Alt＋· 开启跨应用输入")
+        self.system_mode_label = QLabel(hkmap.label("quick")+" 开启跨应用输入")
         self.set_system_mode(False)
         row.addWidget(self.system_mode_label)
         self.system_mode_label.setObjectName("SpellingMode")
+        self.system_mode_label.setCursor(Qt.PointingHandCursor)
+        self.system_mode_label.installEventFilter(self.quick_link)
         left.addLayout(row)
         divider = QFrame()
         divider.setObjectName("SpellingRule")
@@ -999,7 +1006,12 @@ class PageQuickInput(QWidget):
                 self._temporary_english = False
                 self._clear_english()
         self.system_switch.setChecked(active)
-        hint = "跨应用输入已开启 · Alt＋· 关闭" if active else "Alt＋· 开启跨应用输入"
+        self.refresh_shortcut_hint()
+
+    def refresh_shortcut_hint(self):
+        key = hkmap.label("quick")
+        self.system_shortcut.setText(key.replace("+"," + "))
+        hint = f"跨应用输入已开启 · {key} 关闭" if self._system_active else f"{key} 开启跨应用输入"
         self.system_switch.setToolTip(hint)
         for label, switch in self._switch_by_label.items():
             if switch is self.system_switch:

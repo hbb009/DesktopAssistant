@@ -1,4 +1,5 @@
 # ui_main.py — 主窗口：侧栏导航、主题、用户偏好、页面堆栈
+from utils import hotkey_map as hkmap
 import ctypes
 import os
 import re
@@ -12,19 +13,19 @@ from PyQt5.QtCore import (
     pyqtProperty, QEvent, QObject, QMimeData, pyqtSignal,
 )
 from PyQt5.QtGui import (
-    QIcon, QCursor, QDesktopServices, QFont, QFontMetrics, QPixmap, QColor, QPainter,
+    QIcon, QCursor, QDesktopServices, QFont, QFontMetrics, QColor, QPainter,
     QPen, QBrush, QLinearGradient, QRadialGradient, QPolygonF, QRegion,
     QStandardItem, QStandardItemModel,
 )
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-    QStackedWidget, QSizePolicy, QLabel, QFrame, QLineEdit, QAbstractButton,
+    QStackedWidget, QSizePolicy, QLabel, QFrame, QAbstractButton,
     QScrollArea, QTabBar, QStyle, QStyleOptionTab, QStyleOptionButton, QGraphicsOpacityEffect,
     QAbstractItemView,
 )
 
 from styles.style_all import (
-    theme, tk, sp, centered_baseline, CenteredTabBar, button_tab_qss, build_func_card_qss, restyle_all_func_cards,
+    theme, tk, sp, centered_baseline, _paint_segment, CenteredTabBar, button_tab_qss, build_func_card_qss, restyle_all_func_cards,
     apply_theme_palette, build_combo_qss, VERTICAL_SCROLLBAR_QSS,
     polish_combo_widgets,
     format_ui_scale, UI_SCALE_OPTIONS,
@@ -853,7 +854,7 @@ class TightPreDlTabBar(QTabBar):
     BADGE_MIN_W = 18
     BATCH_GAP = 4
     BATCH_MIN_W = 28
-    LEFT_BTN_W = 24  # 「防」开关（与侧栏「预」同尺寸）
+    LEFT_BTN_W = 24  # 「防」开关
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1319,11 +1320,73 @@ class SideNavScrollBtn(QAbstractButton):
         p.end()
 
 
+PRE_DOWNLOAD_COLOR = "#9564ec"
+
+
+class HeaderTitle(QLabel):
+    """用可见字形的中心对齐顶栏，忽略字体自带的上下留白。"""
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().windowText().color())
+        text = self.text()
+        rect = self.contentsRect()
+        painter.drawText(rect.left(), centered_baseline(painter.fontMetrics(), rect, text), text)
+        painter.end()
+
+
+class HeaderButton(QPushButton):
+    """按钮状态由主题绘制，图标与文字共享同一条水平中心线。"""
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.CE_PushButtonBevel, option, painter, self)
+        color = option.palette.buttonText().color()
+        if self.isCheckable() and self.isChecked() and self.isEnabled():
+            color = QColor(PRE_DOWNLOAD_COLOR)
+        _paint_segment(painter, self.rect(), option.text, option.icon, option.iconSize,
+                       color, gap=4)
+        painter.end()
+
+
+class HeaderPreDownload(HeaderButton):
+    """顶栏预下载开关。批处理期间保留选中状态并锁定。"""
+    def __init__(self):
+        super().__init__("预")
+        self.setObjectName("LinkIcon")
+        self.setAccessibleName("自动预下载")
+        self.setCheckable(True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet(f"""
+            QPushButton#LinkIcon, QPushButton#LinkIcon:hover {{
+                border-radius:17px; border:2px solid #9095a0;
+                background:rgba(134,139,150,24); color:#9095a0;
+            }}
+            QPushButton#LinkIcon:hover {{background:rgba(134,139,150,48);}}
+            QPushButton#LinkIcon:checked, QPushButton#LinkIcon:checked:hover {{
+                border:3px solid {PRE_DOWNLOAD_COLOR}; background:rgba(149,100,236,24);
+                color:{PRE_DOWNLOAD_COLOR}; font-weight:700;
+            }}
+            QPushButton#LinkIcon:checked:hover {{background:rgba(149,100,236,48);}}
+            QPushButton#LinkIcon:disabled, QPushButton#LinkIcon:checked:disabled {{
+                color:#9095a0; border:2px solid rgba(134,139,150,125); background:transparent;
+            }}
+        """)
+
+    def setFrozen(self, frozen):
+        self.setDisabled(frozen)
+        self.setCursor(Qt.ForbiddenCursor if frozen else Qt.PointingHandCursor)
+
+    def isFrozen(self):
+        return not self.isEnabled()
+
+
 class SidePreDlSlot(QAbstractButton):
     """正方形单字开关。
 
     开：描边方框 + 单字；关：灰色空框。点击切换，API 对齐 SideToggleSwitch。
-    配置按钮右侧用「预」；图集页签防重用「防」。
+    图集页签防重用「防」。
     挂到页签上之后，只有该子页是当前页时点击才切换；未打开时点击只进入该页。
     """
 
@@ -1386,7 +1449,7 @@ class SidePreDlSlot(QAbstractButton):
         return idx if idx >= 0 else None
 
     def _owner_tab_active(self) -> bool:
-        """未挂页签时始终可点（侧栏「预」）。挂上后只认当前子页。"""
+        """未挂页签时始终可点。挂上后只认当前子页。"""
         bar = getattr(self, "_gate_bar", None)
         if bar is None:
             return True
@@ -2013,13 +2076,6 @@ class MainWindow(GlassWindow):
                 led.indicatorChanged.connect(update_icon)
                 led.toggled.connect(update_icon)
                 update_icon(led.isChecked())
-        self.led_pre_dl = SidePreDlSlot(parent=self.side_wrap)
-        self.led_pre_dl.setToolTip(
-            "预下载\n"
-            "关：当前图集/视频下完后停止，不再开下一条\n"
-            "开：空闲时按队列自动处理（打开后先等 3 秒）\n"
-            "与「下载助手 → 预下载」开关同步"
-        )
         self.led_video_auto = None
         self.led_gallery_auto = None
         # 下载助手右侧「预N」角标（视频+音频+图集合计，0 条隐藏）
@@ -2056,7 +2112,7 @@ class MainWindow(GlassWindow):
             if self._page_enabled("gamebrain") else None
         )
         for _slot, _owner, _tip in (
-            (self.clip_owner_paste, "paste", "将复制的文本和 F7 选区记入粘贴助手的剪贴板"),
+            (self.clip_owner_paste, "paste", "将复制的文本和静默复制选区记入粘贴助手的剪贴板"),
             (self.clip_owner_gamebrain, "gamebrain", "剪贴板归属：游戏大脑"),
         ):
             if _slot is not None:
@@ -2171,7 +2227,7 @@ class MainWindow(GlassWindow):
         self._style_sidebar_extras()
         self._sync_nav_scroll_btns()
 
-        # 底栏：系统总览 + 「预」开关 + 主题切换 —— 固定在侧栏底部，不参与拖拽排序
+        # 底栏：系统总览 + 主题切换 —— 固定在侧栏底部，不参与拖拽排序
         foot = QHBoxLayout()
         foot.setContentsMargins(0, 4, 0, 0)
         foot.setSpacing(2)
@@ -2181,7 +2237,6 @@ class MainWindow(GlassWindow):
         self.btn_overview.setFlat(True)
         self.btn_overview.setStyleSheet("")
         self.btn_overview.setFocusPolicy(Qt.NoFocus)
-        self.btn_overview.setProperty("hasPreSlot", True)
         try:
             self.btn_overview.setIcon(paint_side_nav_icon("overview", 18))
             self.btn_overview.setIconSize(QSize(18, 18))
@@ -2213,7 +2268,6 @@ class MainWindow(GlassWindow):
             getattr(self, "led_quick", None),
             getattr(self, "led_fast", None),
             getattr(self, "led_shot", None),
-            getattr(self, "led_pre_dl", None),
             getattr(self, "led_region_rec", None),
         ):
             if _led is not None:
@@ -2242,98 +2296,39 @@ class MainWindow(GlassWindow):
         theme_h.setContentsMargins(0, 0, 0, 4)
         theme_h.setSpacing(6)
 
-        self.top_title = QLabel("系统总览")
+        self.top_title = HeaderTitle("系统总览")
         self.top_title.setObjectName("PageTitle")
         theme_h.addWidget(self.top_title, 0, Qt.AlignVCenter)
         theme_h.addStretch(1)
 
-        # 顶栏统一控件高度（搜索与右侧 1:1 按钮对齐；随缩放在 _apply_chrome_metrics 更新）
-        _hdr_h = sp(34)
-
-        # 顶栏搜索：胶囊外形，高度与右侧按钮一致
-        self.search_wrap = QWidget()
-        self.search_wrap.setObjectName("HeaderSearch")
-        self.search_wrap.setFixedHeight(_hdr_h)
-        self.search_wrap.setMinimumWidth(160)
-        self.search_wrap.setMaximumWidth(240)
-        self.search_wrap.setAttribute(Qt.WA_StyledBackground, True)
-        search_l = QHBoxLayout(self.search_wrap)
-        search_l.setContentsMargins(14, 0, 12, 0)
-        search_l.setSpacing(8)
-        self.search_edit = QLineEdit()
-        self.search_edit.setObjectName("HeaderSearchInput")
-        self.search_edit.setPlaceholderText("搜索更多有趣内容")
-        self.search_edit.setFrame(False)
-        self.search_edit.setClearButtonEnabled(False)
-        self.search_icon = QLabel("⌕")
-        self.search_icon.setObjectName("HeaderSearchIcon")
-        self.search_icon.setAlignment(Qt.AlignCenter)
-        self.search_icon.setFixedWidth(20)
-        search_l.addWidget(self.search_edit, 1)
-        search_l.addWidget(self.search_icon, 0)
-        theme_h.addWidget(self.search_wrap, 0, Qt.AlignVCenter)
-
-        # 兼容旧引用名
-        self.search_hint = self.search_wrap
-
-        self._header_link_btns = []
-
-        def add_link_text(text: str, url: str, wide: bool = False):
-            # 默认 1:1 方形；宽文案（如 Github）保持同高、略加宽
-            btn = QPushButton(text)
-            btn.setObjectName("LinkIcon")
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFlat(False)
-            if wide:
-                btn.setFixedHeight(_hdr_h)
-                btn.setMinimumWidth(max(_hdr_h, 72))
-                btn.setMaximumHeight(_hdr_h)
-                btn.setStyleSheet("QPushButton{padding: 0px 8px;}")
-            else:
-                btn.setFixedSize(_hdr_h, _hdr_h)
-                btn.setMinimumSize(_hdr_h, _hdr_h)
-                btn.setMaximumSize(_hdr_h, _hdr_h)
-            btn.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
-            theme_h.addWidget(btn, 0, Qt.AlignVCenter)
-            self._header_link_btns.append(btn)
-
-        add_link_text("B站", "https://www.bilibili.com/")
-        # 原「YT」改为 Github，承接系统总览「软件信息」里的仓库链接
-        add_link_text("Github", "https://github.com/hbb009", wide=True)
-        # 最右：时间图标 → 电子钟页（替换原 B 站空间猫标）
-        self.btn_clock = QPushButton()
-        self.btn_clock.setObjectName("LinkIcon")
-        self.btn_clock.setCursor(Qt.PointingHandCursor)
-        self.btn_clock.setFlat(False)
-        self.btn_clock.setFixedSize(_hdr_h, _hdr_h)
-        self.btn_clock.setToolTip("电子钟")
-        self.btn_clock.setFocusPolicy(Qt.NoFocus)
+        self.btn_github = HeaderButton("GitHub")
+        self.btn_github.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl("https://github.com/hbb009")))
+        self.btn_clock = HeaderButton("时钟")
         self.btn_clock.clicked.connect(self._goto_clock_page)
-        theme_h.addWidget(self.btn_clock, 0, Qt.AlignVCenter)
-        self._header_link_btns.append(self.btn_clock)
-        self._refresh_clock_header_icon()
-
-        # 闹钟右边：鼠标气泡开关。彩色=开（默认），灰色冻结=关。
-        self.btn_bubble = QPushButton()
-        self.btn_bubble.setObjectName("LinkIcon")
-        self.btn_bubble.setCursor(Qt.PointingHandCursor)
-        self.btn_bubble.setFlat(False)
-        self.btn_bubble.setFixedSize(_hdr_h, _hdr_h)
-        self.btn_bubble.setFocusPolicy(Qt.NoFocus)
-        # 不设 ToolTip：全程序已屏蔽悬停提示，且用户嫌鼠标提示碍事
+        self.btn_bubble = HeaderButton("泡泡")
         self.btn_bubble.clicked.connect(self._toggle_cursor_toast)
-        theme_h.addWidget(self.btn_bubble, 0, Qt.AlignVCenter)
-        self._header_link_btns.append(self.btn_bubble)
+        self.led_pre_dl = HeaderPreDownload()
+        self.led_pre_dl.setToolTip("自动预下载，与下载助手同步")
+        self._header_link_btns = (self.btn_github, self.btn_clock, self.btn_bubble, self.led_pre_dl)
+        for button in self._header_link_btns:
+            button.setObjectName("LinkIcon")
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setStyleSheet(button.styleSheet() +
+                                 "QPushButton#LinkIcon {font-size:13px; font-weight:600; padding:0;}")
+            theme_h.addWidget(button, 0, Qt.AlignVCenter)
         self.window_controls = TitleStrip(self)
         theme_h.addWidget(self.window_controls, 0, Qt.AlignVCenter)
         self._cursor_toast_on = True
         self._refresh_bubble_header_icon()
-        # 顶栏建完后再刷一次壳层尺寸（含搜索/外链）
+        # 顶栏建完后统一按钮尺寸与图标
         self._apply_chrome_metrics()
 
         content_layout.addWidget(self.theme_bar, 0)
         content_layout.addWidget(self.stack, 1)
         self.stack.currentChanged.connect(self._update_content_bottom_margin)
+        self.stack.currentChanged.connect(self._clear_shortcut_origin)
 
         # 兼容旧代码引用（隐藏顶栏）
         self.topbar = QWidget()
@@ -2383,6 +2378,8 @@ class MainWindow(GlassWindow):
 
         # F7「静默复制」：按侧栏复制归属推送前台选区（原游戏大脑「开工」热键改挂于此）
         # 开关存 clipboard_auto.silent_copy（默认开）；读档后 _apply_silent_copy_from_prefs 再对齐
+        from utils.hotkey_manager import HotkeyManager
+        self.hotkey_manager = HotkeyManager(self)
         self._silent_copy_on = True
         self._f7_sel_suppress = 0
         self._f7_sel_owner_snap = ""
@@ -2400,10 +2397,6 @@ class MainWindow(GlassWindow):
         )
         self._sel_capture.captured.connect(self._on_f7_selection_captured)
         self._sel_capture.failed.connect(self._on_f7_selection_failed)
-        try:
-            self._f7_hotkey.bind()
-        except Exception:
-            log.exception("注册 F7 静默复制热键失败")
 
         self._prefs_timer = QTimer(self)
         self._prefs_timer.setSingleShot(True)
@@ -2940,6 +2933,7 @@ class MainWindow(GlassWindow):
         """窗口已经显示：一次补一个热键页，避免再卡住第一帧。"""
         keys = getattr(self, "_deferred_page_keys", None) or []
         if not keys:
+            self.hotkey_manager.native.sync()
             log.info("热键页已在窗口显示后就绪")
             # 只排一次轻量异步重挂（不杀进程），不堵当前事件循环
             try:
@@ -3112,7 +3106,6 @@ class MainWindow(GlassWindow):
         try:
             btn.setIcon(paint_header_clock_icon(18, self._clock_icon_color()))
             btn.setIconSize(QSize(18, 18))
-            btn.setText("")
         except Exception:
             log.exception("刷新顶栏时钟图标失败")
 
@@ -3130,7 +3123,6 @@ class MainWindow(GlassWindow):
             btn.style().polish(btn)
             btn.setIcon(paint_header_bubble_icon(18, enabled=on))
             btn.setIconSize(QSize(18, 18))
-            btn.setText("")
         except Exception:
             log.exception("刷新顶栏气泡图标失败")
 
@@ -3281,7 +3273,7 @@ class MainWindow(GlassWindow):
             page.set_record_home_locked(True)
             for widget, _ in self._record_nav_states:
                 widget.setEnabled(False)
-            self.top_title.setText("下载助手 · 记录中（F6 停止）")
+            self.top_title.setText("下载助手 · 记录中" + (f"（{hkmap.shortcut('record')} 停止）" if hkmap.shortcut("record") else ""))
         except Exception:
             log.exception("无法锁定下载首页，停止本次记录")
             self.page_fast._stop_recording()
@@ -3646,7 +3638,6 @@ class MainWindow(GlassWindow):
 
         self._pre_dl_store = PreDownloadStore()
         self._failed_retry_url = ""
-        self._failed_retry_pasted = False
         self._pre_dl_auto_process = False  # 默认关；启动后从 user.txt 恢复
         self._pre_dl_running = False
         self._pre_dl_current_plat = ""
@@ -4221,27 +4212,19 @@ class MainWindow(GlassWindow):
         retry = bool(url and getattr(self, "_failed_retry_url", "") == url)
         self._failed_retry_url = ""
         if retry:
-            pasted = self._failed_retry_pasted
-            self._failed_retry_pasted = False
             try:
                 if user_cancelled or cancel_blocked:
-                    status = "已取消" if pasted else "已取消，记录已保留"
+                    status = "已取消，记录已保留"
                 elif not ok:
-                    if pasted:
-                        store.record_failure(url)
-                    status = "下载失败，已记入失败列表" if pasted else "下载失败，记录已保留"
+                    status = "下载失败，记录已保留"
+                elif store.remove_failure(url):
+                    self.page_download.page_failed.mark_completed(url)
+                    status = "下载成功，重新进入本页后隐藏"
                 else:
-                    # 剪贴板监听可能已经将刚复制的原文加入预下载。
-                    if pasted:
-                        store.remove_match(plat, url)
-                    if store.remove_failure(url):
-                        self.page_download.page_failed.mark_completed(url)
-                        status = "下载成功，重新进入本页后隐藏"
-                    else:
-                        status = "强制下载成功"
+                    status = "下载成功"
             except (OSError, UnicodeError):
-                log.exception("强制下载结果保存失败")
-                status = "已下载，请核对记录" if ok else "下载失败，未能保存失败记录"
+                log.exception("保存重试结果失败")
+                status = "已下载，请核对记录"
             self.page_download.page_failed.notice(status)
         elif store is not None:
             try:
@@ -4419,6 +4402,8 @@ class MainWindow(GlassWindow):
                     hk.unbind(keep_filter=True)
             except Exception:
                 log.exception("切换静默复制 F7 热键失败 on=%s", on)
+        if hasattr(self,"hotkey_manager"):
+            self.hotkey_manager.native.sync()
         if persist:
             try:
                 prefs = getattr(self, "_user_prefs", None)
@@ -4555,7 +4540,7 @@ class MainWindow(GlassWindow):
         return bool(getattr(self, "_pre_dl_auto_process", False))
 
     def _on_side_pre_dl_clicked(self):
-        """侧栏「系统总览」右侧开关 → 与下载助手预下载开关同一套状态。"""
+        """顶栏「预」开关 → 与下载助手预下载开关同一套状态。"""
         led = getattr(self, "led_pre_dl", None)
         on = bool(led.isChecked()) if led is not None else False
         self.set_pre_dl_auto_process_enabled(on)
@@ -4600,7 +4585,7 @@ class MainWindow(GlassWindow):
             if led is not None and bool(led.isChecked()) != bool(on):
                 led.setChecked(bool(on))
         except Exception:
-            log.exception("同步侧栏预下载开关失败")
+            log.exception("同步顶栏预下载开关失败")
         if persist:
             try:
                 prefs = getattr(self, "_user_prefs", None)
@@ -4687,34 +4672,26 @@ class MainWindow(GlassWindow):
         plat, url = item
         self._pre_dl_start(plat, url)
 
-    def retry_failed_download(self, url, *, pasted=False):
-        """失败行和粘贴框共用单条强制下载，不切换自动下载设置。"""
+    def retry_failed_download(self, url):
+        """重试失败记录，不切换自动下载设置。"""
         from utils.pre_download import PLATFORMS
         if getattr(self, "_data_restore_pending", False) or getattr(self, "_data_backup_worker", None) is not None:
             return "正在备份或恢复数据，请稍后重试"
         if self._is_any_download_busy() or self._pre_dl_paused_for_batch:
             return "有下载正在进行，请稍后重试"
-        if pasted:
-            from utils.pre_download_format import normalize_line
-            url = normalize_line(url)
-            if len(re.findall(r"https?://", url, re.I)) > 1:
-                return "一次只能强制下载一条链接"
-            if not self._extract_https_urls(url):
-                return "请粘贴包含 HTTPS 链接的分享内容"
-        elif url not in self._pre_dl_store.failed:
+        if url not in self._pre_dl_store.failed:
             return "这条记录已变更，请刷新"
         try:
             plat = self._detect_pre_download_platform(url)
-            if not plat and not pasted:
+            if not plat:
                 plat = self.page_douyin._batch_platform_for(url)
         except ValueError:
             return "链接格式无效，请核对原文"
         if plat not in PLATFORMS:
             return "未识别平台，请核对链接或白名单"
-        self._failed_retry_pasted = pasted
         self._failed_retry_url = url
         self._pre_dl_start(plat, url)
-        return "正在强制下载" if pasted else "正在重新下载"
+        return "正在重新下载"
 
     def _pre_dl_start(self, plat: str, url: str):
         """按平台启动一条下载（不依赖侧栏开关；静默后台，不跳转页面）。"""
@@ -4846,7 +4823,6 @@ class MainWindow(GlassWindow):
         for led in (
             getattr(self, "led_quick", None),
             getattr(self, "led_fast", None), getattr(self, "led_shot", None),
-            getattr(self, "led_pre_dl", None),
             getattr(self, "led_region_rec", None),
             getattr(self, "clip_owner_paste", None),
             getattr(self, "clip_owner_gamebrain", None),
@@ -4968,7 +4944,7 @@ class MainWindow(GlassWindow):
                 pass
 
     def _clip_nav_overlays(self):
-        """导航区内所有浮动层跟对应按钮一起裁切（底栏「预」除外）。"""
+        """导航区内所有浮动层跟对应按钮一起裁切。"""
         for overlay, btn in (
             (getattr(self, "led_quick", None), getattr(self, "btn_quick_input", None)),
             (getattr(self, "led_fast", None), getattr(self, "btn_fast", None)),
@@ -4990,12 +4966,11 @@ class MainWindow(GlassWindow):
             ("btn_quick_input", "led_quick"), ("btn_fast", "led_fast"),
             ("btn_shot", "led_shot"), ("btn_region_rec", "led_region_rec"),
             ("btn_paste", "clip_owner_paste"), ("btn_gamebrain", "clip_owner_gamebrain"),
-            ("btn_overview", "led_pre_dl"),
         ):
             btn = getattr(self, button_name, None)
             overlay = getattr(self, overlay_name, None)
             if btn is not None and overlay is not None:
-                self._align_nav_overlay(btn, overlay, 8 if button_name == "btn_overview" else margin_right)
+                self._align_nav_overlay(btn, overlay, margin_right)
         self._reposition_count_badge_pair(
             getattr(self, "badge_batch_download", None),
             getattr(self, "badge_pre_download", None),
@@ -5425,14 +5400,14 @@ class MainWindow(GlassWindow):
         return box.clickedButton() is btn_close
 
     def _set_pre_dl_ui_frozen(self, frozen: bool):
-        """批处理期间锁住预下载开关（侧栏「预」+ 下载助手），不改开关本身的开/关。"""
+        """批处理期间锁住预下载开关（顶栏「预」+ 下载助手），不改开关本身的开/关。"""
         frozen = bool(frozen)
         led = getattr(self, "led_pre_dl", None)
         if led is not None and hasattr(led, "setFrozen"):
             try:
                 led.setFrozen(frozen)
             except Exception:
-                log.exception("冻结侧栏预下载开关失败 frozen=%s", frozen)
+                log.exception("冻结顶栏预下载开关失败 frozen=%s", frozen)
         try:
             sw = getattr(getattr(self, "page_download", None), "sw_pre_dl_auto", None)
             if sw is not None and hasattr(sw, "setFrozen"):
@@ -5646,6 +5621,7 @@ class MainWindow(GlassWindow):
         # 低级键盘钩子必须在拆界面之前卸掉。aboutToQuit 里再卸就晚了，
         # 回调会打到正在销毁的 Qt 对象上。
         try:
+            self.hotkey_manager.native.release()
             system = getattr(self, "_quick_system", None)
             if system is not None:
                 system.release()
@@ -6132,8 +6108,6 @@ class MainWindow(GlassWindow):
                 sh.chk_copy.toggled,
                 sh.chk_hide.toggled,
                 sh.chk_detect_win.toggled,
-                sh.mod_group.buttonClicked,
-                sh.key_group.buttonClicked,
                 sh.fmt_group.buttonClicked,
             ):
                 try:
@@ -6252,6 +6226,7 @@ class MainWindow(GlassWindow):
             prefs["save_folder_mode"] = "flat"
             apply_public_save_base(prefs, this_machine_downloads_dir(), mkdir=False)
         self._user_prefs = prefs
+        self.hotkey_manager.load(prefs)
         try:
             from utils.photo_viewer_cfg import note_saved_auto_fit
             pv = prefs.get("photo_viewer") if isinstance(prefs, dict) else None
@@ -6666,25 +6641,10 @@ class MainWindow(GlassWindow):
             theme_btn.setFixedSize(n, n)
             theme_btn.setMinimumSize(n, n)
             theme_btn.setMaximumSize(n, n)
-        hdr = 34
-        if hasattr(self, "search_wrap") and self.search_wrap is not None:
-            self.search_wrap.setFixedHeight(hdr)
-            self.search_wrap.setMinimumWidth(160)
-        if hasattr(self, "search_icon") and self.search_icon is not None:
-            self.search_icon.setFixedWidth(20)
-        for btn in getattr(self, "_header_link_btns", []) or []:
-            # 宽文案按钮（如 Github）只锁高度，保留可读宽度
-            txt = (btn.text() or "").strip()
-            if len(txt) > 2:
-                btn.setFixedHeight(hdr)
-                btn.setMinimumHeight(hdr)
-                btn.setMaximumHeight(hdr)
-                btn.setMinimumWidth(max(hdr, 64))
-                btn.setMaximumWidth(16777215)
-            else:
-                btn.setFixedSize(hdr, hdr)
-                btn.setMinimumSize(hdr, hdr)
-                btn.setMaximumSize(hdr, hdr)
+        if hasattr(self, "top_title"):
+            self.top_title.setFixedHeight(34)
+        for btn in getattr(self, "_header_link_btns", ()):
+            btn.setFixedSize(34 if btn is self.led_pre_dl else 76, 34)
         try:
             self._refresh_clock_header_icon()
         except Exception:
@@ -6721,6 +6681,7 @@ class MainWindow(GlassWindow):
 
     def _release_global_hotkeys(self):
         """重启前先放掉本进程的 RegisterHotKey，避免新进程启动时撞上自己。"""
+        self.hotkey_manager.native.release()
         if self._quick_system:
             self._quick_system.release()
         pf = getattr(self, "page_fast", None)
@@ -6831,7 +6792,7 @@ class MainWindow(GlassWindow):
         """各页当前全局热键 + 就绪/占用/未启用。"""
         rows = []
         if self._quick_system:
-            rows.append({"group": "输入法", "name": "急速输入法", "key": "Alt＋·",
+            rows.append({"group": "输入法", "name": "急速输入法", "key": hkmap.current["quick"],
                          "state": "ok" if self._quick_system.bound else "busy"})
         for attr in ("page_fast", "page_shot", "page_region_rec", "page_paste", "page_custom_keys"):
             page = getattr(self, attr, None)
@@ -6851,7 +6812,7 @@ class MainWindow(GlassWindow):
         rows.append({
             "group": "剪贴板归属",
             "name": "静默复制",
-            "key": "F7",
+            "key": hkmap.current["silent"],
             "state": st,
             # 关于页热键卡：本行最右侧画开关
             "toggle": "silent_copy",
@@ -6862,8 +6823,9 @@ class MainWindow(GlassWindow):
     def rehang_hotkeys_soft(self):
         """仅按当前开关重注册热键：不杀进程、不 sleep，供启动/自动路径使用。"""
         rebound = []
+        self.hotkey_manager.native.bind()
         if self._quick_system:
-            rebound.append(("急速输入法", "Alt＋·", self._quick_system.bind()))
+            rebound.append(("急速输入法", hkmap.current["quick"], self._quick_system.bind()))
         for attr in ("page_fast", "page_shot", "page_region_rec", "page_paste", "page_custom_keys"):
             page = getattr(self, attr, None)
             fn = getattr(page, "rebind_hotkeys", None) if page is not None else None
@@ -6877,10 +6839,10 @@ class MainWindow(GlassWindow):
         if hk is not None and hasattr(hk, "bind") and self.is_silent_copy_enabled():
             try:
                 ok = bool(hk.bind())
-                rebound.append(("静默复制", "F7", ok))
+                rebound.append(("静默复制", hkmap.current["silent"], ok))
             except Exception:
                 log.exception("轻量重注册 F7 失败")
-                rebound.append(("静默复制", "F7", False))
+                rebound.append(("静默复制", hkmap.current["silent"], False))
         return {"killed": [], "rebound": rebound}
 
     def force_release_hotkeys(self, kill_siblings: bool = True):
@@ -7611,6 +7573,30 @@ class MainWindow(GlassWindow):
         """兼容旧调用：打开系统总览（原配置内容已并入该页）。"""
         self._goto_overview_page()
 
+    def _clear_shortcut_origin(self, *_):
+        overview = getattr(self, "page_overview", None)
+        if overview is not None and self.stack.currentWidget() is not overview:
+            overview.hotkeys.clear_origin()
+
+    def edit_shortcut(self, action):
+        """从实际显示的页面进入，返回时复用原页面，不触发默认页签和滚动重置。"""
+        source = self.stack.currentWidget()
+        if self._record_home_lock is not None or source is self.page_overview:
+            return
+        key = next((k for k, spec in _PAGE_LOADERS.items()
+                    if getattr(self, spec[2], None) is source), None)
+        if key is None:
+            return
+        self._goto_overview_page()
+        if self.stack.currentWidget() is self.page_overview:
+            self.page_overview._select_tab(4)
+            self.page_overview.hotkeys.focus_action(action, key, self._title_for(source))
+
+    def return_from_shortcuts(self, key):
+        source = getattr(self, _PAGE_LOADERS[key][2], None)
+        if source is not None and self.stack.indexOf(source) >= 0:
+            self._switch(self.stack.indexOf(source), self._btn_for_key(key))
+
     def _goto_overview_page(self):
         """打开底栏「系统总览」。"""
         if self._record_home_lock is not None:
@@ -7694,6 +7680,7 @@ class MainWindow(GlassWindow):
         """
         prefs = prefs if isinstance(prefs, dict) else default_prefs()
         self._user_prefs = prefs
+        self.hotkey_manager.load(prefs)
         ui_prefs = prefs.get("ui") or {}
 
         # 主题
@@ -7880,6 +7867,7 @@ class MainWindow(GlassWindow):
             self._apply_silent_copy_from_prefs(prefs)
         except Exception:
             log.exception("应用静默复制开关失败")
+        self.hotkey_manager.rebind()
         try:
             ca = prefs.get("clipboard_auto") if isinstance(prefs.get("clipboard_auto"), dict) else {}
             self._restore_paste_clipboard_history((ca or {}).get("history"))

@@ -472,6 +472,7 @@ class _AddModuleDialog(QDialog):
         self._value = QPlainTextEdit()
         self._value.setPlaceholderText("点选后写入左侧的英文内容")
         self._value.setFixedHeight(96)
+        self._value.document().setDocumentMargin(2)  # 对齐同表单 QLineEdit 的文字起点
         form = QFormLayout()
         form.addRow("名称", self._name)
         form.addRow("内容", self._value)

@@ -15,7 +15,7 @@ from PyQt5.QtWidgets import (
     QLayout, QAbstractScrollArea, QStyle, QRubberBand,
 )
 
-from pages.boot_inline import InlineForm, choose_path, edit_text
+from pages.boot_inline import InlineForm, choose_path, edit_text, add_icon_button, boot_button
 from styles.tool_widgets import tool_icon
 from styles.style_all import (
     PAGE_COLUMN_GAP, PAGE_ROW_GAP,
@@ -33,7 +33,7 @@ log = get_logger(__name__)
 _ICON_W = 108
 _ICON_H = 78
 _GLYPH = 40
-_PICK_BORDER = "#f0a542"
+_PICK_BORDER = "#3799fa"
 _MIME = "application/x-marks-ids"
 _DRAG_PX = 8
 _MONOGRAM = (
@@ -143,6 +143,10 @@ class _MarksModel(QAbstractListModel):
         return -1
 
 
+def _remove_rect(rect):
+    return QRect(rect.right() - 26, rect.top() + 6, 22, 22)
+
+
 class _MarksDelegate(QStyledItemDelegate):
     def __init__(self, page):
         super().__init__(page)
@@ -191,6 +195,14 @@ class _MarksDelegate(QStyledItemDelegate):
         painter.setPen(QColor(tk("text")))
         title = QFontMetrics(font).elidedText(index.data(Qt.DisplayRole) or "", Qt.ElideRight, title_rect.width())
         painter.drawText(title_rect, Qt.AlignHCenter | Qt.AlignVCenter, title)
+        boot = self.page._boot_for_sites
+        if boot and boot.marks is self.page:
+            hit = _remove_rect(option.rect)
+            if self.page.view.remove_hover == index.row():
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(240, 82, 75, 65))
+                painter.drawRoundedRect(hit, 5, 5)
+            boot.remove_icon.paint(painter, hit.adjusted(3, 3, -3, -3))
         painter.restore()
 
 
@@ -198,6 +210,8 @@ class _MarksView(QListView):
     def __init__(self, page):
         super().__init__(page)
         self.page = page
+        self.remove_hover = -1
+        self.remove_press = None
         self.hover_row = -1
         self._press = None
         self._press_pos = None
@@ -247,7 +261,13 @@ class _MarksView(QListView):
         painter.end()
 
     def mouseMoveEvent(self, event):
-        row = self.indexAt(event.pos()).row()
+        index = self.indexAt(event.pos())
+        row = index.row()
+        remove = row if self._over_remove(index, event.pos()) else -1
+        if remove != self.remove_hover:
+            self.remove_hover = remove
+            self.viewport().setCursor(Qt.PointingHandCursor if remove >= 0 else Qt.ArrowCursor)
+            self.viewport().update()
         if row != self.hover_row:
             self.hover_row = row
             self.viewport().update()
@@ -268,7 +288,14 @@ class _MarksView(QListView):
             return
         super().mouseMoveEvent(event)
 
+    def _over_remove(self, index, pos):
+        boot = self.page._boot_for_sites
+        return (boot and boot.marks is self.page and index.isValid()
+                and _remove_rect(self.visualRect(index)).contains(pos))
+
     def leaveEvent(self, event):
+        self.remove_hover = -1
+        self.viewport().unsetCursor()
         self.hover_row = -1
         self.viewport().update()
         super().leaveEvent(event)
@@ -277,6 +304,12 @@ class _MarksView(QListView):
         if event.button() != Qt.LeftButton:
             return
         index = self.indexAt(event.pos())
+        self.remove_press = None
+        if self._over_remove(index, event.pos()):
+            self.remove_press = index.data(_ROLE_ID)
+            self._press_pos = None
+            self._press = ""
+            return
         self._press_pos = event.pos()
         self._dragged = False
         self._toggle = False
@@ -306,6 +339,14 @@ class _MarksView(QListView):
             self.page._add_selected(ident)
 
     def mouseReleaseEvent(self, event):
+        if self.remove_press is not None:
+            ident, self.remove_press = self.remove_press, None
+            index = self.indexAt(event.pos())
+            if (event.button() == Qt.LeftButton and self._over_remove(index, event.pos())
+                    and index.data(_ROLE_ID) == ident):
+                self.page._commit_detail()
+                self.page._delete_ids([ident])
+            return
         banding = self._band_origin is not None
         self._hide_band()
         if banding:
@@ -372,7 +413,7 @@ class _MarksView(QListView):
         self._toggle = False
         self._hide_band()
         index = self.indexAt(event.pos())
-        if index.isValid():
+        if index.isValid() and not self._over_remove(index, event.pos()):
             self.page._activate(index.data(_ROLE_ID))
 
     def dragEnterEvent(self, event):
@@ -462,6 +503,7 @@ class _DetailPane(QWidget):
         inner.setSizeConstraint(QLayout.SetNoConstraint)
         self.body = QPlainTextEdit()
         self.body.setReadOnly(True)
+        self.body.setAccessibleName("选择摘要")
         self.body.setFrameShape(QFrame.NoFrame)
         self.body.setMinimumSize(0, 0)
         self.body.setLineWrapMode(QPlainTextEdit.WidgetWidth)
@@ -483,6 +525,7 @@ class _DetailPane(QWidget):
         self.ed_name = QLineEdit()
         self.ed_url = _UrlEdit()
         self.ed_note = QLineEdit()
+        self.ed_note.setPlaceholderText("添加备注")
         self.row_name, self.lbl_name = self._prefix_row("名称", self.ed_name)
         self.row_url, self.lbl_url = self._prefix_row("网址", self.ed_url)
         self.row_note, self.lbl_note = self._prefix_row("备注", self.ed_note)
@@ -531,6 +574,7 @@ class _DetailPane(QWidget):
         label.setFixedWidth(36)
         label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        editor.setAccessibleName(caption)
         editor.setMinimumWidth(0)
         editor_policy = QSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         editor_policy.setHeightForWidth(False)
@@ -587,7 +631,9 @@ class _DetailPane(QWidget):
             self.item_id = ident
             self.item_kind = "bookmark"
             self.lbl_url.setText("网址")
+            self.ed_url.setAccessibleName("网址")
             self.ed_url.setReadOnly(False)
+            self.ed_url.setPlaceholderText("输入网址")
             self.body.hide()
             self.form.show()
             self.row_name.show()
@@ -609,7 +655,8 @@ class _DetailPane(QWidget):
         self.lbl_place.hide()
         if kind in ("dirs", "apps", "favorite"):
             self.lbl_url.setText("路径")
-            self.ed_url.setReadOnly(True)
+            self.ed_url.setAccessibleName("路径")
+            self.ed_url.setPlaceholderText("输入完整路径")
 
 
 class _SitesHost(QWidget):
@@ -683,6 +730,7 @@ class _AddForm(InlineForm):
         self.ed_url = QLineEdit(url)
         self.ed_note = QPlainTextEdit()
         self.ed_note.setFixedHeight(72)
+        self.ed_note.document().setDocumentMargin(2)  # 对齐同表单 QLineEdit 的文字起点
         for label, widget in (("名称", self.ed_name), ("网址", self.ed_url), ("备注", self.ed_note)):
             layout.addWidget(QLabel(label))
             layout.addWidget(widget)
@@ -885,7 +933,7 @@ class PageMarks(QWidget):
 
     def _adopt_boot_sites_from_window(self) -> None:
         """开机员是晚建的。先点开本页时也要把它建出来，下面的网站区才有内容。"""
-        if self._adopting_sites:
+        if self._adopting_sites or (self._boot_for_sites and self._boot_for_sites.marks is self):
             return
         self._adopting_sites = True
         try:
@@ -912,13 +960,13 @@ class PageMarks(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(PAGE_ROW_GAP)
-        self.btn_add = self._button("添加", self._add)
+        self.btn_add = add_icon_button(QPushButton(), "添加网站", folder_style=True)
+        self.btn_add.clicked.connect(self._add)
         self.btn_folder = self._button("新建文件夹", self._new_folder)
         self.btn_rename = self._button("改名", self._rename)
         self.btn_delete = self._button("删除", self._delete)
         self.btn_open = self._button("打开选中", self._open_selected)
         mark_action(self.btn_open)
-        self.btn_chrome = self._button("Chrome 导入", self._import_chrome)
         self.btn_import = self._button("导入", self._import)
         self.btn_export = self._button("导出", self._export)
         self.lbl_status = _ElideLabel(_HINT)
@@ -945,7 +993,7 @@ class PageMarks(QWidget):
         search_row.setSpacing(6)
         search_row.addWidget(self.ed_search, 1)
         search_row.addSpacing(6)
-        for action in (self.btn_chrome, self.btn_import, self.btn_export):
+        for action in (self.btn_import, self.btn_export):
             search_row.addWidget(action)
         top.addLayout(search_row)
         actions = QHBoxLayout()
@@ -1027,17 +1075,15 @@ class PageMarks(QWidget):
         self.toolbar.layout().setSpacing(0)
         # 三行顶对齐，底部为网站所在位置保留一行，切换选中项时不改变高度。
         detail = self.detail
-        # 全局上下内边距各 6px，这里各减 2px，保留文字本身的高度。
         for field in (detail.ed_name, detail.ed_url, detail.ed_note):
-            field.setStyleSheet("QLineEdit { padding-top: 4px; padding-bottom: 4px; }")
-            field.ensurePolished()
-        height = detail.ed_name.sizeHint().height()
-        spacing = detail.form.layout().spacing()
-        margins = detail.form.parentWidget().layout().contentsMargins()
-        self.bottom.setFixedHeight(
-            3 * (height + spacing) + detail.lbl_place.fontMetrics().height()
-            + margins.top() + margins.bottom() + 2
-        )
+            field.setFixedHeight(29)
+            field.setStyleSheet("""
+                QLineEdit { padding:0 8px; min-height:27px; max-height:27px; background:rgba(135,145,165,22);
+                    border:1px solid rgba(135,145,165,55); border-radius:6px; }
+                QLineEdit:focus {border:1px solid #3799fa; background:rgba(55,153,250,20);}
+            """)
+        detail.lbl_place.setFixedHeight(18)
+        self.bottom.setFixedHeight(3 * 29 + 3 * detail.form.layout().spacing() + 18 + 33)
 
     def _button(self, text, slot):
         button = apply_medium_button(QPushButton(text))
@@ -1057,8 +1103,6 @@ class PageMarks(QWidget):
         painter.end()
         pix.setDevicePixelRatio(2)
         self.search_icon.setIcon(QIcon(pix))
-        self.btn_add.setIcon(make_glyph_icon("+", 16, "#ffffff"))
-        self.btn_add.setIconSize(QSize(16, 16))
         self.btn_delete.setStyleSheet(
             "QPushButton{padding:0 8px;border-radius:7px;}"
             "QPushButton:enabled:hover{background:rgba(239,68,68,36);color:#f87171;}"
@@ -1069,21 +1113,31 @@ class PageMarks(QWidget):
 
     def _style_icon_buttons(self):
         color = tk("text")
-        self.btn_restore.setIcon(make_glyph_icon("↺", 18, color))
+        pix = QPixmap(36, 36)
+        pix.fill(Qt.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(color), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawArc(6, 6, 24, 24, 180 * 16, 300 * 16)
+        painter.drawLine(6, 18, 5, 9)
+        painter.drawLine(6, 18, 14, 15)
+        painter.end()
+        pix.setDevicePixelRatio(2)
+        boot_button(self.btn_restore, square=True)
+        self.btn_restore.setIcon(QIcon(pix))
         self.btn_undo.setIcon(make_glyph_icon("↶", 18, color))
 
     def _fit_row_buttons(self):
         """第一排不跟着布局变窄，左右留出文字边距，避免汉字被切掉。"""
         for button in (
-            self.btn_add, self.btn_folder, self.btn_rename, self.btn_delete,
-            self.btn_open, self.btn_chrome, self.btn_import, self.btn_export,
+            self.btn_folder, self.btn_rename, self.btn_delete,
+            self.btn_open, self.btn_import, self.btn_export,
             self.btn_back, self.btn_up, self.btn_copy, self.btn_cut, self.btn_paste,
         ):
             button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             advance = QFontMetrics(button.font()).horizontalAdvance(button.text())
             # 给两组标题图标留出空间，窄窗口下仍保留每侧 10px 的文字边距。
-            if not button.styleSheet():
-                button.setStyleSheet("QPushButton { padding: 0 8px; border-radius: 7px; }")
+            boot_button(button)
             button.setMinimumWidth(advance + 20 + (20 if not button.icon().isNull() else 0))
 
     def _mark(self):
@@ -1175,6 +1229,7 @@ class PageMarks(QWidget):
             item = lay.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
         chain = []
         current = self._last_folder
@@ -1392,17 +1447,16 @@ class PageMarks(QWidget):
             item = next((x for x in items if x["id"] == ident), None)
             if item is None:
                 return
-            title = name.strip() or item["name"]
-            note = self.detail.ed_note.text().strip()
-            self.detail.ed_name.setText(title)
-            if (title, note) != (item["name"], item.get("note", "")):
-                renamed = title != item["name"]
-                item.update(name=title, note=note)
-                if renamed:
-                    {"dirs": boot._rebuild_dirs, "apps": boot._rebuild_apps,
-                     "favorite": boot._rebuild_sites}[kind]()
-                boot._mark()
-                boot._set_status("已保存。", ok=True)
+            try:
+                boot.update_local_fields("sites" if kind == "favorite" else kind, ident, name,
+                                         self.detail.ed_url.text(), self.detail.ed_note.text().strip())
+            except ValueError as exc:
+                boot._set_status(str(exc), ok=False)
+            for editor, value in ((self.detail.ed_name, item["name"]),
+                                  (self.detail.ed_url, boot.item_address(item)),
+                                  (self.detail.ed_note, item.get("note", ""))):
+                if editor.text() != value:
+                    editor.setText(value)
             return
         if kind == "boot":
             self._commit_boot_site(ident, name)
@@ -1638,8 +1692,9 @@ class PageMarks(QWidget):
         marks, folders = self._split_selected()
         if not marks and not folders:
             return
-        targets = folders + marks
+        self._delete_ids(folders + marks)
 
+    def _delete_ids(self, targets):
         def go():
             self.store.delete(targets)
             self._selected = []
@@ -1827,7 +1882,7 @@ class PageMarks(QWidget):
         self._finish_import(read_installed_chrome())
 
     def _import(self):
-        choose_path(self, "导入收藏 · JSON、HTML 或 Chrome 书签", "import", self._import_path)
+        choose_path(self, "导入收藏", "import", self._import_path, chrome_import=self._import_chrome)
 
     def _import_path(self, path):
         name = os.path.basename(path).lower()
