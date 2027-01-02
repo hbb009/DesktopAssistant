@@ -726,7 +726,7 @@ def polish_combo_widgets(root) -> None:
 
 # 下载按钮与其他主操作共用纯色、圆角和交互状态。
 BTN_DOWNLOAD_QSS = (
-    "QPushButton#BtnDownload {padding:3px 12px;}"
+    "QPushButton#BtnDownload {padding:2px 12px 4px 12px;}"
     + action_colors("QPushButton#BtnDownload")
 )
 

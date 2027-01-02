@@ -4122,7 +4122,7 @@ class MainWindow(GlassWindow):
         return bool(getattr(page, "_last_download_ok", False))
 
     def _wire_pre_dl_cancel_buttons(self):
-        """六个下载页的「取消」：预下载进行中则把当前条排到总队尾。"""
+        """下载页的「取消」。视频：中止当前条并关闭预下载。图集和音频：当前条排到总队尾。"""
         from utils.pre_download import PLATFORMS
 
         wired = getattr(self, "_pre_dl_cancel_wired", None)
@@ -4142,14 +4142,85 @@ class MainWindow(GlassWindow):
             except Exception:
                 log.exception("接入预下载取消按钮失败 plat=%s", plat)
 
+    @staticmethod
+    def _is_video_download_plat(plat: str) -> bool:
+        return (plat or "").strip() in (
+            "douyin", "bilibili", "youtube", "jimeng", "liblib",
+            "xvideos", "pornhub", "missav", "xcom",
+        )
+
+    def _video_cancel_matches_engine(self, plat: str) -> bool:
+        """可见页只有一个取消按钮。只有正在下的那个平台才关预下载。"""
+        pv = getattr(self, "page_douyin", None)
+        if pv is None:
+            return False
+        key = str(getattr(pv, "_engine_key", "") or "")
+        plat = (plat or "").strip()
+        if key in ("douyin", "bilibili", "youtube"):
+            return plat == key
+        if key != "other":
+            return False
+        page = getattr(pv, "page_other", None)
+        current = str(getattr(page, "_current_platform", "") or "").strip()
+        if current:
+            return plat == current
+        return plat == "jimeng"
+
+    def _arm_page_cancel(self, plat: str) -> None:
+        finder = getattr(self, "_pre_dl_page_for", None)
+        page = None
+        if callable(finder):
+            try:
+                page = finder(plat)
+            except Exception:
+                page = None
+        flag = getattr(page, "_cancel_flag", None) if page is not None else None
+        if isinstance(flag, list) and flag:
+            flag[0] = True
+
+    def _stop_pre_dl_for_video_cancel(self, plat: str, *, running_item: bool) -> None:
+        """关掉预下载开关。当前这条留在队列原位，不排到队尾，也不记成失败。"""
+        if running_item:
+            self._pre_dl_user_cancelled = True
+            self._pre_dl_cancel_blocked = False
+            url = getattr(self, "_pre_dl_current_url", "") or ""
+            log.info("视频下载取消，关闭预下载 platform=%s url=%s", plat, url[:80])
+        was_on = bool(self.is_pre_dl_auto_process_enabled())
+        self.set_pre_dl_auto_process_enabled(False, persist=True, notify=False)
+        if was_on:
+            self._show_pre_dl_switch_toast(
+                "已取消", hint="预下载已关", skip=1, accent="info", stay=1800,
+            )
+
     def _on_pre_dl_page_cancel(self, plat: str):
-        """主动取消的批处理不归入失败列表。预下载取消后仍走原排队逻辑。"""
+        """视频下载点「取消」：中止当前下载，并关闭预下载。
+
+        图集和音频仍把当前条排到总队尾。主动取消的批处理不归入失败列表。
+        """
+        plat = (plat or "").strip()
         batch = getattr(self, "page_douyin", None)
         if getattr(batch, "_batch_active", False) and batch._batch_current_platform == plat:
             batch._cancelled_batch_gen = batch._batch_item_gen
+        # 用类上的方法，避免测试里的假窗口把同名调用吃掉。
+        if MainWindow._is_video_download_plat(plat):
+            running = bool(getattr(self, "_pre_dl_running", False))
+            current = (getattr(self, "_pre_dl_current_plat", "") or "") == plat
+            if running and current:
+                MainWindow._arm_page_cancel(self, plat)
+                MainWindow._stop_pre_dl_for_video_cancel(self, plat, running_item=True)
+                return
+            if running:
+                return
+            if (
+                MainWindow._video_cancel_matches_engine(self, plat)
+                and self.is_pre_dl_auto_process_enabled()
+            ):
+                MainWindow._arm_page_cancel(self, plat)
+                MainWindow._stop_pre_dl_for_video_cancel(self, plat, running_item=False)
+            return
         if not getattr(self, "_pre_dl_running", False):
             return
-        if (getattr(self, "_pre_dl_current_plat", "") or "") != (plat or "").strip():
+        if (getattr(self, "_pre_dl_current_plat", "") or "") != plat:
             return
         store = getattr(self, "_pre_dl_store", None)
         url = getattr(self, "_pre_dl_current_url", "") or ""
@@ -4262,7 +4333,8 @@ class MainWindow(GlassWindow):
             QTimer.singleShot(400, self._kick_pending_batch)
             return
         if stop_after or not self.is_pre_dl_auto_process_enabled():
-            if stop_after and not cancel_blocked:
+            # 视频「取消」已经提示过「预下载已关」，这里不再补一条「已停」。
+            if stop_after and not cancel_blocked and not user_cancelled:
                 self._show_pre_dl_switch_toast(
                     "已停", hint="当前条已结束", accent="ok", stay=1800,
                 )

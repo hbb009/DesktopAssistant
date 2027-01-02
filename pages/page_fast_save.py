@@ -2526,13 +2526,13 @@ class PageFastSave(QWidget):
             bg, fg, bd = "#64748B", "#E2E8F0", "#475569"
             hover = bg
         else:
-            bg, fg, bd = "#ffa43a", "#321b04", "transparent"
+            bg, fg, bd = "#ffa43a", "#321b04", "#ffa43a"
             hover = "#ffb253"
         self.btn_record.setStyleSheet(
             f"QPushButton{{background:{bg};color:{fg};"
             f"border:1px solid {bd};border-radius:6px;"
-            f"padding:0 10px;font-size:13px;font-weight:500;}}"
-            f"QPushButton:hover{{background:{hover};}}"
+            f"padding:-1px 10px 1px 10px;font-size:13px;font-weight:500;}}"
+            f"QPushButton:hover{{background:{hover};border-color:{hover};}}"
             f"QPushButton:disabled{{background:{bg};color:{fg};border:1px solid {bd};}}"
         )
 

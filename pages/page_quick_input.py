@@ -796,10 +796,10 @@ class PageQuickInput(QWidget):
         self.edit_button = apply_medium_button(QPushButton("编辑"))
         self.edit_button.setEnabled(False)
         self.edit_button.setStyleSheet(
-            "QPushButton { min-width:39px; max-width:39px; padding:0 12px; background-color: #f6c84e; color: #342600; border: 1px solid #ad8017; }"
-            "QPushButton:hover { background-color: #ffdb72; }"
-            "QPushButton:pressed { background-color: #e6b539; }"
-            "QPushButton:disabled { background-color: #e4d8b5; color: #70664b; }"
+            "QPushButton { min-width:39px; max-width:39px; padding:-1px 12px 1px 12px; background-color: #f6c84e; color: #342600; border: 1px solid #f6c84e; }"
+            "QPushButton:hover { background-color: #ffdb72; border-color: #ffdb72; }"
+            "QPushButton:pressed { background-color: #e6b539; border-color: #e6b539; }"
+            "QPushButton:disabled { background-color: #e4d8b5; color: #70664b; border-color: #e4d8b5; }"
         )
         self.edit_button.setFocusPolicy(Qt.NoFocus)
         self.edit_button.setToolTip("将输入内容移到文本编辑末尾")

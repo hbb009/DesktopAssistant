@@ -85,6 +85,11 @@ class CacheDeleteTests(unittest.TestCase):
         panel._apply_clips(scan(self.root))
         self.assertEqual(panel.table.rowCount(), 1)
         button = panel.table.cellWidget(0, 6).findChild(QPushButton, "RemoveClip")
+        play = panel.table.cellWidget(0, 6).findChild(QPushButton, "PlayClip")
+        self.assertEqual(button.text(), "")
+        self.assertFalse(button.icon().isNull())
+        self.assertEqual((button.width(), button.height()), (28, 28))
+        self.assertEqual(button.height(), play.height())
         with patch.object(QMessageBox, "question", side_effect=[QMessageBox.No, QMessageBox.Yes]) as ask, patch.object(
                 QMessageBox, "information") as done, patch.object(QMessageBox, "warning") as fail, patch.object(
                 panel, "_fill_profiles"):

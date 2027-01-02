@@ -1,5 +1,5 @@
 """Local video cache browser. The list follows the cache while this page is open."""
-from styles.action_buttons import mark_action
+from styles.action_buttons import mark_action, refresh_delete_icon, square_delete_button
 import os
 import time
 from threading import Event
@@ -134,21 +134,23 @@ class ChromeCachePanel(QFrame):
         table.setObjectName("ChromeClips")
         table.setFrameShape(QFrame.NoFrame)
         table.horizontalHeader().setHighlightSections(False)
+        table.horizontalHeader().setDefaultAlignment(Qt.AlignCenter)
         table.horizontalHeader().setMinimumHeight(32)
-        table.horizontalHeader().setMinimumSectionSize(58)
+        table.horizontalHeader().setMinimumSectionSize(72)
         table.setHorizontalHeaderLabels(["预览", "缓存时间 / 来源", "时长", "分辨率", "大小", "状态", "操作"])
         table.verticalHeader().hide()
+        table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
         table.verticalHeader().setDefaultSectionSize(62)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        table.setSelectionMode(QAbstractItemView.NoSelection)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setTextElideMode(Qt.ElideRight)
         table.setShowGrid(False)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
         table.setColumnWidth(0, 86)
         table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Fixed)
-        table.setColumnWidth(6, 108)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        table.setColumnWidth(6, 96)
         layout.addWidget(table, 1)
         self.refresh.clicked.connect(lambda: self.reload())
         self.profile.currentIndexChanged.connect(lambda *_: self.reload())
@@ -171,7 +173,7 @@ class ChromeCachePanel(QFrame):
             QPushButton:disabled {{background:rgba(128,138,154,24);}}
         """)
         self._refresh_icon()
-        head, ink, line, hover, selected, danger = (
+        head, ink, line, _hover, selected, danger = (
             ("#353b46", "#dce6f6", "#3a404a", "#303640", "#3a506d", "#ffaaa9")
             if dark else
             ("#edf2f9", "#344962", "#e5eaf1", "#f3f7fc", "#dceafe", "#b1353c"))
@@ -181,9 +183,8 @@ class ChromeCachePanel(QFrame):
                 selection-color:{tk('text_strong')};}}
             QHeaderView, QHeaderView::section, QTableCornerButton::section {{
                 background:{head};color:{ink};border:none;font-size:12px;font-weight:600;}}
-            QHeaderView::section {{padding:5px 3px;border-bottom:1px solid {line};}}
-            QTableWidget::item {{border:none;border-bottom:1px solid {line};}}
-            QTableWidget::item:hover {{background:{hover};}}
+            QHeaderView::section {{padding:6px 0;border-bottom:1px solid {line};}}
+            QTableWidget::item {{border:none;border-bottom:1px solid {line};padding:0;}}
             QTableWidget::item:selected {{background:{selected};color:{tk('text_strong')};}}
             QPushButton#SaveClip {{background:#2466c4;color:white;border:none;
                 padding:0;font-size:13px;border-radius:6px;}}
@@ -191,9 +192,13 @@ class ChromeCachePanel(QFrame):
             QPushButton#SaveClip:pressed {{background:#17478f;}}
             QPushButton#SaveClip:disabled {{background:{head};color:{ink};}}
             QPushButton#RemoveClip {{color:{danger};background:transparent;border:none;
-                padding:0;font-size:12px;border-radius:6px;}}
+                padding:0;border-radius:6px;min-width:28px;max-width:28px;
+                min-height:28px;max-height:28px;}}
             QPushButton#RemoveClip:hover {{background:rgba(222,93,93,30);}}
+            QPushButton#RemoveClip:disabled {{background:transparent;}}
         """)
+        for button in self.table.findChildren(QPushButton, "RemoveClip"):
+            refresh_delete_icon(button)
 
     def _advance_refresh(self):
         self._scan_angle = (self._scan_angle + 18) % 360
@@ -511,23 +516,23 @@ class ChromeCachePanel(QFrame):
             self.table.removeCellWidget(row, 5)
             cell = QFrame()
             line = QHBoxLayout(cell)
-            line.setContentsMargins(4, 0, 4, 0)
-            line.setSpacing(4)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(8)
+            line.addStretch(1)
             play = QPushButton("播放")
             play.setObjectName("PlayClip")
+            # 52×28 放不下全局左右 14px，汉字会被切掉。只上移 1px。
+            play.setStyleSheet("QPushButton#PlayClip{padding:0;font-size:13px;}")
             mark_action(play)
             play.setFocusPolicy(Qt.TabFocus)
             play.setFixedSize(52, 28)
             play.clicked.connect(lambda checked=False, r=row: self.extract(r, preview=True))
-            line.addWidget(play)
-            delete = QPushButton("删除")
-            delete.setObjectName("RemoveClip")
-            delete.setFocusPolicy(Qt.TabFocus)
-            delete.setCursor(Qt.PointingHandCursor)
-            delete.setFixedHeight(28)
+            line.addWidget(play, 0, Qt.AlignVCenter)
+            delete = square_delete_button("RemoveClip")
             delete.setEnabled(not self.busy)
             delete.clicked.connect(lambda checked=False, r=row: self.remove_row(self.clips[r]))
-            line.addWidget(delete)
+            line.addWidget(delete, 0, Qt.AlignVCenter)
+            line.addStretch(1)
             self.table.setCellWidget(row, 6, cell)
             self._patch_row(row, c)
         self.apply_filter()
@@ -674,6 +679,7 @@ class ChromeCachePanel(QFrame):
         layout.setContentsMargins(2, 0, 2, 0)
         button = QPushButton("保存")
         button.setObjectName("SaveClip")
+        button.setStyleSheet("QPushButton#SaveClip{padding:0;font-size:13px;}")
         mark_action(button)
         # 鼠标点击不转移焦点，避免 Qt 自动滚回表格原来的 currentIndex。
         button.setFocusPolicy(Qt.TabFocus)

@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtCore import Qt, QPoint
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QPushButton, QWidget, QFrame
+from PyQt5.QtWidgets import QApplication, QLabel, QPushButton, QWidget, QFrame
 from pages.download_home import DownloadHome
 from pages.record_list_dialog import RecordListDialog
 from utils.pre_download import PreDownloadStore
@@ -244,6 +244,10 @@ class HomeTests(unittest.TestCase):
         self.home.refresh()
         self.assertEqual(button.text(), "重试")
         self.assertTrue(button.isEnabled())
+        remove = card.findChild(QPushButton, "RowDelete")
+        self.assertEqual(remove.text(), "")
+        self.assertFalse(remove.icon().isNull())
+        self.assertEqual((remove.width(), remove.height()), (28, 28))
         self.assertIs(card, panel._cards["failed 115"][0])
         self.assertEqual(scroll.value(), old)
         self.win._detect_pre_download_platform.assert_not_called()
@@ -256,9 +260,50 @@ class HomeTests(unittest.TestCase):
             self.home.row_action(self.home.rows.index(1, 2))
             copy.assert_called_once_with("B")
         self.assertEqual(self.store.items, [("douyin", "A"), ("douyin", "B")])
-        self.home.row_action(self.home.rows.index(1, 4))
+        self.win._pre_dl_current_url = "A"
+        self.win._pre_dl_current_plat = "douyin"
+        self.home.refresh()
+        cancel = self.home.table.indexWidget(self.home.rows.index(0, 4)).findChild(QPushButton, "QueueCancel")
+        self.assertEqual(cancel.text(), "取消")
+        self.assertEqual((cancel.width(), cancel.height()), (52, 28))
+        delete = self.home.table.indexWidget(self.home.rows.index(1, 4)).findChild(QPushButton, "QueueDelete")
+        self.assertEqual(delete.text(), "")
+        self.assertFalse(delete.icon().isNull())
+        self.assertEqual((delete.width(), delete.height()), (28, 28))
+        delete.click()
+        self.app.processEvents()
         self.assertEqual(PreDownloadStore().items, [("douyin", "A")])
         self.assertEqual(self.store.failed, ["C"])
         self.win.retry_failed_download.assert_not_called()
+        self.home.views.setCurrentIndex(1)
+        self.home.refresh()
+        failed_delete = self.home.failures.findChild(QPushButton, "RowDelete")
+        retry = self.home.failures.findChild(QPushButton, "RowRetry")
+        copy_btn = self.home.failures.findChild(QPushButton, "RowCopy")
+        self.assertEqual(retry.width(), copy_btn.width())
+        self.assertGreater(retry.width(), 40)
+        badge = self.home.failures.findChild(QLabel, "Platform")
+        self.assertGreaterEqual(badge.width(), 48)
+        self.assertEqual((failed_delete.width(), failed_delete.height()), (28, 28))
+        failed_delete.click()
+        self.assertEqual(self.store.failed, [])
+        self.home.views.setCurrentIndex(0)
+        self.store.record_failure("C")
         self.home.failures._retry("C")
         self.win.retry_failed_download.assert_called_once_with("C")
+
+    def test_running_row_cancel_uses_the_page_button(self):
+        self.store.replace_queues({"douyin": ["A"]})
+        self.win._pre_dl_current_url = "A"
+        self.win._pre_dl_current_plat = "douyin"
+        page = QWidget()
+        self.addCleanup(page.deleteLater)
+        page.btn_cancel = QPushButton("取消")
+        page._cancel_flag = [False]
+        page.btn_cancel.clicked.connect(lambda: page._cancel_flag.__setitem__(0, True))
+        self.win._pre_dl_page_for = lambda plat: page if plat == "douyin" else None
+        self.home.refresh()
+        button = self.home.table.indexWidget(self.home.rows.index(0, 4)).findChild(QPushButton, "QueueCancel")
+        button.click()
+        self.app.processEvents()
+        self.assertTrue(page._cancel_flag[0])

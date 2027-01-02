@@ -1361,7 +1361,7 @@ class PageRegionRecord(QWidget):
             QLabel#RecRegion {{ font-size:15px; font-weight:600; color:{tk('text')}; }}
             QLabel#RecHint, QLabel#RecStatus {{ color:{muted}; font-size:13px; }}
             QFrame#RecRule {{ border:none; background:{line}; }}
-            QPushButton#RecStart {{ min-height:25px; max-height:25px; font-size:13px; padding:0 14px; }}
+            QPushButton#RecStart {{ min-height:25px; max-height:25px; font-size:13px; padding:-1px 14px 1px 14px; }}
             QListWidget#RecFiles {{ border:none; background:transparent; }}
             QListWidget#RecFiles::item {{ border-radius:9px; border:none; background:{line}; }}
             QListWidget#RecFiles::item:hover {{ background:rgba(10,132,255,28); }}

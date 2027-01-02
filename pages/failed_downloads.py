@@ -3,11 +3,12 @@ from functools import partial
 from html import escape
 
 from PyQt5.QtCore import pyqtSignal, Qt, QMimeData, QUrl, QTimer
-from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtGui import QDesktopServices, QFont
 from PyQt5.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QMenu, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
+from styles.action_buttons import refresh_delete_icon, square_delete_button
 from styles.style_all import theme
 from utils.pre_download import PLAT_LABEL
 from utils.pre_download_format import read_failures
@@ -44,6 +45,31 @@ def _button(text, fn, role="plain"):
     b.setFixedHeight(30)
     b.clicked.connect(lambda _checked=False: fn())
     return b
+
+
+def _text_width(sample, *, bold=False):
+    font = QFont()
+    font.setPixelSize(12)
+    if bold:
+        font.setWeight(QFont.DemiBold)
+    label = QLabel(sample)
+    label.setFont(font)
+    return label.fontMetrics().horizontalAdvance(sample)
+
+
+def _platform_badge_width():
+    cached = getattr(FailedDownloads, "_badge_width", None)
+    if cached:
+        return cached
+    names = list(PLAT_LABEL.values()) + ["未识别"]
+    width = max(_text_width(name, bold=True) for name in names) + 20
+    FailedDownloads._badge_width = width
+    return width
+
+
+def _row_action_width():
+    """重试会变成「下载中…」。复制用同一个宽度，避免两个字被挤成一条。"""
+    return _text_width("下载中…") + 18
 
 
 class FailedDownloads(QWidget):
@@ -143,10 +169,16 @@ class FailedDownloads(QWidget):
           QFrame#Entry {{background:transparent;border:none;border-bottom:1px solid {edge};border-radius:0;}}
           QFrame#Entry QPushButton {{background:transparent;border:none;padding:0 5px;}}
           QFrame#Entry QPushButton:hover {{background:{panel};}}
+          QFrame#Entry QPushButton#RowDelete {{padding:0;border:none;background:transparent;
+             border-radius:6px;min-width:28px;max-width:28px;min-height:28px;max-height:28px;}}
+          QFrame#Entry QPushButton#RowDelete:hover {{background:rgba(241,91,81,30);}}
+          QFrame#Entry QPushButton#RowDelete:disabled {{border:none;background:transparent;}}
           QFrame#Entry:disabled {{background:transparent;}}
           QLabel#Detail:disabled, QLabel#Platform:disabled {{color:{muted};}}
           QPushButton[role="primary"]:disabled, QPushButton:disabled {{color:{muted};background:transparent;border:1px solid {edge};}}
         """)
+        for button in self.findChildren(QPushButton, "RowDelete"):
+            refresh_delete_icon(button)
 
     def notice(self, text):
         self.feedback.setText(text)
@@ -339,19 +371,23 @@ class FailedDownloads(QWidget):
         badge = QLabel(PLAT_LABEL.get(platform, "未识别"))
         badge.setObjectName("Platform")
         badge.setAlignment(Qt.AlignCenter)
-        badge.setFixedWidth(74)
+        badge.setFixedWidth(_platform_badge_width())
         row.addWidget(badge)
         row.addWidget(_Line(line, "Detail"), 1)
         run = _button("重试", partial(self._retry, line), "primary")
+        run.setObjectName("RowRetry")
         run.setFocusPolicy(Qt.TabFocus)
-        run.setFixedWidth(72)
         self._cards[line] = (card, run)
         self._sync_retry(line, card, run, retry)
         copy = _button("复制", partial(self._copy, line))
-        remove = _button("删除", partial(self._delete, line), "danger")
-        for button in (run, copy, remove):
-            button.setFixedHeight(26)
-            row.addWidget(button)
+        copy.setObjectName("RowCopy")
+        action_width = _row_action_width()
+        remove = square_delete_button("RowDelete")
+        remove.clicked.connect(lambda _checked=False, line=line: self._delete(line))
+        for button in (run, copy):
+            button.setFixedSize(action_width, 26)
+            row.addWidget(button, 0, Qt.AlignVCenter)
+        row.addWidget(remove, 0, Qt.AlignVCenter)
         card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         return card
 

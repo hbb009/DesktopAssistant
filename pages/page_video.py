@@ -771,25 +771,48 @@ class PageVideo(ThemedTabPage):
             log.exception("媒体内容操作失败 action=%s", name)
 
     def _cancel_visible_engine(self, *_):
-        """这一页的取消按钮，同时停掉正在跑的抖音 / B站 / YouTube。"""
+        """这一页的取消按钮，停掉正在跑的抖音 / B站 / YouTube。"""
         key = getattr(self, "_engine_key", "") or ""
-        page = {
+        named = {
             "douyin": getattr(self, "page_douyin", None),
             "bilibili": getattr(self, "page_bilibili", None),
             "youtube": getattr(self, "page_youtube", None),
-        }.get(key)
-        if page is None:
-            return
-        flag = getattr(page, "_cancel_flag", None)
-        if isinstance(flag, list) and flag:
-            flag[0] = True
-        # 预下载的「排到队尾」接在隐藏页的取消按钮上，这里补一次
-        btn = getattr(page, "btn_cancel", None)
-        if btn is not None:
+        }
+        pages = []
+        primary = named.get(key)
+        if primary is not None:
+            pages.append(primary)
+        for page in named.values():
+            if page is None or page in pages:
+                continue
+            if self._hidden_download_active(page):
+                pages.append(page)
+        for page in pages:
+            flag = getattr(page, "_cancel_flag", None)
+            if isinstance(flag, list) and flag:
+                flag[0] = True
+            # 预下载的关闭接在隐藏页的取消按钮上，这里补一次
+            btn = getattr(page, "btn_cancel", None)
+            if btn is None:
+                continue
             try:
                 btn.clicked.emit(False)
             except Exception:
                 pass
+
+    @staticmethod
+    def _hidden_download_active(page) -> bool:
+        worker = getattr(page, "_dl_worker", None)
+        try:
+            if worker is not None and worker.isRunning():
+                return True
+        except Exception:
+            pass
+        btn = getattr(page, "btn_cancel", None)
+        try:
+            return bool(btn is not None and btn.isEnabled())
+        except Exception:
+            return False
 
     def _mirror_engine_line(self, source: str, active: bool, pct: int, color: str):
         """抖音 / B站 / YouTube 的细进度线画在当前可见的输入框下面。"""

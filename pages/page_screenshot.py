@@ -2317,7 +2317,7 @@ class PageScreenshot(QWidget):
             QLabel#ShotHint {{ color:{muted}; font-size:13px; background:transparent; }}
             QLabel#ShotShortcut {{ color:{accent}; font-size:14px; font-weight:600; background:transparent; }}
             QFrame#ShotRule {{ background:{line}; border:none; }}
-            QPushButton#ShotNow {{ padding:0 14px; min-height:24px; max-height:24px; font-size:13px; }}
+            QPushButton#ShotNow {{ padding:-1px 14px 1px 14px; min-height:24px; max-height:24px; font-size:13px; }}
             QPushButton#ShotChoice {{
                 background:{fill}; color:{fg}; border:1px solid {line}; border-radius:7px;
                 padding:0; min-width:0; min-height:30px; max-height:30px; font-size:13px; font-weight:600;

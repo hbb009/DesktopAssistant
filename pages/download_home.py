@@ -1,5 +1,5 @@
 """下载助手首页。预处理分页只投影现有队列，所有改动都写回同一个 store。"""
-from PyQt5.QtCore import Qt, QAbstractTableModel
+from PyQt5.QtCore import Qt, QAbstractTableModel, QTimer
 from PyQt5.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QHBoxLayout, QVBoxLayout,
@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
 )
 from pages.failed_downloads import FailedDownloads, copy_download_text
 from pages.pre_download_panel import write_queue_card, open_pre_process_file_dialog
+from styles.action_buttons import refresh_delete_icon, square_delete_button
 from styles.style_all import CenteredTabBar, theme, tk, message_box_warn
 
 
@@ -39,7 +40,7 @@ class QueueRows(QAbstractTableModel):
         active = line == self.running
         if role == Qt.DisplayRole:
             return (f"{i + 1:02}", line, "复制", "处理中" if active else "转无法处理",
-                    "" if active else "删除", "" if active else "插队")[col]
+                    "", "" if active else "插队")[col]
         if role == Qt.TextAlignmentRole:
             return int(Qt.AlignVCenter | (Qt.AlignLeft if col == 1 else Qt.AlignHCenter))
         if role == Qt.ForegroundRole:
@@ -50,6 +51,24 @@ class QueueRows(QAbstractTableModel):
             if col == 2 or (col == 3 and not active):
                 return QColor("#ffac46" if theme.is_dark else "#b65700")
             return QColor(tk("text") if col == 1 else tk("text_mut"))
+
+
+class _QueueDeleteHost(QWidget):
+    """铺满删除列。图标保持正方形，点列里的空白同样删除。"""
+
+    def __init__(self, on_click):
+        super().__init__()
+        self._on_click = on_click
+        self.setObjectName("QueueDeleteHost")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAutoFillBackground(False)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet("QWidget#QueueDeleteHost{background:transparent;}")
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._on_click is not None:
+            self._on_click()
+        super().mouseReleaseEvent(event)
 
 
 def title_icon(kind, dark):
@@ -214,14 +233,12 @@ class DownloadHome(QWidget):
         header.hide()
         header.setSectionResizeMode(QHeaderView.Fixed)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
-        for col, width in ((0, 43), (2, 55), (3, 92), (4, 55), (5, 55)):
+        for col, width in ((0, 43), (2, 55), (3, 92), (4, 64), (5, 55)):
             self.table.setColumnWidth(col, width)
         header.moveSection(5, 2)
         self.table.clicked.connect(self.row_action)
         self.table.setMouseTracking(True)
-        self.table.entered.connect(lambda idx: self.table.viewport().setCursor(
-            Qt.PointingHandCursor if idx.column() == 2 or (idx.column() > 2 and
-                self.rows.lines[idx.row()] != self.rows.running) else Qt.ArrowCursor))
+        self.table.entered.connect(lambda idx: self.table.viewport().setCursor(self._row_cursor(idx)))
         box.addWidget(self.table, 1)
         self.stack.addWidget(queue)
 
@@ -302,6 +319,8 @@ class DownloadHome(QWidget):
         position = scroll.value()
         self.rows.update_lines(lines, running)
         scroll.setValue(position)
+        self._sync_delete_buttons()
+        scroll.setValue(position)
 
     def changed(self):
         self.main._refresh_pre_dl_panels()
@@ -340,6 +359,89 @@ class DownloadHome(QWidget):
             self.fast._refresh_record_cards()
             self.fast._record_scroll.verticalScrollBar().setValue(0)
             self.changed()
+
+    def _row_cursor(self, index):
+        if not index.isValid() or index.row() >= len(self.rows.lines):
+            return Qt.ArrowCursor
+        column = index.column()
+        active = self.rows.lines[index.row()] == self.rows.running
+        if column == 2 or (column == 4 and active) or (column > 2 and not active):
+            return Qt.PointingHandCursor
+        return Qt.ArrowCursor
+
+    def _sync_delete_buttons(self):
+        for row, line in enumerate(self.rows.lines):
+            index = self.rows.index(row, 4)
+            host = self.table.indexWidget(index)
+            if line == self.rows.running:
+                button = host.findChild(QPushButton, "QueueCancel") if host is not None else None
+                if button is None:
+                    button = QPushButton("取消")
+                    button.setObjectName("QueueCancel")
+                    button.setCursor(Qt.PointingHandCursor)
+                    button.setFocusPolicy(Qt.TabFocus)
+                    button.setFixedSize(52, 28)
+                    button.clicked.connect(self._cancel_running)
+                    host = _QueueDeleteHost(self._cancel_running)
+                    layout = QHBoxLayout(host)
+                    layout.setContentsMargins(0, 0, 0, 0)
+                    layout.setSpacing(0)
+                    layout.addWidget(button, 0, Qt.AlignCenter)
+                    self.table.setIndexWidget(index, host)
+                continue
+            button = host.findChild(QPushButton, "QueueDelete") if host is not None else None
+            if button is None:
+                button = square_delete_button("QueueDelete")
+                button.clicked.connect(lambda checked=False, r=row: self._remove_queued(r))
+                host = _QueueDeleteHost(lambda r=row: self._remove_queued(r))
+                layout = QHBoxLayout(host)
+                layout.setContentsMargins(0, 0, 0, 0)
+                layout.setSpacing(0)
+                layout.addWidget(button, 0, Qt.AlignCenter)
+                self.table.setIndexWidget(index, host)
+            else:
+                refresh_delete_icon(button)
+
+    def _cancel_running(self):
+        # 和点视频页「取消」一样：先让按钮自己的槽跑完，再拆掉这一格。
+        QTimer.singleShot(0, self._cancel_running_now)
+
+    def _cancel_running_now(self):
+        main = self.main
+        if main is None:
+            return
+        plat = str(getattr(main, "_pre_dl_current_plat", "") or "").strip()
+        running = str(getattr(main, "_pre_dl_current_url", "") or "")
+        if not plat:
+            for source, line in self._queue_items:
+                if line == running:
+                    plat = source
+                    break
+        if not plat:
+            return
+        page = None
+        finder = getattr(main, "_pre_dl_page_for", None)
+        if callable(finder):
+            try:
+                page = finder(plat)
+            except Exception:
+                page = None
+        button = getattr(page, "btn_cancel", None) if page is not None else None
+        if button is not None:
+            button.clicked.emit(False)
+            return
+        from ui_main import MainWindow
+        MainWindow._arm_page_cancel(main, plat)
+        MainWindow._on_pre_dl_page_cancel(main, plat)
+
+    def _remove_queued(self, row):
+        # 点在按钮上时，模型刷新会拆掉按钮。等这次点击结束再删。
+        QTimer.singleShot(0, lambda r=row: self._remove_queued_now(r))
+
+    def _remove_queued_now(self, row):
+        if row >= self.rows.rowCount() or row >= len(self._queue_items):
+            return
+        self.row_action(self.rows.index(row, 4))
 
     def row_action(self, index):
         if not index.isValid() or index.column() < 2 or index.row() >= len(self._queue_items):
@@ -404,6 +506,13 @@ class DownloadHome(QWidget):
             QFrame#HomeQueue QPushButton#ExportCard {{color:{blue};background:{fill};}}
             QFrame#HomeQueue QPushButton:hover {{border-color:{blue};}}
             QFrame#HomeQueue QPushButton:disabled {{color:{tk('text_mut')};background:transparent;}}
+            QFrame#HomeQueue QPushButton#QueueDelete {{background:transparent;border:none;padding:0;
+                border-radius:6px;min-width:28px;max-width:28px;min-height:28px;max-height:28px;}}
+            QFrame#HomeQueue QPushButton#QueueDelete:hover {{background:rgba(222,93,93,30);border:none;}}
+            QFrame#HomeQueue QPushButton#QueueDelete:disabled {{background:transparent;border:none;}}
+            QFrame#HomeQueue QPushButton#QueueCancel {{background:transparent;border:none;
+                padding:0;border-radius:6px;}}
+            QFrame#HomeQueue QPushButton#QueueCancel:hover {{background:rgba(134,162,204,24);}}
             QTabBar#RecordViews {{background:{edge};border:none;border-radius:16px;}}
             QTabBar#RecordViews::tab {{font-size:13px;font-weight:600;margin:3px;
                 padding:5px 16px;border:none;border-radius:13px;}}
@@ -413,4 +522,5 @@ class DownloadHome(QWidget):
             QTableView#QueueList::item {{padding:0 4px;border-bottom:1px solid rgba(145,158,178,32);}}
             QTableView#QueueList::item:selected, QTableView#QueueList::item:hover {{background:{fill};color:{blue};}}
         """)
+        self._sync_delete_buttons()
         self.table.viewport().update()

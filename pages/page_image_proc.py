@@ -1045,7 +1045,7 @@ def _apply_save_button(btn: QPushButton) -> QPushButton:
     try:
         btn.setStyleSheet(
             BTN_DOWNLOAD_QSS
-            + "QPushButton#BtnDownload{padding:2px 12px;min-height:24px;}"
+            + "QPushButton#BtnDownload{padding:1px 12px 3px 12px;min-height:24px;}"
         )
         btn.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         btn.setFixedHeight(int(_ACTION_BTN_H))

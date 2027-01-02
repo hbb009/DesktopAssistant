@@ -240,6 +240,84 @@ class StoreRequeueTests(unittest.TestCase):
             self.assertEqual(Path(self._path).read_bytes(), saved)
         w._pre_dl_try_schedule.assert_not_called()
 
+    def test_video_cancel_stops_item_and_turns_pre_download_off(self):
+        from ui_main import MainWindow
+        store = PreDownloadStore()
+        store.enqueue("douyin", "A")
+        store.enqueue("youtube", "B")
+        page = Mock(_cancel_flag=[False])
+        w = Mock(
+            _pre_dl_store=store, _pre_dl_running=True,
+            _pre_dl_current_plat="douyin", _pre_dl_current_url="A",
+            _pre_dl_user_cancelled=False, _pre_dl_cancel_blocked=False,
+            _failed_retry_url="", _batch_waiting_pre_dl=False,
+            _pre_dl_stop_after_current=False,
+        )
+        w.page_douyin = Mock(_batch_active=False)
+        w._pre_dl_page_for.return_value = page
+        w.is_pre_dl_auto_process_enabled.return_value = True
+        MainWindow._on_pre_dl_page_cancel(w, "jimeng")
+        w.set_pre_dl_auto_process_enabled.assert_not_called()
+        self.assertFalse(page._cancel_flag[0])
+        MainWindow._on_pre_dl_page_cancel(w, "douyin")
+        self.assertTrue(page._cancel_flag[0])
+        self.assertTrue(w._pre_dl_user_cancelled)
+        self.assertFalse(w._pre_dl_cancel_blocked)
+        self.assertEqual(store.items, [("douyin", "A"), ("youtube", "B")])
+        self.assertEqual(store.failed, [])
+        w.set_pre_dl_auto_process_enabled.assert_called_once_with(
+            False, persist=True, notify=False,
+        )
+        w._show_pre_dl_switch_toast.assert_called_once_with(
+            "已取消", hint="预下载已关", skip=1, accent="info", stay=1800,
+        )
+        w._pre_dl_user_cancelled = True
+        w._pre_dl_stop_after_current = True
+        w._pre_dl_running = True
+        w.is_pre_dl_auto_process_enabled.return_value = False
+        MainWindow._pre_dl_finish_current(w, ok=False)
+        self.assertEqual(store.items, [("douyin", "A"), ("youtube", "B")])
+        self.assertEqual(store.failed, [])
+        w._pre_dl_try_schedule.assert_not_called()
+        self.assertEqual(w._show_pre_dl_switch_toast.call_count, 1)
+
+    def test_manual_video_cancel_turns_pre_download_off(self):
+        from ui_main import MainWindow
+        page = Mock(_cancel_flag=[False])
+        host = Mock(_engine_key="douyin", _batch_active=False)
+        w = Mock(
+            _pre_dl_running=False, _pre_dl_current_plat="", _pre_dl_current_url="",
+            _pre_dl_user_cancelled=False,
+        )
+        w.page_douyin = host
+        w._pre_dl_page_for.return_value = page
+        w.is_pre_dl_auto_process_enabled.return_value = True
+        MainWindow._on_pre_dl_page_cancel(w, "youtube")
+        w.set_pre_dl_auto_process_enabled.assert_not_called()
+        MainWindow._on_pre_dl_page_cancel(w, "douyin")
+        self.assertTrue(page._cancel_flag[0])
+        self.assertFalse(w._pre_dl_user_cancelled)
+        w.set_pre_dl_auto_process_enabled.assert_called_once_with(
+            False, persist=True, notify=False,
+        )
+
+    def test_gallery_cancel_still_moves_to_end(self):
+        from ui_main import MainWindow
+        store = PreDownloadStore()
+        store.enqueue("ehentai", "A")
+        store.enqueue("pixiv", "B")
+        w = Mock(
+            _pre_dl_store=store, _pre_dl_running=True,
+            _pre_dl_current_plat="ehentai", _pre_dl_current_url="A",
+            _pre_dl_user_cancelled=False, _pre_dl_cancel_blocked=False,
+            _failed_retry_url="",
+        )
+        w.page_douyin = Mock(_batch_active=False)
+        MainWindow._on_pre_dl_page_cancel(w, "ehentai")
+        self.assertEqual(store.items, [("pixiv", "B"), ("ehentai", "A")])
+        self.assertTrue(w._pre_dl_user_cancelled)
+        w.set_pre_dl_auto_process_enabled.assert_not_called()
+
     def test_migrate_and_delete_independently(self):
         path = Path(self._path)
         path.write_text("# youtube\nA\n# failed\nB\nC\n", encoding="utf-8")
